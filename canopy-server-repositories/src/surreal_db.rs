@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
@@ -7,20 +7,13 @@ use futures::{StreamExt, TryStreamExt};
 use surrealdb::{
     Notification, Surreal,
     engine::remote::ws::Client,
-    opt::PatchOp,
-    types::{RecordIdKey, RecordIdKeyRange, SurrealValue, Value},
+    types::{Range, RecordId, RecordIdKey, RecordIdKeyRange, SurrealValue, Value, array},
 };
 
 use crate::object_store::{
-    Action, Modification, NewObject, Object, ObjectContent, ObjectKey, ObjectRepository,
-    ObjectRepositoryError, ObjectScope, Subscription,
+    Action, CompositKey, Modification, Object, ObjectRepository, ObjectRepositoryError, Put, Query,
+    Subscription,
 };
-
-impl Display for ObjectScope {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_fmt(format_args!("{}:{}", self.room_id, self.collection_id))
-    }
-}
 
 impl From<surrealdb::Error> for ObjectRepositoryError {
     fn from(value: surrealdb::Error) -> Self {
@@ -29,108 +22,91 @@ impl From<surrealdb::Error> for ObjectRepositoryError {
 }
 
 #[derive(Debug, Clone, SurrealValue)]
-pub struct SurrealNewObject {
-    pub object_id: uuid::Uuid,
-    #[surreal(flatten)]
-    pub content: SurrealObjectContent,
-}
-
-impl From<NewObject> for SurrealNewObject {
-    fn from(value: NewObject) -> Self {
-        Self {
-            object_id: value.object_id,
-            content: value.content.into(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, SurrealValue)]
-pub struct SurrealObjectScope {
-    pub room_id: uuid::Uuid,
-    pub collection_id: uuid::Uuid,
-}
-
-impl From<ObjectScope> for SurrealObjectScope {
-    fn from(value: ObjectScope) -> Self {
-        Self {
-            room_id: value.room_id,
-            collection_id: value.collection_id,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct SurrealObjectKey {
-    pub scope: SurrealObjectScope,
-    pub object_id: uuid::Uuid,
-}
-
-impl From<ObjectKey> for SurrealObjectKey {
-    fn from(value: ObjectKey) -> Self {
-        Self {
-            scope: value.scope.into(),
-            object_id: value.object_id,
-        }
-    }
-}
-
-#[derive(Debug, Clone, SurrealValue)]
-pub struct SurrealObjectContent {
-    pub author: uuid::Uuid,
-    pub value: serde_json::Value,
-}
-
-impl From<ObjectContent> for SurrealObjectContent {
-    fn from(value: ObjectContent) -> Self {
-        Self {
-            author: value.author,
-            value: value.value,
-        }
-    }
-}
-
-impl From<SurrealObjectContent> for ObjectContent {
-    fn from(value: SurrealObjectContent) -> Self {
-        Self {
-            author: value.author,
-            value: value.value,
-        }
-    }
-}
-
-#[derive(Debug, Clone, SurrealValue)]
 pub struct SurrealObject {
-    pub object_id: uuid::Uuid,
+    pub collection_key: String,
+    pub range_key: Option<String>,
+    pub revision: u64,
     pub created_at: chrono::DateTime<Utc>,
     pub updated_at: Option<chrono::DateTime<Utc>>,
-    #[surreal(flatten)]
-    pub content: SurrealObjectContent,
-}
-
-impl From<Object> for SurrealObject {
-    fn from(value: Object) -> Self {
-        Self {
-            object_id: value.object_id,
-            created_at: value.created_at,
-            updated_at: value.updated_at,
-            content: value.content.into(),
-        }
-    }
+    pub value: serde_json::Value,
 }
 
 impl From<SurrealObject> for Object {
     fn from(value: SurrealObject) -> Self {
         Self {
-            object_id: value.object_id,
+            key: CompositKey {
+                collection_key: value.collection_key.into(),
+                range_key: value.range_key.map(Into::into),
+            },
+            revision: value.revision,
             created_at: value.created_at,
             updated_at: value.updated_at,
-            content: value.content.into(),
+            value: value.value,
         }
     }
 }
 
+#[derive(Debug, Clone, SurrealValue)]
+pub struct SurrealPut {
+    pub collection_key: String,
+    pub range_key: Option<String>,
+    pub value: serde_json::Value,
+}
+
 pub struct SurrealObjectRepository {
     db: Surreal<Client>,
+}
+
+impl From<CompositKey> for RecordId {
+    fn from(value: CompositKey) -> Self {
+        RecordId::new(
+            "object",
+            RecordIdKey::Array(array![
+                value.collection_key.to_string(),
+                value.range_key.map(|v| v.to_string())
+            ]),
+        )
+    }
+}
+
+/// Builds a record-ID range pinned to this collection's partition.
+///
+/// Records are stored as `[collection_key, range_key]` (with `NONE` when there
+/// is no range key).
+fn range_value(query: &Query) -> RecordIdKeyRange {
+    let (start, end) = match query.range.as_ref() {
+        Some(range) => (range.start.as_ref(), range.end.as_ref()),
+        None => (None, None),
+    };
+
+    let collection_key = query.collection_key.to_string();
+
+    let start = match start {
+        Some(start) => Included(RecordIdKey::Array(array![
+            collection_key.clone(),
+            start.to_string()
+        ])),
+        None => Included(RecordIdKey::Array(array![
+            collection_key.clone(),
+            Value::None
+        ])),
+    };
+
+    let end = match end {
+        Some(end) => Excluded(RecordIdKey::Array(array![
+            collection_key.clone(),
+            end.to_string()
+        ])),
+        None => Included(RecordIdKey::Array(array![
+            collection_key,
+            Value::Range(Box::new(Range {
+                start: Unbounded,
+                end: Unbounded,
+            }))
+        ])),
+    };
+
+    RecordIdKeyRange { start, end }
 }
 
 impl SurrealObjectRepository {
@@ -142,81 +118,44 @@ impl SurrealObjectRepository {
         Ok(Self { db })
     }
 
-    pub async fn store_object(
-        &self,
-        scope: ObjectScope,
-        object: NewObject,
-    ) -> Result<Object, ObjectRepositoryError> {
-        let scope: SurrealObjectScope = scope.into();
-
-        let key = SurrealObjectKey {
-            scope,
-            object_id: object.object_id,
+    async fn put(&self, object: Put) -> Result<Object, ObjectRepositoryError> {
+        let put = SurrealPut {
+            collection_key: object.key.collection_key.to_string(),
+            range_key: object.key.range_key.as_ref().map(|k| k.to_string()),
+            value: object.value,
         };
 
-        let object: SurrealNewObject = object.into();
-
-        let new_object: SurrealObject = self
+        let Some(new_object): Option<SurrealObject> = self
             .db
-            .create(("objects", key))
-            .content(object)
+            .create(RecordId::from(object.key))
+            .content(put)
             .await?
-            .ok_or_else(|| {
-                ObjectRepositoryError::EngineError(anyhow!(
-                    "expected object creation, received None"
-                ))
-            })?;
+        else {
+            return Err(ObjectRepositoryError::EngineError(anyhow!(
+                "expected inserted object, received None"
+            )));
+        };
 
         Ok(new_object.into())
     }
 
-    pub async fn edit_object(
-        &self,
-        key: ObjectKey,
-        content: ObjectContent,
-    ) -> Result<Object, ObjectRepositoryError> {
-        let key: SurrealObjectKey = key.into();
-        let content: SurrealObjectContent = content.into();
-
-        let updated_object: SurrealObject = self
-            .db
-            .update(("objects", key))
-            .patch(PatchOp::replace("/author", content.author))
-            .patch(PatchOp::replace("/value", content.value))
-            .await?
-            .ok_or_else(|| {
-                ObjectRepositoryError::EngineError(anyhow!("expected object patch, received None"))
-            })?;
-
-        Ok(updated_object.into())
+    async fn get(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError> {
+        let record: Option<SurrealObject> = self.db.select(RecordId::from(key)).await?;
+        Ok(record.map(Into::into))
     }
 
-    pub async fn fetch_objects(
-        &self,
-        scope: ObjectScope,
-    ) -> Result<Vec<Object>, ObjectRepositoryError> {
-        let scope: SurrealObjectScope = scope.into();
+    async fn query(&self, query: Query) -> Result<Vec<Object>, ObjectRepositoryError> {
+        let builder = self.db.select("object").range(range_value(&query));
 
-        let objects: Vec<SurrealObject> = self
-            .db
-            .select("objects")
-            .range(scope)
-            .await
-            .map_err(ObjectRepositoryError::from)?;
+        let records: Vec<SurrealObject> = builder.await?;
 
-        Ok(objects.into_iter().map(Into::into).collect())
+        Ok(records.into_iter().map(Into::into).collect())
     }
 
-    pub async fn stream_objects(
-        &self,
-        scope: ObjectScope,
-    ) -> Result<Subscription<'_>, ObjectRepositoryError> {
-        let scope: SurrealObjectScope = scope.into();
+    async fn live_query(&self, query: Query) -> Result<Subscription<'_>, ObjectRepositoryError> {
+        let builder = self.db.select("object").range(range_value(&query));
 
-        let internal_stream = self
-            .db
-            .select("objects")
-            .range(scope)
+        let internal_stream = builder
             .live()
             .await?
             .try_filter_map(|notification: Notification<SurrealObject>| async move {
@@ -237,65 +176,35 @@ impl SurrealObjectRepository {
 
         Ok(Subscription::from(internal_stream))
     }
-}
 
-impl From<SurrealObjectScope> for RecordIdKeyRange {
-    fn from(value: SurrealObjectScope) -> Self {
-        let start = RecordIdKey::Array(surrealdb::types::Array::from(vec![
-            value.room_id.into_value(),
-            value.collection_id.into_value(),
-            surrealdb::types::Value::None,
-        ]));
-
-        let end = RecordIdKey::Array(surrealdb::types::Array::from(vec![
-            value.room_id.into_value(),
-            value.collection_id.into_value(),
-            surrealdb::types::Value::Range(surrealdb::types::Range::unbounded().into()),
-        ]));
-
-        (start..=end).into()
-    }
-}
-
-impl From<SurrealObjectKey> for RecordIdKey {
-    fn from(value: SurrealObjectKey) -> Self {
-        RecordIdKey::Array(surrealdb::types::Array::from(vec![
-            value.scope.room_id.into_value(),
-            value.scope.collection_id.into_value(),
-            value.object_id.into_value(),
-        ]))
+    async fn delete(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError> {
+        Ok(self
+            .db
+            .delete(RecordId::from(key))
+            .await?
+            .map(|deleted: SurrealObject| deleted.into()))
     }
 }
 
 #[async_trait]
 impl ObjectRepository for SurrealObjectRepository {
-    async fn store_object(
-        &self,
-        scope: ObjectScope,
-        object: NewObject,
-    ) -> Result<Object, ObjectRepositoryError> {
-        SurrealObjectRepository::store_object(self, scope, object).await
+    async fn put(&self, object: Put) -> Result<Object, ObjectRepositoryError> {
+        self.put(object).await
     }
 
-    async fn fetch_objects(
-        &self,
-        scope: ObjectScope,
-    ) -> Result<Vec<Object>, ObjectRepositoryError> {
-        SurrealObjectRepository::fetch_objects(self, scope).await
+    async fn get(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError> {
+        self.get(key).await
     }
 
-    async fn stream_objects(
-        &self,
-        scope: ObjectScope,
-    ) -> Result<Subscription<'_>, ObjectRepositoryError> {
-        SurrealObjectRepository::stream_objects(self, scope).await
+    async fn query(&self, query: Query) -> Result<Vec<Object>, ObjectRepositoryError> {
+        self.query(query).await
     }
 
-    async fn edit_object(
-        &self,
-        key: ObjectKey,
-        content: ObjectContent,
-    ) -> Result<Object, ObjectRepositoryError> {
-        SurrealObjectRepository::edit_object(self, key, content).await
+    async fn live_query(&self, query: Query) -> Result<Subscription<'_>, ObjectRepositoryError> {
+        self.live_query(query).await
+    }
+
+    async fn delete(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError> {
+        self.delete(key).await
     }
 }

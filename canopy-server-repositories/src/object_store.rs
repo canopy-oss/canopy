@@ -1,46 +1,48 @@
+use std::fmt::Display;
+
 use async_trait::async_trait;
 use chrono::Utc;
 use futures::{Stream, stream::BoxStream};
 
-#[derive(Debug, Clone)]
-pub struct ObjectScope {
-    pub room_id: uuid::Uuid,
-    pub collection_id: uuid::Uuid,
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Key(Vec<String>);
+
+impl From<String> for Key {
+    fn from(value: String) -> Self {
+        Key(value.split(":").map(ToString::to_string).collect())
+    }
 }
 
-#[derive(Debug, Clone)]
-pub struct ObjectKey {
-    pub scope: ObjectScope,
-    pub object_id: uuid::Uuid,
+impl Key {
+    pub fn new(value: String) -> Self {
+        Self(vec![value])
+    }
+
+    pub fn push(mut self, value: String) -> Self {
+        self.0.push(value);
+        self
+    }
 }
 
-#[derive(Debug, Clone)]
-pub struct NewObject {
-    pub object_id: uuid::Uuid,
-    pub content: ObjectContent,
-}
-
-impl NewObject {
-    pub fn new(content: ObjectContent) -> Self {
-        Self {
-            object_id: uuid::Uuid::now_v7(),
-            content,
-        }
+impl Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.join(":"))
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct ObjectContent {
-    pub author: uuid::Uuid,
-    pub value: serde_json::Value,
+pub struct CompositKey {
+    pub collection_key: Key,
+    pub range_key: Option<Key>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Object {
-    pub object_id: uuid::Uuid,
+    pub key: CompositKey,
+    pub revision: u64,
     pub created_at: chrono::DateTime<Utc>,
     pub updated_at: Option<chrono::DateTime<Utc>>,
-    pub content: ObjectContent,
+    pub value: serde_json::Value,
 }
 
 pub enum Action {
@@ -83,25 +85,39 @@ pub enum ObjectRepositoryError {
     EngineError(anyhow::Error),
 }
 
+pub struct Put {
+    pub key: CompositKey,
+    pub value: serde_json::Value,
+}
+
+pub struct RangeFilter {
+    pub start: Option<Key>,
+    pub end: Option<Key>,
+}
+
+pub enum Direction {
+    Asc,
+    Desc,
+}
+
+pub struct Query {
+    pub collection_key: Key,
+    pub range: Option<RangeFilter>,
+    pub limit: usize,
+    pub direction: Direction,
+}
+
 #[async_trait]
 pub trait ObjectRepository {
-    async fn store_object(
-        &self,
-        scope: ObjectScope,
-        object: NewObject,
-    ) -> Result<Object, ObjectRepositoryError>;
+    async fn put(&self, object: Put) -> Result<Object, ObjectRepositoryError>;
 
-    async fn fetch_objects(&self, scope: ObjectScope)
-    -> Result<Vec<Object>, ObjectRepositoryError>;
+    async fn get(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError>;
 
-    async fn stream_objects(
-        &self,
-        scope: ObjectScope,
-    ) -> Result<Subscription<'_>, ObjectRepositoryError>;
+    async fn query(&self, query: Query) -> Result<Vec<Object>, ObjectRepositoryError>;
 
-    async fn edit_object(
-        &self,
-        key: ObjectKey,
-        content: ObjectContent,
-    ) -> Result<Object, ObjectRepositoryError>;
+    async fn live_query(&self, query: Query) -> Result<Subscription<'_>, ObjectRepositoryError>;
+
+    async fn delete(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError>;
+
+    // TODO: Index
 }
