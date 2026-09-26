@@ -1,7 +1,11 @@
-//! Backend-independent contract checks. Each function accepts any ObjectRepository
-//! and uses fresh scopes, so adapters can share a database safely.
+//! Backend-independent contract checks for `ObjectRepository`.
+//!
+//! Every check generates fresh random keys, so an adapter can safely share a
+//! single database across the whole suite.
+
 use canopy_server_repositories::object_store::{
-    Action, NewObject, Object, ObjectContent, ObjectKey, ObjectRepository, ObjectScope,
+    Action, CompositKey, Direction, Key, Modification, Object, ObjectRepository, Put, Query,
+    RangeFilter, Subscription,
 };
 use futures::StreamExt;
 use serde_json::json;
@@ -9,246 +13,346 @@ use std::time::Duration;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-fn scope() -> ObjectScope {
-    ObjectScope {
-        room_id: Uuid::new_v4(),
-        collection_id: Uuid::new_v4(),
+/// A fresh random collection key; collisions with other tests are impossible.
+pub fn collection_key() -> Key {
+    Key::new(format!("collection-{}", Uuid::new_v4()))
+}
+
+/// A fresh random range key.
+pub fn range_key() -> Key {
+    Key::new(format!("range-{}", Uuid::new_v4()))
+}
+
+pub fn composite_key(collection_key: Key, range_key: Option<Key>) -> CompositKey {
+    CompositKey {
+        collection_key,
+        range_key,
     }
 }
 
-fn object() -> NewObject {
-    NewObject::new(ObjectContent {
-        author: Uuid::new_v4(),
-        value: json!({"text": "hello 🌳", "nested": {"enabled": true}, "items": [1, null, "two"]}),
+/// Contract queries only exercise the range part of a query: everything, in
+/// ascending order.
+pub fn query(collection_key: Key, range: Option<RangeFilter>) -> Query {
+    Query {
+        collection_key,
+        range,
+        limit: usize::MAX,
+        direction: Direction::Asc,
+    }
+}
+
+fn sample_value() -> serde_json::Value {
+    json!({
+        "text": "hello 🌳",
+        "nested": {"enabled": true},
+        "items": [1, null, "two"]
     })
 }
 
-// Creation supplies identity/content; the repository supplies timestamps.
-// Keep the returned object as the expected value for reads and notifications.
-async fn store<R: ObjectRepository>(repo: &R, scope: ObjectScope, input: NewObject) -> Object {
-    let stored = repo.store_object(scope, input.clone()).await.unwrap();
-    assert_eq!(stored.object_id, input.object_id);
-    assert_eq!(stored.content.author, input.content.author);
-    assert_eq!(stored.content.value, input.content.value);
+pub fn assert_object(actual: &Object, expected: &Object) {
+    assert_eq!(
+        actual.key.collection_key, expected.key.collection_key, "collection key mismatch"
+    );
+    assert_eq!(actual.key.range_key, expected.key.range_key, "range key mismatch");
+    assert_eq!(actual.revision, expected.revision, "revision mismatch");
+    assert_eq!(actual.created_at, expected.created_at, "created_at mismatch");
+    assert_eq!(actual.updated_at, expected.updated_at, "updated_at mismatch");
+    assert_eq!(actual.value, expected.value, "value mismatch");
+}
 
-    if let Some(updated_at) = stored.updated_at {
-        assert!(updated_at >= stored.created_at);
+fn range_strings(objects: &[Object]) -> Vec<String> {
+    objects
+        .iter()
+        .filter_map(|o| o.key.range_key.as_ref().map(|k| k.to_string()))
+        .collect()
+}
+
+/// Waits for the next notification, failing the test if the stream stays
+/// silent or ends early.
+pub async fn next_event<'a>(stream: &mut Subscription<'a>, what: &str) -> Modification {
+    timeout(Duration::from_secs(5), stream.next())
+        .await
+        .unwrap_or_else(|_| panic!("{what} notification timed out"))
+        .unwrap_or_else(|| panic!("{what} notification: stream ended early"))
+        .unwrap()
+}
+
+/// `put` supplies identity (revision, timestamps) on top of the caller's key
+/// and value, and `get` round-trips the stored object.
+pub async fn put_and_get<R: ObjectRepository>(repo: &R) {
+    let key = composite_key(collection_key(), Some(range_key()));
+    let value = sample_value();
+
+    let stored = repo
+        .put(Put {
+            key: key.clone(),
+            value: value.clone(),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(stored.key.collection_key, key.collection_key);
+    assert_eq!(stored.key.range_key, key.range_key);
+    assert_eq!(stored.revision, 1, "a fresh object starts at revision 1");
+    assert_eq!(stored.value, value);
+    let updated_at = stored
+        .updated_at
+        .expect("a fresh object must carry an updated_at");
+    assert!(updated_at >= stored.created_at);
+
+    let fetched = repo
+        .get(key.clone())
+        .await
+        .unwrap()
+        .expect("the object must exist after put");
+    assert_object(&fetched, &stored);
+
+    // A fresh key that was never stored resolves to None.
+    assert!(repo
+        .get(composite_key(collection_key(), Some(range_key())))
+        .await
+        .unwrap()
+        .is_none());
+}
+
+/// `put` is insert-only: writing an existing key must fail and must not touch
+/// the stored object.
+pub async fn put_existing_errors<R: ObjectRepository>(repo: &R) {
+    let key = composite_key(collection_key(), Some(range_key()));
+
+    let stored = repo
+        .put(Put {
+            key: key.clone(),
+            value: sample_value(),
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        repo.put(Put {
+            key: key.clone(),
+            value: json!({"replacement": true}),
+        })
+        .await
+        .is_err(),
+        "put must reject an existing key"
+    );
+
+    let current = repo
+        .get(key)
+        .await
+        .unwrap()
+        .expect("the original object must be untouched");
+    assert_object(&current, &stored);
+}
+
+/// A query returns every object in the collection, in range-key order, and
+/// never leaks objects from other collections.
+pub async fn query_collection<R: ObjectRepository>(repo: &R) {
+    let collection = collection_key();
+
+    // One object without a range key plus one per range key.
+    let mut expected = Vec::new();
+    expected.push(
+        repo.put(Put {
+            key: composite_key(collection.clone(), None),
+            value: json!({"index": 0}),
+        })
+        .await
+        .unwrap(),
+    );
+    for (index, range) in ["alpha", "beta", "gamma"].iter().enumerate() {
+        expected.push(
+            repo.put(Put {
+                key: composite_key(collection.clone(), Some(Key::new(range.to_string()))),
+                value: json!({"index": index + 1}),
+            })
+            .await
+            .unwrap(),
+        );
     }
 
-    stored
-}
-
-fn assert_object(actual: &Object, expected: &Object) {
-    assert_eq!(actual.object_id, expected.object_id);
-    assert_eq!(actual.created_at, expected.created_at);
-    assert_eq!(actual.content.author, expected.content.author);
-    assert_eq!(actual.content.value, expected.content.value);
-}
-
-pub async fn empty_scope<R: ObjectRepository>(repo: &R) {
-    assert!(repo.fetch_objects(scope()).await.unwrap().is_empty());
-}
-
-pub async fn store_and_fetch<R: ObjectRepository>(repo: &R) {
-    let scope = scope();
-
-    let expected = [
-        store(repo, scope.clone(), object()).await,
-        store(repo, scope.clone(), object()).await,
-    ];
-
-    let actual = repo.fetch_objects(scope).await.unwrap();
-    assert_eq!(actual.len(), expected.len());
+    let actual = repo.query(query(collection, None)).await.unwrap();
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "query must return the whole collection"
+    );
 
     for expected in &expected {
         let actual = actual
             .iter()
-            .find(|o| o.object_id == expected.object_id)
-            .unwrap();
-
+            .find(|o| o.key.range_key == expected.key.range_key)
+            .unwrap_or_else(|| panic!("query must return every object in the collection"));
         assert_object(actual, expected);
-        assert_eq!(actual.updated_at, expected.updated_at);
     }
+
+    // Ranged objects must come back ordered by range key.
+    assert_eq!(
+        range_strings(&actual),
+        vec![
+            "alpha".to_string(),
+            "beta".to_string(),
+            "gamma".to_string()
+        ]
+    );
+
+    // Other collections stay empty.
+    assert!(repo
+        .query(query(collection_key(), None))
+        .await
+        .unwrap()
+        .is_empty());
 }
 
-pub async fn scope_isolation<R: ObjectRepository>(repo: &R) {
-    let first = scope();
+/// Range filters bound the result by range key: start is inclusive, end is
+/// exclusive, and either side may be open.
+pub async fn query_range_filter<R: ObjectRepository>(repo: &R) {
+    let collection = collection_key();
 
-    let scopes = [
-        first.clone(),
-        ObjectScope {
-            room_id: Uuid::new_v4(),
-            ..first.clone()
-        },
-        ObjectScope {
-            collection_id: Uuid::new_v4(),
-            ..first
-        },
-    ];
-
-    // Identical object IDs must coexist in different rooms and collections.
-    let mut input = object();
-    let mut expected = Vec::new();
-
-    for (i, scope) in scopes.iter().enumerate() {
-        input.content.value = json!({"scope": i});
-        expected.push(store(repo, scope.clone(), input.clone()).await);
+    for range in ["a", "b", "c", "d"] {
+        repo.put(Put {
+            key: composite_key(collection.clone(), Some(Key::new(range.to_string()))),
+            value: json!(range),
+        })
+        .await
+        .unwrap();
     }
 
-    for (scope, expected) in scopes.into_iter().zip(expected) {
-        let actual = repo.fetch_objects(scope).await.unwrap();
-        assert_eq!(actual.len(), 1);
-        assert_object(&actual[0], &expected);
-        assert_eq!(actual[0].updated_at, expected.updated_at);
-    }
+    // Start inclusive, end exclusive.
+    let actual = repo
+        .query(query(
+            collection.clone(),
+            Some(RangeFilter {
+                start: Some(Key::new("b".to_string())),
+                end: Some(Key::new("d".to_string())),
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        range_strings(&actual),
+        vec!["b".to_string(), "c".to_string()]
+    );
+
+    // An open start covers everything below the end.
+    let actual = repo
+        .query(query(
+            collection.clone(),
+            Some(RangeFilter {
+                start: None,
+                end: Some(Key::new("c".to_string())),
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        range_strings(&actual),
+        vec!["a".to_string(), "b".to_string()]
+    );
+
+    // An open end covers everything from the start.
+    let actual = repo
+        .query(query(
+            collection.clone(),
+            Some(RangeFilter {
+                start: Some(Key::new("c".to_string())),
+                end: None,
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        range_strings(&actual),
+        vec!["c".to_string(), "d".to_string()]
+    );
+
+    // A range past the last key is empty.
+    let actual = repo
+        .query(query(
+            collection,
+            Some(RangeFilter {
+                start: Some(Key::new("e".to_string())),
+                end: None,
+            }),
+        ))
+        .await
+        .unwrap();
+    assert!(actual.is_empty());
 }
 
-pub async fn edit_existing<R: ObjectRepository>(repo: &R) {
-    let scope = scope();
-    let mut expected = store(repo, scope.clone(), object()).await;
-    let untouched = store(repo, scope.clone(), object()).await;
+/// `delete` returns the removed object and the key resolves to None from then
+/// on; deleting a missing key also resolves to None.
+pub async fn delete<R: ObjectRepository>(repo: &R) {
+    let key = composite_key(collection_key(), Some(range_key()));
 
-    expected.content = ObjectContent {
-        author: Uuid::new_v4(),
-        value: json!({"replacement": [false, 42]}),
-    };
-
-    let key = ObjectKey {
-        scope: scope.clone(),
-        object_id: expected.object_id,
-    };
-
-    let edited = repo
-        .edit_object(key, expected.content.clone())
+    let stored = repo
+        .put(Put {
+            key: key.clone(),
+            value: sample_value(),
+        })
         .await
         .unwrap();
 
-    assert_object(&edited, &expected);
-    assert!(edited.updated_at.is_some());
-    assert!(edited.updated_at.unwrap() >= edited.created_at);
-    let actual = repo.fetch_objects(scope).await.unwrap();
-    assert_eq!(actual.len(), 2);
+    let deleted = repo
+        .delete(key.clone())
+        .await
+        .unwrap()
+        .expect("delete must return the removed object");
+    assert_object(&deleted, &stored);
 
-    let stored = actual
-        .iter()
-        .find(|o| o.object_id == expected.object_id)
-        .unwrap();
-
-    assert_object(stored, &expected);
-    assert_eq!(stored.updated_at, edited.updated_at);
-
-    assert_object(
-        actual
-            .iter()
-            .find(|o| o.object_id == untouched.object_id)
-            .unwrap(),
-        &untouched,
-    );
-}
-
-pub async fn edit_missing<R: ObjectRepository>(repo: &R) {
-    let original_scope = scope();
-    let original = store(repo, original_scope.clone(), object()).await;
-
-    let wrong_scopes = [
-        ObjectScope {
-            room_id: Uuid::new_v4(),
-            ..original_scope.clone()
-        },
-        ObjectScope {
-            collection_id: Uuid::new_v4(),
-            ..original_scope.clone()
-        },
-    ];
-
-    for wrong_scope in wrong_scopes {
-        let wrong_key = ObjectKey {
-            scope: wrong_scope.clone(),
-            object_id: original.object_id,
-        };
-
-        assert!(
-            repo.edit_object(wrong_key, original.content.clone())
-                .await
-                .is_err()
-        );
-
-        assert!(repo.fetch_objects(wrong_scope).await.unwrap().is_empty());
-    }
-
-    let wrong_key = ObjectKey {
-        scope: original_scope.clone(),
-        object_id: Uuid::new_v4(),
-    };
+    assert!(repo.get(key.clone()).await.unwrap().is_none());
 
     assert!(
-        repo.edit_object(wrong_key, original.content.clone())
-            .await
-            .is_err()
+        repo.delete(key).await.unwrap().is_none(),
+        "deleting a missing key must resolve to None"
     );
-
-    let actual = repo.fetch_objects(original_scope).await.unwrap();
-    assert_eq!(actual.len(), 1);
-    assert_object(&actual[0], &original);
 }
 
+/// A live query delivers only its own collection: an add and a delete arrive
+/// with the object, and writes to other collections never do.
 pub async fn live_changes<R: ObjectRepository>(repo: &R) {
-    let scope = scope();
-    let mut stream = repo.stream_objects(scope.clone()).await.unwrap();
+    let collection = collection_key();
+    let mut stream = repo
+        .live_query(query(collection.clone(), None))
+        .await
+        .unwrap();
 
-    // Foreign writes precede the matching write: an unfiltered stream fails
-    // deterministically when its first notification is inspected.
-    for foreign_scope in [
-        ObjectScope {
-            room_id: Uuid::new_v4(),
-            ..scope.clone()
-        },
-        ObjectScope {
-            collection_id: Uuid::new_v4(),
-            ..scope.clone()
-        },
-    ] {
-        store(repo, foreign_scope, object()).await;
+    // Noise in other collections must never reach the stream: if the first
+    // notification inspected is not ours, the subscription is leaking.
+    for noise in 0..2 {
+        repo.put(Put {
+            key: composite_key(
+                collection_key(),
+                Some(Key::new(format!("noise-{noise}"))),
+            ),
+            value: json!({"noise": noise}),
+        })
+        .await
+        .unwrap();
     }
 
-    let mut expected = store(repo, scope.clone(), object()).await;
-
-    let event = timeout(Duration::from_secs(5), stream.next())
+    let key = composite_key(collection.clone(), Some(Key::new("lively".to_string())));
+    let stored = repo
+        .put(Put {
+            key: key.clone(),
+            value: json!({"alive": true}),
+        })
         .await
-        .expect("create notification timed out")
-        .expect("stream ended")
         .unwrap();
 
+    let event = next_event(&mut stream, "add").await;
     assert!(matches!(event.action, Action::Add));
-    assert_object(&event.object, &expected);
-    assert_eq!(event.object.updated_at, expected.updated_at);
+    assert_object(&event.object, &stored);
 
-    expected.content.value = json!({"edited": true});
+    repo.delete(key).await.unwrap();
 
-    let key = ObjectKey {
-        scope,
-        object_id: expected.object_id,
-    };
-
-    let edited = repo
-        .edit_object(key, expected.content.clone())
-        .await
-        .unwrap();
-
-    let event = timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("edit notification timed out")
-        .expect("stream ended")
-        .unwrap();
-
-    assert!(matches!(event.action, Action::Modify));
-    assert_object(&event.object, &expected);
-    assert_eq!(event.object.updated_at, edited.updated_at);
+    let event = next_event(&mut stream, "remove").await;
+    assert!(matches!(event.action, Action::Remove));
+    assert_object(&event.object, &stored);
 
     assert!(
-        timeout(Duration::from_millis(200), stream.next())
-            .await
-            .is_err(),
+        timeout(Duration::from_millis(200), stream.next()).await.is_err(),
         "unexpected extra notification"
     );
 }

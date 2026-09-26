@@ -1,7 +1,7 @@
 DEFINE TABLE IF NOT EXISTS object SCHEMALESS;
 
 DEFINE FIELD IF NOT EXISTS collection_key ON object TYPE string;
-DEFINE FIELD IF NOT EXISTS range_key ON object TYPE string;
+DEFINE FIELD IF NOT EXISTS range_key ON object TYPE option<string>;
 
 DEFINE FIELD IF NOT EXISTS created_at ON object
     TYPE datetime

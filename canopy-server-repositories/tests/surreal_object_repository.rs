@@ -1,14 +1,23 @@
 mod common;
 
-use canopy_server_repositories::surreal_db::SurrealObjectRepository;
 use std::time::Duration;
-use surrealdb::{Surreal, engine::remote::ws::Ws};
+
+use canopy_server_repositories::object_store::{Action, Key, Object, ObjectRepository, Put};
+use canopy_server_repositories::surreal_db::{SurrealObject, SurrealObjectRepository};
+use serde_json::json;
+use surrealdb::{
+    Surreal,
+    engine::remote::ws::{Client, Ws},
+    types::RecordId,
+};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt, core::IntoContainerPort, runners::AsyncRunner,
 };
 use tokio::time::{sleep, timeout};
 
-async fn fixture() -> (SurrealObjectRepository, ContainerAsync<GenericImage>) {
+type RemoteDb = Surreal<Client>;
+
+async fn fixture() -> (SurrealObjectRepository, RemoteDb, ContainerAsync<GenericImage>) {
     let container = GenericImage::new("surrealdb/surrealdb", "v3.2.4")
         .with_exposed_port(8000.tcp())
         .with_cmd([
@@ -29,7 +38,7 @@ async fn fixture() -> (SurrealObjectRepository, ContainerAsync<GenericImage>) {
 
     // A successful WebSocket connection verifies RPC readiness, not just that
     // the container has started or its port has been assigned.
-    let db = timeout(Duration::from_secs(30), async {
+    let db: RemoteDb = timeout(Duration::from_secs(30), async {
         loop {
             if let Ok(db) = Surreal::new::<Ws>(&address).await {
                 break db;
@@ -46,31 +55,97 @@ async fn fixture() -> (SurrealObjectRepository, ContainerAsync<GenericImage>) {
         .await
         .unwrap();
 
-    (
-        SurrealObjectRepository::connect(db).await.unwrap(),
-        container,
-    )
+    // The repository keeps one handle; the raw handle lets tests perform
+    // writes the trait does not express.
+    let repo = SurrealObjectRepository::connect(db.clone()).await.unwrap();
+
+    (repo, db, container)
 }
 
-// Register the same generic contract cases for this backend. Other adapters
-// need only their own fixture and can call the functions in common directly.
+// Registers the backend-independent contract cases. Other adapters need only
+// their own fixture and can reuse the functions in common.
 macro_rules! contract_tests {
     ($($case:ident),+ $(,)?) => { $(
         #[tokio::test]
         async fn $case() {
-            let (repo, _container) = fixture().await;
+            let (repo, _db, _container) = fixture().await;
 
             timeout(Duration::from_secs(30), common::$case(&repo))
-                .await.expect("repository contract test timed out");
+                .await
+                .expect("repository contract test timed out");
         }
     )+ };
 }
 
 contract_tests!(
-    empty_scope,
-    store_and_fetch,
-    scope_isolation,
-    edit_existing,
-    edit_missing,
+    put_and_get,
+    put_existing_errors,
+    query_collection,
+    query_range_filter,
+    delete,
     live_changes
 );
+
+/// `put` is insert-only, so a `Modify` can only come from a write outside the
+/// trait (another service, a migration, an admin tool). Drive a partial update
+/// through the raw client and verify the Update → Modify mapping.
+#[tokio::test]
+async fn live_modify_from_external_update() {
+    let (repo, db, _container) = fixture().await;
+
+    let key = common::composite_key(common::collection_key(), Some(common::range_key()));
+    let stored = ObjectRepository::put(
+        &repo,
+        Put {
+            key: key.clone(),
+            value: json!({"state": "before"}),
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut stream = ObjectRepository::live_query(
+        &repo,
+        common::query(stored.key.collection_key.clone(), None),
+    )
+    .await
+    .unwrap();
+
+    let mut results = db
+        .query("UPDATE $record SET value = $value")
+        .bind((
+            "record",
+            RecordId::from(key),
+            "value",
+            json!({"state": "after"}),
+        ))
+        .await
+        .expect("partial update through the raw client failed");
+
+    let updated: Option<SurrealObject> = results.take(0).expect("UPDATE returned no record");
+    let expected: Object = updated.expect("UPDATE returned no record").into();
+
+    assert_eq!(
+        expected.created_at, stored.created_at,
+        "created_at must survive an update"
+    );
+    assert!(
+        expected.updated_at.unwrap() > stored.updated_at.unwrap(),
+        "updated_at must move forward"
+    );
+
+    let event = common::next_event(&mut stream, "modify").await;
+    assert!(matches!(event.action, Action::Modify));
+    common::assert_object(&event.object, &expected);
+}
+
+#[test]
+fn key_segments() {
+    let key = Key::from("a:b:c".to_string());
+    assert_eq!(key.to_string(), "a:b:c");
+
+    let pushed = Key::new("a".to_string())
+        .push("b".to_string())
+        .push("c".to_string());
+    assert_eq!(pushed, key);
+}
