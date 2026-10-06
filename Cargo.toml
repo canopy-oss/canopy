@@ -11,6 +11,7 @@ dioxus = { version = "0.7", features = ["web"] }
 resolver = "3"
 
 members = [
+    "canopy-cli",
     "canopy-server-plugin",
     "canopy-client-plugin",
     "canopy-server",
