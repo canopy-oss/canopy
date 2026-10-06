@@ -1,0 +1,67 @@
+package canopy:server-plugin@0.1.0;
+
+interface storage {
+    resource key {
+        constructor(init: string);
+        push: func(value: string);
+    }
+
+    record composite-key {
+        collection-key: key,
+        range-key: key,
+    }
+
+    record put {
+        key: composite-key,
+        value: string,
+    }
+
+    record object {
+        key: composite-key,
+        revision: u64,
+        created-at: string,
+        updated-at: option<string>,
+        value: string,
+    }
+
+    record range-filter {
+        start: option<key>,
+        end: option<key>,
+    }
+
+    enum direction {
+        asc,
+        desc,
+    }
+
+    record query {
+        collection-key: key,
+        range: option<range-filter>,
+        limit: u64,
+        direction: direction,
+    }
+
+    variant object-repository-error {
+        engine(string),
+    }
+
+    put-object: async func(object: put) -> result<object, object-repository-error>;
+    get-object: async func(key: composite-key) -> result<option<object>, object-repository-error>;
+    query-objects: async func(query: query) -> result<list<object>, object-repository-error>;
+    delete: async func(key: composite-key) -> result<option<object>, object-repository-error>;
+}
+
+interface server-plugin-runtime {
+    invoke: async func(name: string, args: string) -> result<string,plugin-error>; 
+
+    variant plugin-error {
+        invalid-name(string),
+        incompatible-args(string),
+        runtime-error(string)
+    }
+}
+
+world canopy-server-plugin {
+    export server-plugin-runtime;
+    import storage;
+}

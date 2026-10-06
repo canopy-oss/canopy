@@ -6,13 +6,13 @@ use chrono::Utc;
 use futures::{StreamExt, TryStreamExt};
 use surrealdb::{
     Notification, Surreal,
-    engine::remote::ws::Client,
+    engine::remote::ws::{Client, Ws, Wss},
     types::{Range, RecordId, RecordIdKey, RecordIdKeyRange, SurrealValue, Value, array},
 };
 
 use crate::object_store::{
-    Action, CompositKey, Modification, Object, ObjectRepository, ObjectRepositoryError, Put, Query,
-    Subscription,
+    Action, CompositeKey, Modification, Object, ObjectRepository, ObjectRepositoryError, Put,
+    Query, Subscription,
 };
 
 impl From<surrealdb::Error> for ObjectRepositoryError {
@@ -34,7 +34,7 @@ pub struct SurrealObject {
 impl From<SurrealObject> for Object {
     fn from(value: SurrealObject) -> Self {
         Self {
-            key: CompositKey {
+            key: CompositeKey {
                 collection_key: value.collection_key.into(),
                 range_key: value.range_key.map(Into::into),
             },
@@ -57,8 +57,8 @@ pub struct SurrealObjectRepository {
     db: Surreal<Client>,
 }
 
-impl From<CompositKey> for RecordId {
-    fn from(value: CompositKey) -> Self {
+impl From<CompositeKey> for RecordId {
+    fn from(value: CompositeKey) -> Self {
         RecordId::new(
             "object",
             RecordIdKey::Array(array![
@@ -118,6 +118,25 @@ impl SurrealObjectRepository {
         Ok(Self { db })
     }
 
+    /// Connects to a remote SurrealDB server over WebSocket, selects the
+    /// namespace and database, and prepares the object schema.
+    ///
+    /// `url` may be a bare `host:port` or a full `ws://host:port` — the
+    /// surrealdb `Ws` endpoint prepends the scheme itself, so any scheme is
+    /// stripped here first.
+    pub async fn connect_url(url: &str, namespace: &str, database: &str) -> anyhow::Result<Self> {
+        let db: Surreal<Client> = if let Some(endpoint) = url.strip_prefix("wss://") {
+            Surreal::new::<Wss>(endpoint).await?
+        } else {
+            // `Ws` endpoints take a bare `host:port` (the crate prepends the
+            // scheme); accept a `ws://` prefix too for convenience.
+            let endpoint = url.strip_prefix("ws://").unwrap_or(url);
+            Surreal::new::<Ws>(endpoint).await?
+        };
+        db.use_ns(namespace).use_db(database).await?;
+        Ok(Self::connect(db).await?)
+    }
+
     async fn put(&self, object: Put) -> Result<Object, ObjectRepositoryError> {
         let put = SurrealPut {
             collection_key: object.key.collection_key.to_string(),
@@ -139,7 +158,7 @@ impl SurrealObjectRepository {
         Ok(new_object.into())
     }
 
-    async fn get(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError> {
+    async fn get(&self, key: CompositeKey) -> Result<Option<Object>, ObjectRepositoryError> {
         let record: Option<SurrealObject> = self.db.select(RecordId::from(key)).await?;
         Ok(record.map(Into::into))
     }
@@ -177,7 +196,7 @@ impl SurrealObjectRepository {
         Ok(Subscription::from(internal_stream))
     }
 
-    async fn delete(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError> {
+    async fn delete(&self, key: CompositeKey) -> Result<Option<Object>, ObjectRepositoryError> {
         Ok(self
             .db
             .delete(RecordId::from(key))
@@ -192,7 +211,7 @@ impl ObjectRepository for SurrealObjectRepository {
         self.put(object).await
     }
 
-    async fn get(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError> {
+    async fn get(&self, key: CompositeKey) -> Result<Option<Object>, ObjectRepositoryError> {
         self.get(key).await
     }
 
@@ -204,7 +223,7 @@ impl ObjectRepository for SurrealObjectRepository {
         self.live_query(query).await
     }
 
-    async fn delete(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError> {
+    async fn delete(&self, key: CompositeKey) -> Result<Option<Object>, ObjectRepositoryError> {
         self.delete(key).await
     }
 }

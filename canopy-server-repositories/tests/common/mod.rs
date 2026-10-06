@@ -4,7 +4,7 @@
 //! single database across the whole suite.
 
 use canopy_server_repositories::object_store::{
-    Action, CompositKey, Direction, Key, Modification, Object, ObjectRepository, Put, Query,
+    Action, CompositeKey, Direction, Key, Modification, Object, ObjectRepository, Put, Query,
     RangeFilter, Subscription,
 };
 use futures::StreamExt;
@@ -23,8 +23,8 @@ pub fn range_key() -> Key {
     Key::new(format!("range-{}", Uuid::new_v4()))
 }
 
-pub fn composite_key(collection_key: Key, range_key: Option<Key>) -> CompositKey {
-    CompositKey {
+pub fn composite_key(collection_key: Key, range_key: Option<Key>) -> CompositeKey {
+    CompositeKey {
         collection_key,
         range_key,
     }
@@ -51,12 +51,22 @@ fn sample_value() -> serde_json::Value {
 
 pub fn assert_object(actual: &Object, expected: &Object) {
     assert_eq!(
-        actual.key.collection_key, expected.key.collection_key, "collection key mismatch"
+        actual.key.collection_key, expected.key.collection_key,
+        "collection key mismatch"
     );
-    assert_eq!(actual.key.range_key, expected.key.range_key, "range key mismatch");
+    assert_eq!(
+        actual.key.range_key, expected.key.range_key,
+        "range key mismatch"
+    );
     assert_eq!(actual.revision, expected.revision, "revision mismatch");
-    assert_eq!(actual.created_at, expected.created_at, "created_at mismatch");
-    assert_eq!(actual.updated_at, expected.updated_at, "updated_at mismatch");
+    assert_eq!(
+        actual.created_at, expected.created_at,
+        "created_at mismatch"
+    );
+    assert_eq!(
+        actual.updated_at, expected.updated_at,
+        "updated_at mismatch"
+    );
     assert_eq!(actual.value, expected.value, "value mismatch");
 }
 
@@ -108,11 +118,12 @@ pub async fn put_and_get<R: ObjectRepository>(repo: &R) {
     assert_object(&fetched, &stored);
 
     // A fresh key that was never stored resolves to None.
-    assert!(repo
-        .get(composite_key(collection_key(), Some(range_key())))
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        repo.get(composite_key(collection_key(), Some(range_key())))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// `put` is insert-only: writing an existing key must fail and must not touch
@@ -190,19 +201,16 @@ pub async fn query_collection<R: ObjectRepository>(repo: &R) {
     // Ranged objects must come back ordered by range key.
     assert_eq!(
         range_strings(&actual),
-        vec![
-            "alpha".to_string(),
-            "beta".to_string(),
-            "gamma".to_string()
-        ]
+        vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()]
     );
 
     // Other collections stay empty.
-    assert!(repo
-        .query(query(collection_key(), None))
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        repo.query(query(collection_key(), None))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// Range filters bound the result by range key: start is inclusive, end is
@@ -322,10 +330,7 @@ pub async fn live_changes<R: ObjectRepository>(repo: &R) {
     // notification inspected is not ours, the subscription is leaking.
     for noise in 0..2 {
         repo.put(Put {
-            key: composite_key(
-                collection_key(),
-                Some(Key::new(format!("noise-{noise}"))),
-            ),
+            key: composite_key(collection_key(), Some(Key::new(format!("noise-{noise}")))),
             value: json!({"noise": noise}),
         })
         .await
@@ -352,7 +357,9 @@ pub async fn live_changes<R: ObjectRepository>(repo: &R) {
     assert_object(&event.object, &stored);
 
     assert!(
-        timeout(Duration::from_millis(200), stream.next()).await.is_err(),
+        timeout(Duration::from_millis(200), stream.next())
+            .await
+            .is_err(),
         "unexpected extra notification"
     );
 }

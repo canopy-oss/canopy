@@ -31,14 +31,14 @@ impl Display for Key {
 }
 
 #[derive(Debug, Clone)]
-pub struct CompositKey {
+pub struct CompositeKey {
     pub collection_key: Key,
     pub range_key: Option<Key>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Object {
-    pub key: CompositKey,
+    pub key: CompositeKey,
     pub revision: u64,
     pub created_at: chrono::DateTime<Utc>,
     pub updated_at: Option<chrono::DateTime<Utc>>,
@@ -86,7 +86,7 @@ pub enum ObjectRepositoryError {
 }
 
 pub struct Put {
-    pub key: CompositKey,
+    pub key: CompositeKey,
     pub value: serde_json::Value,
 }
 
@@ -111,13 +111,13 @@ pub struct Query {
 pub trait ObjectRepository {
     async fn put(&self, object: Put) -> Result<Object, ObjectRepositoryError>;
 
-    async fn get(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError>;
+    async fn get(&self, key: CompositeKey) -> Result<Option<Object>, ObjectRepositoryError>;
 
     async fn query(&self, query: Query) -> Result<Vec<Object>, ObjectRepositoryError>;
 
     async fn live_query(&self, query: Query) -> Result<Subscription<'_>, ObjectRepositoryError>;
 
-    async fn delete(&self, key: CompositKey) -> Result<Option<Object>, ObjectRepositoryError>;
+    async fn delete(&self, key: CompositeKey) -> Result<Option<Object>, ObjectRepositoryError>;
 
     // TODO: Index
 }

@@ -1,0 +1,8 @@
+[package]
+name = "hello_world"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+canopy-client-plugin = { path = '../../canopy-client-plugin', features = ["web"] }
+dioxus = { version = "0.7", features = ["web"] }

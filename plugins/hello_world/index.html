@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Canopy Plugin Test</title>
+</head>
+<body>
+    <div id="main"></div>
+
+    <!-- Replace this handler to exercise RPC responses and failures.
+         Dioxus injects the app bootstrap automatically. -->
+    <script>
+        globalThis.canopyRpcHandler = async (request) => {
+            console.log('Plugin RPC request:', request);
+            return { data: `Test shell received: ${request.data}` };
+        };
+    </script>
+
+</body>
+</html>

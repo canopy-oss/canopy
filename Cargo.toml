@@ -4,7 +4,17 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+canopy-client-plugin = { path = "canopy-client-plugin" }
+dioxus = { version = "0.7", features = ["web"] }
 
 [workspace]
 resolver = "3"
-members = ["canopy-core", "canopy-server", "canopy-server-repositories"]
+
+members = [
+    "canopy-server-plugin",
+    "canopy-client-plugin",
+    "canopy-server",
+    "canopy-server-repositories"
+]
+
+exclude = ["plugins/hello_world"]

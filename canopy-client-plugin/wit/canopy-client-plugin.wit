@@ -1,0 +1,30 @@
+package canopy:client-plugin@0.1.0;
+
+interface rpc {
+    record request {
+        data: string,
+    }
+
+    record response {
+        data: string,
+    }
+
+    variant rpc-error {
+        runtime-error(string),
+    }
+}
+
+interface rpc-client {
+    use rpc.{request,response, rpc-error};
+    rpc-request: async func(req: request) -> result<response,rpc-error>; 
+}
+
+interface rpc-middleware {
+    use rpc.{request,response, rpc-error};
+    handle-rpc-call: async func(req: request) -> result<response,rpc-error>; 
+}
+
+world canopy-client-plugin {
+    export rpc-middleware;
+    import rpc-client;
+}
