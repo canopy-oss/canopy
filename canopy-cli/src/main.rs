@@ -1,8 +1,5 @@
 use clap::Parser;
-
-fn main() {
-    if let Err(error) = canopy_cli::run(canopy_cli::Cli::parse()) {
-        eprintln!("error: {error:#}");
-        std::process::exit(1);
-    }
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    canopy_cli::run(canopy_cli::Cli::parse()).await
 }

@@ -1,3 +1,4 @@
+use crate::{config::Config, plugin::Plugin};
 use std::sync::Arc;
 
 use canopy_server_repositories::object_store::ObjectRepository;
@@ -6,12 +7,14 @@ use canopy_server_repositories::surreal_db::SurrealObjectRepository;
 /// Application state shared by all routes, built once in `main`.
 #[derive(Clone)]
 pub struct AppState {
+    pub plugin: Arc<Plugin>,
     pub _object_repository: Arc<dyn ObjectRepository + Send + Sync>,
 }
 
 impl AppState {
-    /// Connects the object repository and loads the plugin registry.
-    pub async fn new() -> anyhow::Result<Self> {
+    /// Prepare the configured root and connect the object repository before readiness.
+    pub async fn new(config: &Config) -> anyhow::Result<Self> {
+        let plugin = Arc::new(crate::plugin::prepare(config).await?);
         // Object repository (SurrealDB).
         let url = std::env::var("CANOPY_SURREAL_URL")
             .unwrap_or_else(|_| "ws://127.0.0.1:8000".to_string());
@@ -22,6 +25,7 @@ impl AppState {
         tracing::info!("connected to object repository at {url}");
 
         Ok(Self {
+            plugin,
             _object_repository: object_repository,
         })
     }

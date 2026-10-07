@@ -12,6 +12,7 @@ resolver = "3"
 
 members = [
     "canopy-cli",
+    "canopy-plugin-package",
     "canopy-server-plugin",
     "canopy-client-plugin",
     "canopy-server",

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Metadata, MetadataCommand, Package, Target, TargetKind};
 
 use crate::BuildArgs;
-use crate::package::{Manifest, package};
+use canopy_plugin_package::{PluginConfig, layout};
 
 struct Project {
     name: String,
@@ -24,24 +24,16 @@ fn build_with_dx(args: &BuildArgs, dx: &Path) -> Result<PathBuf> {
     let invocation_dir = std::env::current_dir().context("resolve working directory")?;
     let project = resolve_project(args)?;
     check_dx(dx)?;
-    let base_path = normalize_base_path(args.base_path.as_deref().unwrap_or(&format!(
-        "/plugins/{}/{}/files",
-        project.name, project.version
-    )))?;
+    let base_path = PluginConfig::base_path(&project.name, &project.version);
     let output = args.output.as_ref().map_or_else(
         || {
             project
                 .target_directory
-                .join(format!("{}-{}.canopy", project.name, project.version))
+                .join(format!("{}-{}.oci", project.name, project.version))
         },
         |path| invocation_dir.join(path),
     );
     let output = crate::paths::normalize(&output)?;
-    ensure!(
-        output.extension().is_some_and(|ext| ext == "canopy"),
-        "output filename must end in .canopy"
-    );
-
     // These paths are the Dioxus CLI 0.7 release-web layout. Use Cargo's resolved
     // target directory so CARGO_TARGET_DIR and workspace configuration are honored.
     let platform_dir = project
@@ -86,15 +78,17 @@ fn build_with_dx(args: &BuildArgs, dx: &Path) -> Result<PathBuf> {
 
     println!("Packaging plugin...");
     let entrypoint = crate::package::resolve_entrypoint(&platform_dir, &project.bin)?;
-    let manifest = Manifest {
+    let manifest = PluginConfig {
         schema: 1,
         name: project.name,
         version: project.version,
         description: project.description,
         runtime: "canopy-dioxus-web-v1".into(),
+        asset_base_path: base_path,
         entrypoint,
     };
-    package(&public, &manifest, &output)?;
+    let digest = layout::build(&public, &manifest, &output)?;
+    println!("Manifest {digest}");
     Ok(output)
 }
 
@@ -232,31 +226,6 @@ fn check_dx(dx: &Path) -> Result<()> {
     Ok(())
 }
 
-fn normalize_base_path(path: &str) -> Result<String> {
-    ensure!(
-        path.starts_with('/') && !path.starts_with("//"),
-        "base path must be an absolute URL path, such as /plugins/demo/0.1.0/files"
-    );
-    ensure!(
-        path.bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"/-._~+".contains(&byte)),
-        "base path contains unsupported URL characters"
-    );
-    ensure!(
-        !path.split('/').any(|part| part == "." || part == ".."),
-        "base path cannot contain . or .. segments"
-    );
-    ensure!(
-        !path.contains("//"),
-        "base path cannot contain empty segments"
-    );
-    Ok(if path == "/" {
-        "/".into()
-    } else {
-        path.trim_end_matches('/').into()
-    })
-}
-
 fn clean_public(target: &Path, public: &Path) -> Result<()> {
     // Never follow a symlink into user-owned source when cleaning build output.
     let relative = public
@@ -387,7 +356,7 @@ edition = "2024"
         let (temp, _) = workspace();
         let dx = temp.path().join("dx");
         fake_dx(&dx, "exit 42");
-        let output = temp.path().join("existing.canopy");
+        let output = temp.path().join("existing.oci");
         std::fs::write(&output, "previous").unwrap();
         let args = BuildArgs {
             manifest_path: Some(temp.path().join("single/Cargo.toml")),
@@ -453,14 +422,33 @@ edition = "2024"
                 &metadata
                     .target_directory
                     .as_std_path()
-                    .join("single-1.2.3.canopy")
+                    .join("single-1.2.3.oci")
             )
             .unwrap()
         );
-        let mut archive = zip::ZipArchive::new(std::fs::File::open(&output).unwrap()).unwrap();
-        assert!(archive.by_name("stale.js").is_err());
-        assert!(archive.by_name("index.html").is_err());
-        assert!(archive.by_name("assets/app-current.js").is_ok());
+        let (_, manifest) = layout::read(&output).unwrap();
+        let layer = output
+            .join("blobs/sha256")
+            .join(canopy_plugin_package::digest_hex(&manifest.layers[0].digest).unwrap());
+        let config: PluginConfig = serde_json::from_slice(
+            &layout::read_blob(
+                &output,
+                &manifest.config,
+                canopy_plugin_package::MAX_METADATA_BYTES,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let files = canopy_plugin_package::archive::extract(
+            &layer,
+            &temp.path().join("extracted"),
+            &config,
+            canopy_plugin_package::MAX_EXTRACTED_BYTES,
+        )
+        .unwrap();
+        assert!(!files.contains_key("stale.js"));
+        assert!(!files.contains_key("index.html"));
+        assert!(files.contains_key("assets/app-current.js"));
         assert_eq!(
             std::fs::read_to_string(arguments).unwrap(),
             "build\n--web\n--release\n--fullstack\nfalse\n--package\nsingle\n--bin\nsingle\n--base-path\n/plugins/single/1.2.3/files\n"
@@ -479,27 +467,5 @@ edition = "2024"
         std::os::unix::fs::symlink(&outside, target.join("dx")).unwrap();
         assert!(clean_public(&target, &target.join("dx/app/release/web/public")).is_err());
         assert!(outside.join("keep").exists());
-    }
-
-    #[test]
-    fn validate_asset_prefix() {
-        assert_eq!(
-            normalize_base_path("/plugins/hello_world/0.1.0/files/").unwrap(),
-            "/plugins/hello_world/0.1.0/files"
-        );
-        assert_eq!(normalize_base_path("/").unwrap(), "/");
-        for path in [
-            "relative",
-            "https://example.com",
-            "//host",
-            "/../files",
-            "/./files",
-            "/a//b",
-            "/a?b",
-            "/a#b",
-            "/a\\b",
-        ] {
-            assert!(normalize_base_path(path).is_err(), "{path}");
-        }
     }
 }

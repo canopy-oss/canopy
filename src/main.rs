@@ -6,5 +6,8 @@ fn main() {
 
 #[component]
 fn App() -> Element {
-    rsx! {"Canopy Main!"}
+    use_effect(|| {
+        let _ = document::eval(include_str!("../canopy-server/static/host.js"));
+    });
+    rsx! { div { id: "plugin-host", "Loading plugin…" } }
 }

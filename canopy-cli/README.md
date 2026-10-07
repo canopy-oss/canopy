@@ -1,10 +1,6 @@
-# Canopy CLI
+# Canopy plugin tools
 
-Build a Dioxus browser plugin into a versioned `.canopy` ZIP archive.
-
-## Install and run
-
-Requires Rust, the `wasm32-unknown-unknown` target, and Dioxus CLI 0.7.x:
+Requires Rust, `wasm32-unknown-unknown`, and Dioxus CLI 0.7.x:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -12,65 +8,49 @@ cargo install dioxus-cli --version 0.7.10 --locked
 cargo install --path canopy-cli
 ```
 
-From a plugin project:
+Build a release browser plugin and publish it to a development registry:
 
 ```sh
-canopy plugin build
+canopy plugin build --manifest-path plugins/hello_world/Cargo.toml
+canopy plugin push plugins/hello_world/target/hello_world-0.1.0.oci \
+  localhost:5000/canopy/hello-world:0.1.0 --plain-http
 ```
 
-From this workspace, build the existing example:
+Build output defaults to `<cargo-target-directory>/<name>-<version>.oci`, a
+standard OCI Image Layout directory containing `oci-layout`, `index.json`, and
+`blobs/sha256`. `--output` selects a **new** directory; existing layouts are
+never overwritten. Use `--package` and `--bin` for ambiguous Cargo selections.
+
+The manifest has artifact type `application/vnd.canopy.plugin.v1`, a config of
+type `application/vnd.canopy.plugin.config.v1+json`, and one deterministic
+`application/vnd.oci.image.layer.v1.tar+gzip` browser-asset layer. Config includes
+schema 1, Cargo name/version/description, runtime `canopy-dioxus-web-v1`,
+`asset_base_path`, and `entrypoint.module`/`entrypoint.wasm`.
+
+The builder excludes root `index.html`. Canopy supplies the HTML mount and RPC
+bridge; custom HTML/head content is not transferred. Other generated public
+files remain intact. Entrypoints come from Dioxus's build manifest, not filename
+heuristics. Build mode is release, web, and non-fullstack. Asset paths are always
+`/plugins/<name>/<version>/files`; `--base-path` is no longer supported.
+
+Identical public files and metadata produce identical layouts. Tar paths are
+sorted with fixed mode, ownership, and timestamps, and gzip timestamps are zero.
+Links and unsafe paths are rejected. The public build output is cleaned before
+compilation; Cargo compilation caches remain available. Failed builds or
+packaging never publish a partial layout.
+
+`push` verifies the layout and extracted contract, uploads blobs, then publishes
+the manifest. It prints the digest reference. This milestone supports anonymous
+registries, including registries that issue anonymous bearer tokens. Private
+registry credentials and server Wasm are deferred. HTTPS is the default; the
+explicit `--plain-http` flag is for a development registry.
+
+ORAS can copy the same layout without Canopy:
 
 ```sh
-cargo run -p canopy-cli --bin canopy -- plugin build --manifest-path plugins/hello_world/Cargo.toml
+oras copy --from-oci-layout --to-plain-http \
+  plugins/hello_world/target/hello_world-0.1.0.oci:0.1.0 \
+  localhost:5000/canopy/hello-world:0.1.0
 ```
 
-Use `-p` (or `--package`) and `--bin` when package or binary selection is ambiguous.
-`--output path/to/plugin.canopy` overrides the archive filename; relative output
-paths are resolved from your working directory. The default is
-`<cargo-target-directory>/<package-name>-<version>.canopy`.
-
-## Package contract
-
-Builds always use release mode and disable Dioxus full-stack mode. Name, version,
-and optional description come from Cargo metadata, including inherited workspace
-values. The generated archive contains a root `manifest.json`:
-
-```json
-{
-  "schema": 1,
-  "name": "hello_world",
-  "version": "0.1.0",
-  "runtime": "canopy-dioxus-web-v1",
-  "entrypoint": {
-    "module": "assets/hello_world-<hash>.js",
-    "wasm": "assets/hello_world_bg-<hash>.wasm"
-  }
-}
-```
-
-Entrypoint names are resolved from Dioxus's build manifest. All generated public
-files except root `index.html` are included, preserving assets, snippets, and
-relative imports. Build tooling metadata and native executables are outside the
-archive. Canopy supplies the HTML shell later; custom HTML contents, head tags,
-and scripts are not transferred to that shell.
-
-Dioxus embeds asset URLs in its generated JavaScript and Wasm. By default they
-use `/plugins/<name>/<version>/files`. Use `--base-path /another/prefix` to build
-for a different asset route; changing the route requires rebuilding. This
-override takes precedence over the base path in `Dioxus.toml`.
-
-The future host should create the Dioxus mount element (`<div id="main"></div>`),
-install its runtime APIs, then import `entrypoint.module` from that asset route.
-The generated release module starts the application automatically; the host
-does not need to call its default initialization export again.
-
-The selected Dioxus public output is cleared before each build to prevent stale
-assets entering the archive. Cargo compilation caches remain available. Files
-are stored in sorted order with fixed ZIP timestamps; identical input files
-produce identical archives. The final archive is replaced only after packaging
-succeeds. Symlinks, unsafe archive paths, and a user-supplied root `manifest.json`
-are rejected.
-
-`plugin new`, SDK scaffolding, server Wasm, uploads, and serving are deferred.
-The existing server loader expects a different archive contract and will need
-to be updated separately to load these browser-only packages.
+See [the runtime guide](../docs/plugins.md) for server configuration and caching.

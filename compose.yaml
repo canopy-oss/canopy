@@ -1,0 +1,23 @@
+name: canopy-dev
+
+services:
+  registry:
+    image: registry:2.8.3
+    ports:
+      - "127.0.0.1:5000:5000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5000/v2/"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+
+  surrealdb:
+    image: surrealdb/surrealdb:v3.2.4
+    command: ["start", "--bind", "0.0.0.0:8000", "--unauthenticated", "--no-banner", "memory"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "/surreal", "is-ready", "--endpoint", "http://127.0.0.1:8000"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
