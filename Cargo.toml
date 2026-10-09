@@ -4,8 +4,17 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-canopy-client-plugin = { path = "canopy-client-plugin" }
-dioxus = { version = "0.7", features = ["web"] }
+canopy-client-plugin = { path = "canopy-client-plugin", optional = true }
+canopy-server = { path = "canopy-server", optional = true }
+dioxus = { version = "0.7", features = ["fullstack"] }
+reqwest = { version = "0.13.5", features = ["json"], optional = true }
+serde = { version = "1.0.229", features = ["derive"] }
+web-sys = { version = "0.3.106", features = ["EventTarget", "MessageChannel", "MessagePort"], optional = true }
+
+[features]
+default = ["web"]
+web = ["dioxus/web", "dep:canopy-client-plugin", "dep:reqwest", "dep:web-sys"]
+server = ["dioxus/server", "dep:canopy-server"]
 
 [workspace]
 resolver = "3"

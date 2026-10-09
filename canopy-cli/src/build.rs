@@ -388,7 +388,11 @@ edition = "2024"
         for name in ["app-current.js", "app_bg-current.wasm"] {
             std::fs::write(fixture.join("assets").join(name), "current").unwrap();
         }
-        std::fs::write(fixture.join("index.html"), "excluded").unwrap();
+        std::fs::write(
+            fixture.join("index.html"),
+            "<html><body>Plugin</body></html>",
+        )
+        .unwrap();
         let manifest = serde_json::json!({
             "cli_version": "0.7.10",
             "assets": {
@@ -447,7 +451,7 @@ edition = "2024"
         )
         .unwrap();
         assert!(!files.contains_key("stale.js"));
-        assert!(!files.contains_key("index.html"));
+        assert!(files.contains_key("index.html"));
         assert!(files.contains_key("assets/app-current.js"));
         assert_eq!(
             std::fs::read_to_string(arguments).unwrap(),

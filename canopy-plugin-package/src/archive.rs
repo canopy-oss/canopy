@@ -32,9 +32,6 @@ pub fn pack(public: &Path, config: &PluginConfig, output: &Path) -> Result<()> {
             .context("non-UTF8 asset path")?
             .replace(std::path::MAIN_SEPARATOR, "/");
         validate_path(&name)?;
-        if name == "index.html" {
-            continue;
-        }
         if entry.file_type().is_file() {
             bytes = bytes
                 .checked_add(entry.metadata()?.len())
@@ -46,7 +43,11 @@ pub fn pack(public: &Path, config: &PluginConfig, output: &Path) -> Result<()> {
             files.insert(name, entry.into_path());
         }
     }
-    for entry in [&config.entrypoint.module, &config.entrypoint.wasm] {
+    for entry in [
+        "index.html",
+        &config.entrypoint.module,
+        &config.entrypoint.wasm,
+    ] {
         ensure!(
             files.contains_key(entry),
             "missing plugin entrypoint: {entry}"
@@ -102,10 +103,6 @@ pub fn extract(
         };
         validate_path(&name)?;
         ensure!(
-            name != "index.html",
-            "developer index.html is not part of a Canopy bundle"
-        );
-        ensure!(
             names.len() < MAX_ENTRIES && names.insert(name.clone()),
             "duplicate archive path or too many entries"
         );
@@ -152,7 +149,11 @@ pub fn extract(
         remaining.len() <= 1024 * 1024 && remaining.iter().all(|b| *b == 0),
         "unexpected trailing archive content"
     );
-    for entry in [&config.entrypoint.module, &config.entrypoint.wasm] {
+    for entry in [
+        "index.html",
+        &config.entrypoint.module,
+        &config.entrypoint.wasm,
+    ] {
         ensure!(
             files.contains_key(entry),
             "missing extracted entrypoint: {entry}"

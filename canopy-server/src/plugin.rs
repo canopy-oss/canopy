@@ -104,7 +104,8 @@ fn load_bundle(directory: &Path, expected: &str) -> Result<Record> {
         );
     }
     ensure!(
-        record.files.contains_key(&record.config.entrypoint.module)
+        record.files.contains_key("index.html")
+            && record.files.contains_key(&record.config.entrypoint.module)
             && record.files.contains_key(&record.config.entrypoint.wasm),
         "cached entrypoint missing"
     );

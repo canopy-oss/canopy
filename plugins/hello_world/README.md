@@ -1,27 +1,23 @@
-# Hello world RPC test shell
+# Hello world plugin
 
-Run from this directory:
+Run locally from this directory:
 
 ```sh
 dx serve --web
 ```
 
-Click **Test RPC Function** to send `{ data: "message sent!" }`. The default
-handler in `index.html` echoes the request. Replace it with your test handler,
-or assign one in the browser console:
+Build and publish from the repository root:
 
-```js
-globalThis.canopyRpcHandler = async (request) => {
-    return { data: `Custom response: ${request.data}` };
-};
+```sh
+cargo run -p canopy-cli -- plugin build --manifest-path plugins/hello_world/Cargo.toml
+cargo run -p canopy-cli -- plugin push plugins/hello_world/target/hello_world-0.1.0.oci localhost:5000/canopy/hello-world:0.1.0 --plain-http
 ```
 
-Handlers may return a response directly or a Promise. Return `{ data: string }`,
-or throw/reject to exercise the error display. The handler is looked up on each
-call, so it can be changed without rebuilding.
+The package includes Dioxus's generated `index.html`, JavaScript, Wasm, and other
+public assets. Canopy serves that HTML at `/plugins/hello_world/0.1.0/`. Dioxus
+owns the bootstrap; no additional bootstrap or JavaScript bridge is injected.
+Plugin signaling is being implemented in Rust.
 
-The `canopy-client-plugin` `web` feature adapts RPC calls to this JavaScript
-handler for browser testing. Without that feature, the crate generates its WIT
-component bindings, which need a component host rather than the browser's core
-WebAssembly loader. Dioxus injects the JavaScript/Wasm bootstrap into `index.html`;
-do not add a second bootstrap script.
+Use a new version/output directory for subsequent releases. For the full local
+build, publish, and server flow with a fresh cache, run `just dev` from the
+repository root. See [the runtime guide](../../docs/plugins.md).

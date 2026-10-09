@@ -27,11 +27,15 @@ type `application/vnd.canopy.plugin.config.v1+json`, and one deterministic
 schema 1, Cargo name/version/description, runtime `canopy-dioxus-web-v1`,
 `asset_base_path`, and `entrypoint.module`/`entrypoint.wasm`.
 
-The builder excludes root `index.html`. Canopy supplies the HTML mount and RPC
-bridge; custom HTML/head content is not transferred. Other generated public
-files remain intact. Entrypoints come from Dioxus's build manifest, not filename
-heuristics. Build mode is release, web, and non-fullstack. Asset paths are always
-`/plugins/<name>/<version>/files`; `--base-path` is no longer supported.
+The builder includes the complete generated public directory: `index.html`,
+JavaScript bootstrap and glue, Wasm, and other assets. Canopy serves the plugin's
+HTML unchanged at `/plugins/<name>/<version>/`; the plugin owns its HTML/head
+content and initialization. JS/Wasm metadata still comes from Dioxus's build
+manifest, not filename heuristics. Build mode is release, web, and non-fullstack.
+Asset paths are always `/plugins/<name>/<version>/files`; `--base-path` is no
+longer supported. Packages must contain `index.html` and both manifest entrypoints.
+Old bundles that excluded HTML must be rebuilt and published under a new version
+(or use a fresh cache for local development).
 
 Identical public files and metadata produce identical layouts. Tar paths are
 sorted with fixed mode, ownership, and timestamps, and gzip timestamps are zero.

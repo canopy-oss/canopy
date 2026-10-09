@@ -9,6 +9,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub root_plugin: String,
+    /// Browser-facing origin when a reverse proxy changes the Host header.
+    pub public_origin: Option<String>,
     pub registries: Vec<Registry>,
     #[serde(default)]
     pub plugin_cache: Cache,
@@ -44,6 +46,20 @@ impl Config {
             .context("locate canopy.toml (use --config to select another file)")?;
         let mut config: Self =
             toml::from_str(&std::fs::read_to_string(&path)?).context("parse canopy.toml")?;
+        if let Some(origin) = &mut config.public_origin {
+            *origin = origin.trim_end_matches('/').to_owned();
+            let uri: axum::http::Uri = origin.parse().context("invalid public_origin")?;
+            let authority = uri.authority().context("public_origin requires a host")?;
+            ensure!(
+                matches!(uri.scheme_str(), Some("http" | "https"))
+                    && authority
+                        .as_str()
+                        .bytes()
+                        .all(|byte| { byte.is_ascii_alphanumeric() || b".:-[]".contains(&byte) })
+                    && *origin == format!("{}://{authority}", uri.scheme_str().unwrap_or_default()),
+                "public_origin must be an HTTP(S) origin without a path, query, or credentials"
+            );
+        }
         let source = canopy_plugin_package::registry::reference(&config.root_plugin)?;
         let mut hosts = BTreeSet::new();
         for registry in &config.registries {
@@ -107,5 +123,36 @@ mod tests {
         assert!(Config::load(&path).is_err());
         std::fs::write(&path, format!("{text}\n[plugin_cache]\nmax_bytes = 0\n")).unwrap();
         assert!(Config::load(&path).is_err());
+    }
+
+    #[test]
+    fn public_origin_is_validated_and_normalized() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("canopy.toml");
+        let text = "root_plugin = 'localhost:5000/example:1.0.0'\n[[registries]]\nhost = 'localhost:5000'\n";
+        for origin in [
+            "http://localhost:3000",
+            "https://canopy.example/",
+            "http://[::1]:3000",
+        ] {
+            std::fs::write(&path, format!("public_origin = '{origin}'\n{text}")).unwrap();
+            assert_eq!(
+                Config::load(&path).unwrap().public_origin.as_deref(),
+                Some(origin.trim_end_matches('/'))
+            );
+        }
+        for origin in [
+            "",
+            "null",
+            "/relative",
+            "ftp://localhost",
+            "http://user@localhost",
+            "https://localhost/path",
+            "https://localhost?query",
+            "https://localhost/#fragment",
+        ] {
+            std::fs::write(&path, format!("public_origin = '{origin}'\n{text}")).unwrap();
+            assert!(Config::load(&path).is_err(), "{origin}");
+        }
     }
 }

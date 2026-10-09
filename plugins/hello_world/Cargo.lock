@@ -1323,6 +1323,7 @@ version = "0.1.0"
 dependencies = [
  "canopy-client-plugin",
  "dioxus",
+ "web-sys",
 ]
 
 [[package]]

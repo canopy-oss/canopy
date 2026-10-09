@@ -194,8 +194,10 @@ mod tests {
             ("assets/app.js", "export default {}"),
             ("assets/app.wasm", "wasm"),
             ("assets/style.css", "body {}"),
-            ("index.html", "excluded"),
+            ("assets/snippets/bootstrap.js", "export const ready = true;"),
+            ("index.html", "<html><body>Plugin</body></html>"),
         ] {
+            std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
             std::fs::write(root.join(name), content).unwrap();
         }
         PluginConfig {
@@ -234,10 +236,54 @@ mod tests {
             MAX_EXTRACTED_BYTES,
         )
         .unwrap();
-        assert_eq!(files.len(), 3);
-        assert!(!files.contains_key("index.html"));
+        assert_eq!(files.len(), 5);
+        assert!(files.contains_key("index.html"));
         assert!(files.contains_key("assets/style.css"));
+        assert_eq!(
+            std::fs::read(temp.path().join("unpacked/index.html")).unwrap(),
+            std::fs::read(public.join("index.html")).unwrap()
+        );
+        assert_eq!(
+            std::fs::read(temp.path().join("unpacked/assets/snippets/bootstrap.js")).unwrap(),
+            std::fs::read(public.join("assets/snippets/bootstrap.js")).unwrap()
+        );
         assert!(layout::build(&public, &config, &first).is_err());
+    }
+    #[test]
+    fn bundles_without_html_are_rejected() {
+        let temp = tempfile::tempdir().unwrap();
+        let public = temp.path().join("public");
+        let config = fixture(&public);
+        std::fs::remove_file(public.join("index.html")).unwrap();
+        assert!(
+            layout::build(&public, &config, &temp.path().join("layout"))
+                .unwrap_err()
+                .to_string()
+                .contains("missing plugin entrypoint: index.html")
+        );
+        // A legacy layer can have valid JS/Wasm but no document.
+        let layer = temp.path().join("legacy.tar.gz");
+        let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
+            std::fs::File::create(&layer).unwrap(),
+            flate2::Compression::default(),
+        ));
+        for name in [&config.entrypoint.module, &config.entrypoint.wasm] {
+            archive
+                .append_path_with_name(public.join(name), name)
+                .unwrap();
+        }
+        archive.into_inner().unwrap().finish().unwrap();
+        assert!(
+            archive::extract(
+                &layer,
+                &temp.path().join("unpacked"),
+                &config,
+                MAX_EXTRACTED_BYTES
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("missing extracted entrypoint: index.html")
+        );
     }
     #[test]
     fn corruption_limits_and_contract_are_rejected() {

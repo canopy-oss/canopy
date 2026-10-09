@@ -22,10 +22,18 @@ cargo install dioxus-cli --version 0.7.10 --locked
 
 `just dev` starts the OCI registry on `localhost:5000` and SurrealDB on
 `localhost:8000`, waits for their health checks, builds and publishes hello world,
-then runs the server at `http://localhost:3000/`. Ctrl-C or SIGTERM stops the
-server and removes the Compose containers and volumes. Startup/build/publish
-failures also clean up the dependencies and preserve the failure exit code.
-These ports must be free. The database is in memory and resets on each run.
+then runs the root fullstack app with `dx serve` at `http://localhost:3000/`.
+Dioxus compiles the web and native server targets, manages the server process,
+and handles RSX hot reload and rebuilds for other Rust changes. Extra arguments
+to `bash scripts/dev.sh` are forwarded to `dx serve`. The experimental
+`--hot-patch` flag currently fails with the installed compiler's Wasm exception
+handling output, so it is not enabled by default.
+
+Open `http://localhost:3000/`; the host frames the published plugin. Ctrl-C or
+SIGTERM stops Dioxus and its server, then removes the Compose containers and
+volumes. Startup/build/publish failures also clean up the dependencies and
+preserve the failure exit code. Ports 3000, 5000, and 8000 must be free. Dioxus
+chooses the internal server port. The database is in memory and resets on each run.
 
 Each run uses a temporary OCI layout, server configuration, and plugin cache,
 all removed on exit. This lets you rebuild version `0.1.0` after editing the
@@ -39,18 +47,20 @@ To run the steps manually, start the dependencies with
 ```sh
 cargo run -p canopy-cli -- plugin build --manifest-path plugins/hello_world/Cargo.toml
 cargo run -p canopy-cli -- plugin push plugins/hello_world/target/hello_world-0.1.0.oci localhost:5000/canopy/hello-world:0.1.0 --plain-http
-cargo run -p canopy-server -- --config canopy.toml
+CANOPY_CONFIG=canopy.toml dx serve --web --fullstack true --package canopy --bin canopy --addr 127.0.0.1 --port 3000
 ```
 
 Stop the manual environment with `docker compose down --volumes`. Manual builds
 need a new output layout each time and must respect the cache's immutable-version
-policy described below. The example button makes an echo RPC through the
-host's MessageChannel. Backend Wasm execution is not implemented.
+policy described below. Plugin signaling is implemented by the Rust host and
+plugin code. The server does not inject an RPC bridge. Backend Wasm execution is
+not implemented.
 
 ## Configuration
 
 ```toml
 root_plugin = "localhost:5000/canopy/hello-world:0.1.0"
+public_origin = "http://localhost:3000"
 
 [[registries]]
 host = "localhost:5000"
@@ -64,14 +74,21 @@ directory = "./cache/plugins"
 max_bytes = 1073741824
 ```
 
-The default file is `./canopy.toml`; `--config` selects another. Relative cache
+The default file is `./canopy.toml`; `CANOPY_CONFIG` selects another. Relative cache
 paths are resolved against the configuration file's directory. Registry hosts
 are an allowlist and use HTTPS unless explicitly set to HTTP. The root accepts a
 fully qualified tag or SHA-256 digest reference. There is no application
 authentication or private registry credential configuration yet.
 
-Restart to apply configuration changes. Tags resolve once at startup and all
-subsequent downloads use that manifest digest. Publish a new version when bytes
+`public_origin` is the browser-facing HTTP(S) origin, with no path. Configure it
+when a reverse proxy rewrites `Host`, as Dioxus's development proxy does, so the
+plugin CSP permits assets at the browser's address. If omitted, CSP uses the
+request's `Host`. Open the app at the configured origin (in development,
+`localhost:3000`, rather than `127.0.0.1:3000`).
+
+Restart the server to apply configuration changes; router hot patches reuse the
+existing plugin cache lock and repository connection. Tags resolve once at startup
+and all subsequent downloads use that manifest digest. Publish a new version when bytes
 change. The local cache rejects a different digest for a known name/version.
 Across replicas, immutable version tags are an operator/publisher convention;
 there is no shared lockfile or resolution database. A digest reference can be
@@ -117,33 +134,46 @@ registry to be available. A successfully running server uses only local files.
 
 ## HTTP and browser boundary
 
-- `/api/runtime/root`: name, version, digest, and shell entrypoint; revalidated.
-- `/plugins/<name>/<version>/`: controlled HTML shell; not cached.
+- `/api/runtime/root`: name, version, digest, and plugin page entrypoint; revalidated.
+- `/plugins/<name>/<version>/`: plugin's generated `index.html`, streamed unchanged; not cached.
 - `/plugins/<name>/<version>/files/<path>`: inventory-approved static files,
   correct MIME type, ETag, and immutable caching.
 
 The host frames the plugin with `sandbox="allow-scripts"`, without
-`allow-same-origin`. Shell response CSP also enforces sandboxing on direct
-navigation. Asset responses allow credential-free CORS for opaque-origin module
-and Wasm loading. Uploaded assets cannot become unsandboxed host documents when
-navigated to directly. The host bridge is established before importing the
-release module; Dioxus's generated glue initializes it exactly once.
+`allow-same-origin`. The plugin page's response CSP also enforces sandboxing on
+direct navigation. It permits the plugin's scripts (including inline bootstrap),
+Wasm, and assets from that version's asset directory. Asset responses allow
+credential-free CORS for opaque-origin module and Wasm loading. Direct navigation
+to files, including `/files/index.html`, has a restrictive sandbox CSP; use the
+plugin page entrypoint to run the application.
 
-RPC uses the existing `{data: string}` contract, request IDs, 30-second timeouts,
-64 KiB string limits, and a maximum of 128 outstanding requests per frame. The
-initial host capability is an echo, with no object or server-Wasm permissions.
-Frame messages are matched to their expected window; the subsequent protocol
-uses a dedicated MessagePort. Removing a frame closes its channel.
+Builds package the complete Dioxus public output, including generated HTML and
+JavaScript. The plugin owns its bootstrap and HTML/head content; Canopy streams
+the document without rewriting it or injecting host/bridge scripts. Signaling is
+owned by the Rust host and plugin implementations.
+
+Old packages and cached bundles without `index.html` are rejected. Rebuild and
+publish a new version, or use a fresh cache for local development.
 
 Assets are publicly reachable on the server while authentication is deferred.
 Long-lived caching relies on the immutable-version convention. Reverse proxies
 must expose the normal root-relative `/plugins/` and `/api/` routes; no wildcard
 DNS, separate plugin origin, Dioxus patch, or digest-based browser path is needed.
 
-The server provides a minimal host page without a separate host build. The
-workspace Dioxus host entrypoint uses the same bootstrap script when integrated
-with a deployment exposing these server routes. A future native webview can use
-the same HTTP bundle and bridge contract; it is not implemented here.
+The root `canopy` crate is the single fullstack entrypoint. Its `web` feature
+launches the browser UI; its `server` feature enables the optional library-only
+`canopy-server` dependency. `canopy-server::router()` prepares the plugin and
+repository once per process and builds the API/plugin routes. The server branch
+of `src/main.rs` merges those routes into `dioxus::server::router`, then returns
+that router from `dioxus::serve`. Dioxus owns the listener, static assets, SSR,
+hydration, and development hot reload. The host fetches the root plugin from a
+client effect, so SSR does not call browser APIs.
+
+For production, use `dx build --web --release --fullstack true --package canopy
+--bin canopy`. Deploy the generated native server with its adjacent `public/`
+directory and configure `CANOPY_CONFIG`, `IP`, and `PORT`. That executable serves
+the host frontend, `/api/`, and `/plugins/` on one origin. `CANOPY_ADDR` and the
+standalone `canopy-server` executable are replaced by Dioxus's server entrypoint.
 
 ## Future Helm deployment
 

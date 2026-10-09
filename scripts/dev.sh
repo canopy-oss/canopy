@@ -55,6 +55,7 @@ run() {
 dev_dir=$(mktemp -d "${TMPDIR:-/tmp}/canopy-dev.XXXXXX")
 cat > "$dev_dir/canopy.toml" <<'CONFIG'
 root_plugin = "localhost:5000/canopy/hello-world:0.1.0"
+public_origin = "http://localhost:3000"
 [[registries]]
 host = "localhost:5000"
 plain_http = true
@@ -69,7 +70,9 @@ run cargo run --locked -p canopy-cli -- plugin build \
 run cargo run --locked -p canopy-cli -- plugin push \
     "$dev_dir/hello-world.oci" localhost:5000/canopy/hello-world:0.1.0 --plain-http
 
-export CANOPY_ADDR=127.0.0.1:3000
+# Dioxus builds both targets and manages the native server and hot reload.
+export CANOPY_CONFIG="$dev_dir/canopy.toml"
 export CANOPY_SURREAL_URL=ws://127.0.0.1:8000
 echo 'Starting Canopy at http://localhost:3000/ (Ctrl-C to stop).'
-run cargo run --locked -p canopy-server -- --config "$dev_dir/canopy.toml"
+run dx serve --web --fullstack true --package canopy --bin canopy \
+    --addr 127.0.0.1 --port 3000 --open false --interactive false "$@"

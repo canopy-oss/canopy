@@ -74,6 +74,10 @@ fn fixture(directory: &std::path::Path, version: &str, text: &str) -> PathBuf {
     std::fs::create_dir_all(public.join("assets")).unwrap();
     std::fs::write(public.join("assets/app.js"), text).unwrap();
     std::fs::write(public.join("assets/app.wasm"), "wasm").unwrap();
+    std::fs::write(
+        public.join("index.html"),
+        format!(r#"<!doctype html><html><head><title>{text}</title></head><body><div id="main"></div><script type="module" src="/plugins/demo/{version}/files/assets/app.js"></script></body></html>"#),
+    ).unwrap();
     let config = PluginConfig {
         schema: 1,
         name: "demo".into(),
@@ -109,6 +113,7 @@ async fn registry(
     });
     let config = Config {
         root_plugin: format!("{host}/test/demo:1.0.0"),
+        public_origin: None,
         registries: vec![Registry {
             host,
             plain_http: true,
@@ -159,8 +164,15 @@ async fn startup_http_reuse_and_offline_fallback() {
             .count(),
         0
     );
+    let plugin = Arc::new(prepared);
+    let proxied_app = crate::app::router(AppState {
+        plugin: plugin.clone(),
+        public_origin: Some("http://localhost:3000".into()),
+        _object_repository: Arc::new(UnusedRepository),
+    });
     let app = crate::app::router(AppState {
-        plugin: Arc::new(prepared),
+        plugin,
+        public_origin: None,
         _object_repository: Arc::new(UnusedRepository),
     });
     let response = app
@@ -204,6 +216,43 @@ async fn startup_http_reuse_and_offline_fallback() {
         .to_str()
         .unwrap();
     assert!(policy.contains("connect-src http://localhost:3000/plugins/demo/1.0.0/files/ https://localhost:3000/plugins/demo/1.0.0/files/;"));
+    assert!(policy.contains("script-src 'unsafe-inline'"));
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html");
+    let html = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        html.as_ref(),
+        std::fs::read(
+            config
+                .plugin_cache
+                .directory
+                .join("bundles")
+                .join(canopy_plugin_package::digest_hex(&expected).unwrap())
+                .join("files/index.html")
+        )
+        .unwrap()
+    );
+    assert!(
+        std::str::from_utf8(&html)
+            .unwrap()
+            .contains("<title>first</title>")
+    );
+    let response = proxied_app
+        .oneshot(
+            Request::builder()
+                .uri("/plugins/demo/1.0.0/")
+                // Dioxus rewrites Host to the backend's address.
+                .header(header::HOST, "127.0.0.1:3001")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("connect-src http://localhost:3000/plugins/demo/1.0.0/files/;"));
+    assert!(!policy.contains("127.0.0.1:3001"));
     let response = app
         .clone()
         .oneshot(

@@ -8,6 +8,7 @@ use canopy_server_repositories::surreal_db::SurrealObjectRepository;
 #[derive(Clone)]
 pub struct AppState {
     pub plugin: Arc<Plugin>,
+    pub public_origin: Option<String>,
     pub _object_repository: Arc<dyn ObjectRepository + Send + Sync>,
 }
 
@@ -26,6 +27,7 @@ impl AppState {
 
         Ok(Self {
             plugin,
+            public_origin: config.public_origin.clone(),
             _object_repository: object_repository,
         })
     }
