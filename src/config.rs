@@ -43,7 +43,7 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let path = path
             .canonicalize()
-            .context("locate canopy.toml (use --config to select another file)")?;
+            .context("locate canopy.toml (set CANOPY_CONFIG to select another file)")?;
         let mut config: Self =
             toml::from_str(&std::fs::read_to_string(&path)?).context("parse canopy.toml")?;
         if let Some(origin) = &mut config.public_origin {

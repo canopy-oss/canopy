@@ -160,14 +160,28 @@ Long-lived caching relies on the immutable-version convention. Reverse proxies
 must expose the normal root-relative `/plugins/` and `/api/` routes; no wildcard
 DNS, separate plugin origin, Dioxus patch, or digest-based browser path is needed.
 
-The root `canopy` crate is the single fullstack entrypoint. Its `web` feature
-launches the browser UI; its `server` feature enables the optional library-only
-`canopy-server` dependency. `canopy-server::router()` prepares the plugin and
-repository once per process and builds the API/plugin routes. The server branch
-of `src/main.rs` merges those routes into `dioxus::server::router`, then returns
-that router from `dioxus::serve`. Dioxus owns the listener, static assets, SSR,
-hydration, and development hot reload. The host fetches the root plugin from a
-client effect, so SSR does not call browser APIs.
+The root `canopy` crate is the single fullstack entrypoint. `src/lib.rs`
+constructs the Dioxus router and adds the plugin and runtime route modules;
+`src/main.rs` selects server startup or browser bootstrap by feature.
+
+- `canopy-server-repositories` owns storage traits and their implementations.
+  `PluginRepository` is backed by `CachedPluginRepository`, which handles OCI
+  resolution, verified extraction, disk caching, and the exclusive cache lock.
+- `canopy-services` owns `PluginService` and `RuntimeService`, with boxed
+  repository dependencies. Plugin serving policy and runtime descriptors live
+  here. This crate is server-only and has no feature flags.
+- The route modules own serializable API request/response types, available on
+  both targets. Server-only `From` implementations convert service results into
+  those response types; services own their types independently.
+- `canopy-web` owns the main host component and browser bootstrap. The root
+  crate connects it to the typed Dioxus `/api/runtime/root` server function and
+  converts the route response into the web crate's `PluginView`.
+
+Resources are prepared once per process and reused when the router is rebuilt.
+Dioxus owns the listener, static assets, SSR, hydration, and development hot
+reload. The root descriptor is fetched with `use_server_future` and carried
+through hydration, without browser API calls during SSR. The iframe mounts after
+hydration so the host message listener is ready before the plugin starts.
 
 For production, use `dx build --web --release --fullstack true --package canopy
 --bin canopy`. Deploy the generated native server with its adjacent `public/`

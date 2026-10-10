@@ -1,11 +1,15 @@
 //! Startup-only preparation of completed plugin directories. No OCI blob store.
-use crate::config::Config;
+use crate::plugin_store::{
+    AssetReader, PluginAsset, PluginMetadata, PluginRepository, PluginRepositoryError,
+};
 use anyhow::{Context, Result, ensure};
+use async_trait::async_trait;
 use canopy_plugin_package::{
     Files, MAX_METADATA_BYTES, PluginConfig, archive, digest, digest_hex, file_digest, registry,
     validate_path,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -14,7 +18,7 @@ use walkdir::WalkDir;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Record {
+struct Record {
     pub schema: u32,
     pub digest: String,
     pub config: PluginConfig,
@@ -23,7 +27,7 @@ pub struct Record {
 }
 
 #[derive(Debug)]
-pub struct Plugin {
+struct Plugin {
     pub record: Record,
     pub directory: PathBuf,
     // Hold an exclusive cache lock for the server lifetime.
@@ -177,8 +181,8 @@ fn reject_conflict(bundles: &Path, candidate: &Record) -> Result<()> {
     Ok(())
 }
 
-pub async fn prepare(config: &Config) -> Result<Plugin> {
-    let root = &config.plugin_cache.directory;
+async fn prepare(config: &PluginCacheConfig) -> Result<Plugin> {
+    let root = &config.directory;
     std::fs::create_dir_all(root)?;
     let lock = std::fs::OpenOptions::new()
         .read(true)
@@ -208,7 +212,7 @@ pub async fn prepare(config: &Config) -> Result<Plugin> {
         digest_hex(&digest(config.root_plugin.as_bytes()))?
     ));
     let source = registry::reference(&config.root_plugin)?;
-    let client = registry::client(config.http_hosts());
+    let client = registry::client(config.http_hosts.clone());
     let resolved = registry::resolve(&client, &source).await;
     let result: Result<(String, Record, PathBuf)> = async {
         let (resolved_digest, manifest) = resolved?;
@@ -224,7 +228,7 @@ pub async fn prepare(config: &Config) -> Result<Plugin> {
                 &temporary.path().join("assets.tar.gz"),
                 &temporary.path().join("files"),
                 &plugin_config,
-                config.plugin_cache.max_bytes,
+                config.max_bytes,
             )?;
             let record = Record {
                 schema: 1,
@@ -239,7 +243,7 @@ pub async fn prepare(config: &Config) -> Result<Plugin> {
             std::fs::remove_file(temporary.path().join("config.json"))?;
             atomic_json(&temporary.path().join("record.json"), &record)?;
             ensure!(
-                directory_size(temporary.path())? <= config.plugin_cache.max_bytes,
+                directory_size(temporary.path())? <= config.max_bytes,
                 "root plugin cannot fit within plugin_cache.max_bytes"
             );
             std::fs::rename(temporary.path(), &directory)?;
@@ -270,7 +274,7 @@ pub async fn prepare(config: &Config) -> Result<Plugin> {
     };
     record.last_used = now();
     atomic_json(&directory.join("record.json"), &record)?;
-    enforce_budget(&bundles, &directory, config.plugin_cache.max_bytes)?;
+    enforce_budget(&bundles, &directory, config.max_bytes)?;
     atomic_json(
         &reference_path,
         &Resolution {
@@ -293,3 +297,86 @@ pub async fn prepare(config: &Config) -> Result<Plugin> {
         _cache_lock: lock,
     })
 }
+
+/// Storage settings for resolving and caching one configured root plugin.
+#[derive(Clone, Debug)]
+pub struct PluginCacheConfig {
+    pub root_plugin: String,
+    pub http_hosts: Vec<String>,
+    pub directory: PathBuf,
+    pub max_bytes: u64,
+}
+
+/// Clones share the verified bundle and its exclusive cache lock.
+#[derive(Clone, Debug)]
+pub struct CachedPluginRepository {
+    plugin: Arc<Plugin>,
+}
+
+impl CachedPluginRepository {
+    pub async fn connect(config: &PluginCacheConfig) -> Result<Self, PluginRepositoryError> {
+        Ok(Self {
+            plugin: Arc::new(
+                prepare(config)
+                    .await
+                    .map_err(PluginRepositoryError::EngineError)?,
+            ),
+        })
+    }
+
+    fn metadata(&self) -> PluginMetadata {
+        let record = &self.plugin.record;
+        PluginMetadata {
+            name: record.config.name.clone(),
+            version: record.config.version.clone(),
+            digest: record.digest.clone(),
+            asset_base_path: record.config.asset_base_path.clone(),
+        }
+    }
+}
+
+#[async_trait]
+impl PluginRepository for CachedPluginRepository {
+    async fn root(&self) -> Result<PluginMetadata, PluginRepositoryError> {
+        Ok(self.metadata())
+    }
+
+    async fn asset(
+        &self,
+        name: &str,
+        version: &str,
+        path: &str,
+    ) -> Result<Option<PluginAsset>, PluginRepositoryError> {
+        let plugin = &self.plugin.record;
+        if plugin.config.name != name
+            || plugin.config.version != version
+            || validate_path(path).is_err()
+        {
+            return Ok(None);
+        }
+        Ok(plugin.files.get(path).map(|file| PluginAsset {
+            plugin: self.metadata(),
+            path: path.to_owned(),
+            size: file.size,
+            digest: file.digest.clone(),
+        }))
+    }
+
+    async fn open(
+        &self,
+        name: &str,
+        version: &str,
+        path: &str,
+    ) -> Result<Option<AssetReader>, PluginRepositoryError> {
+        if self.asset(name, version, path).await?.is_none() {
+            return Ok(None);
+        }
+        let file = tokio::fs::File::open(self.plugin.directory.join("files").join(path))
+            .await
+            .map_err(|error| PluginRepositoryError::EngineError(error.into()))?;
+        Ok(Some(Box::pin(file)))
+    }
+}
+
+#[cfg(test)]
+mod tests;

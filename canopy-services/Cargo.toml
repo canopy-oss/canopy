@@ -1,0 +1,9 @@
+[package]
+name = "canopy-services"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+canopy-server-repositories = { path = "../canopy-server-repositories" }
+mime_guess = "2"
+thiserror = "2"

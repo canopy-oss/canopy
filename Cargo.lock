@@ -660,12 +660,24 @@ dependencies = [
 name = "canopy"
 version = "0.1.0"
 dependencies = [
- "canopy-client-plugin",
- "canopy-server",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "canopy-plugin-package",
+ "canopy-server-repositories",
+ "canopy-services",
+ "canopy-web",
  "dioxus",
- "reqwest 0.13.5",
+ "http-body-util",
  "serde",
- "web-sys",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tower",
+ "tower-http",
+ "tracing",
 ]
 
 [[package]]
@@ -710,30 +722,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "canopy-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "canopy-plugin-package",
- "canopy-server-repositories",
- "fs2",
- "http-body-util",
- "mime_guess",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
- "toml",
- "tower",
- "tower-http",
- "tracing",
- "walkdir",
-]
-
-[[package]]
 name = "canopy-server-plugin"
 version = "0.1.0"
 dependencies = [
@@ -746,15 +734,38 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
+ "canopy-plugin-package",
  "chrono",
+ "fs2",
  "futures",
  "serde",
  "serde_json",
  "surrealdb",
+ "tempfile",
  "testcontainers",
  "thiserror 2.0.20",
  "tokio",
+ "tracing",
  "uuid",
+ "walkdir",
+]
+
+[[package]]
+name = "canopy-services"
+version = "0.1.0"
+dependencies = [
+ "canopy-server-repositories",
+ "mime_guess",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "canopy-web"
+version = "0.1.0"
+dependencies = [
+ "dioxus",
+ "web-sys",
 ]
 
 [[package]]
@@ -5140,10 +5151,8 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
- "encoding_rs",
  "futures-core",
  "futures-util",
- "h2",
  "http",
  "http-body",
  "http-body-util",
@@ -5152,7 +5161,6 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
- "mime",
  "mime_guess",
  "percent-encoding",
  "pin-project-lite",
