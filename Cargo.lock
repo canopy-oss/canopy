@@ -696,11 +696,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "canopy-client-plugin"
+name = "canopy-plugin"
 version = "0.1.0"
 dependencies = [
- "wasm-bindgen",
- "wasm-bindgen-futures",
  "wit-bindgen 0.62.0",
 ]
 
@@ -719,13 +717,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "walkdir",
-]
-
-[[package]]
-name = "canopy-server-plugin"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen 0.62.0",
 ]
 
 [[package]]
