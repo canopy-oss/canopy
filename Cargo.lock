@@ -663,6 +663,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "canopy-plugin",
  "canopy-plugin-package",
  "canopy-rpc",
  "canopy-server-repositories",

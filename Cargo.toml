@@ -15,6 +15,7 @@ anyhow = { version = "1", optional = true }
 axum = { version = "0.8", optional = true }
 canopy-server-repositories = { path = "canopy-server-repositories", optional = true }
 canopy-plugin-package = { path = "canopy-plugin-package", optional = true }
+canopy-plugin = { path = "canopy-plugin", optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"], optional = true }
 tokio-util = { version = "0.7", features = ["io"], optional = true }
 toml = { version = "0.8", optional = true }
@@ -24,7 +25,7 @@ web-sys = { version = "0.3.106", features = ["Window", "EventTarget", "MessageEv
 
 [features]
 default = ["web"]
-web = ["dioxus/web", "dep:web-sys", "dep:wasm-bindgen-futures", "dep:serde-wasm-bindgen"]
+web = ["dioxus/web", "dep:web-sys", "dep:wasm-bindgen-futures", "dep:serde-wasm-bindgen", "dep:canopy-plugin", "canopy-plugin/web"]
 server = [
     "dioxus/server", "dep:canopy-services",
     "dep:anyhow", "dep:axum", "dep:canopy-server-repositories", "dep:canopy-plugin-package",

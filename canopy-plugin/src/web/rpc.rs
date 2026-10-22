@@ -31,7 +31,7 @@ struct PluginConnectionEstablish {
 
 type ActiveRequestCache = Arc<Mutex<HashMap<Uuid, oneshot::Sender<Result<RpcResponse, RpcError>>>>>;
 
-struct PluginUpstreamRpcConnection {
+pub struct PluginUpstreamRpcConnection {
     upstream_connection: MessagePort,
     active_requests: ActiveRequestCache,
 }
@@ -39,7 +39,7 @@ struct PluginUpstreamRpcConnection {
 impl PluginUpstreamRpcConnection {
     /// Implements a handshake between a plugin sitting in an iFrame and the plugin's host over a
     /// message channel.
-    pub async fn connect(plugin_window: Window, parent_window: Window) -> Result<Self, RpcError> {
+    pub async fn connect(parent_window: Window) -> Result<Self, RpcError> {
         let channel = MessageChannel::new()?;
 
         let host_response_port = channel.port1();
@@ -171,13 +171,13 @@ impl RpcOutboundConnection for PluginUpstreamRpcConnection {
     }
 }
 
-struct PluginInboundRequestHandler {
+pub struct PluginInboundRequestHandler {
     request_receiver:
         channel::mpsc::UnboundedReceiver<(RpcRequest, channel::oneshot::Sender<RpcResponse>)>,
 }
 
 impl PluginInboundRequestHandler {
-    pub async fn listen(window: Window) -> Result<Self, RpcError> {
+    pub fn listen(window: Window) -> Result<Self, RpcError> {
         let (sender, receiver) = channel::mpsc::unbounded();
 
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {

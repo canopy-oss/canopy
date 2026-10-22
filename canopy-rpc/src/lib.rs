@@ -12,11 +12,23 @@ use web_sys::wasm_bindgen::JsValue;
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {
     #[error("encoding error: {0}")]
-    EncodingError(#[from] serde_wasm_bindgen::Error),
+    EncodingError(anyhow::Error),
     #[error("transport error: {0}")]
     Transport(anyhow::Error),
     #[error("request aborted")]
     Canceled,
+}
+
+impl From<serde_wasm_bindgen::Error> for RpcError {
+    fn from(value: serde_wasm_bindgen::Error) -> Self {
+        Self::EncodingError(value.into())
+    }
+}
+
+impl From<serde_json::Error> for RpcError {
+    fn from(value: serde_json::Error) -> Self {
+        Self::EncodingError(value.into())
+    }
 }
 
 impl From<JsValue> for RpcError {
@@ -45,17 +57,17 @@ pub struct RpcResponse {
     pub data: Value,
 }
 
-pub trait RequestMiddleware {
+pub trait RequestMiddleware: 'static + Sync + Send {
     fn process(&self, request: RpcRequest) -> Result<RpcRequest, String>;
 }
 
 #[allow(async_fn_in_trait)]
-pub trait RpcOutboundConnection: 'static {
+pub trait RpcOutboundConnection: 'static + Sync + Send {
     async fn send_request(&self, data: RpcRequest) -> Result<RpcResponse, RpcError>;
 }
 
 #[allow(async_fn_in_trait)]
-pub trait RpcInboundConnection: 'static {
+pub trait RpcInboundConnection: 'static + Sync + Send {
     async fn next_request(&mut self) -> Option<(RpcRequest, oneshot::Sender<RpcResponse>)>;
 }
 
@@ -86,6 +98,7 @@ impl Drop for ConnectionLoopHandle {
     }
 }
 
+#[derive(Clone)]
 pub struct CanopyRpcHandler<O: RpcOutboundConnection + Clone> {
     inbound_connections: Arc<Mutex<HashMap<String, ConnectionLoopHandle>>>,
     middleware: Vec<Arc<dyn RequestMiddleware>>,
@@ -104,7 +117,7 @@ where
         }
     }
 
-    pub async fn accept_connection<I: RpcInboundConnection>(
+    pub fn accept_connection<I: RpcInboundConnection>(
         &self,
         id: String,
         mut connection: I,

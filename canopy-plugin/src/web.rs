@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 
-mod rpc;
+pub mod rpc;
 
 #[derive(Clone, Copy)]
 struct PluginApp(fn() -> Element);
