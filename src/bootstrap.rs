@@ -25,6 +25,8 @@ impl RpcOutboundConnection for HostRequestBus {
 }
 
 pub fn launch(app: fn() -> Element) {
+    dioxus::logger::initialize_default();
+
     let window = web_sys::window().expect("app must be launched from a valid window");
 
     let host_rpc_client = CanopyRpcHandler::new(HostRequestBus, Default::default());

@@ -4,7 +4,7 @@ use std::{
 };
 
 use futures::channel::oneshot;
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use uuid::Uuid;
 use web_sys::wasm_bindgen::JsValue;
@@ -160,7 +160,17 @@ where
         Ok(())
     }
 
-    pub async fn send_request(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
-        self.outbound_connection.send_request(request).await
+    pub async fn send_request<Req, Resp>(&self, request: Req) -> Result<Resp, RpcError>
+    where
+        Req: Serialize,
+        Resp: DeserializeOwned,
+    {
+        let rpc_request = RpcRequest {
+            request_id: Uuid::new_v4(),
+            data: serde_json::to_value(&request)?,
+        };
+
+        let response = self.outbound_connection.send_request(rpc_request).await?;
+        serde_json::from_value(response.data).map_err(Into::into)
     }
 }

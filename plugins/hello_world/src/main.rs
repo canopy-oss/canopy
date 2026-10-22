@@ -1,4 +1,4 @@
-use canopy_plugin::{PluginRpcClient, RpcError, SharedRpcClient};
+use canopy_plugin::{PluginRpcClient, web::rpc::RpcError};
 use dioxus::prelude::*;
 
 fn main() {
@@ -24,7 +24,7 @@ async fn echo_rpc_call(
 
 #[component]
 fn App() -> Element {
-    let rpc_client = use_context::<SharedRpcClient>();
+    let rpc_client = use_context::<PluginRpcClient>();
     let mut last_result = use_signal(|| None::<String>);
 
     rsx! {

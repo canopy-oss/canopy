@@ -3,7 +3,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use canopy_rpc::{RpcError, RpcInboundConnection, RpcOutboundConnection, RpcRequest, RpcResponse};
+use canopy_rpc::{RpcInboundConnection, RpcOutboundConnection};
+
+pub use canopy_rpc::{RpcError, RpcRequest, RpcResponse};
+
 use dioxus::core::anyhow;
 use futures::{
     StreamExt,
