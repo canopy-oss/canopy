@@ -31,6 +31,7 @@ struct PluginConnectionEstablish {
 
 type ActiveRequestCache = Arc<Mutex<HashMap<Uuid, oneshot::Sender<Result<RpcResponse, RpcError>>>>>;
 
+#[derive(Clone)]
 pub struct PluginUpstreamRpcConnection {
     upstream_connection: MessagePort,
     active_requests: ActiveRequestCache,
@@ -95,7 +96,7 @@ impl PluginUpstreamRpcConnection {
         });
 
         // Start waiting for the response before sending the request so we are ready.
-        host_response_port.set_onmessage(Some(&on_handshake.as_ref().unchecked_ref()));
+        host_response_port.set_onmessage(Some(on_handshake.as_ref().unchecked_ref()));
         host_response_port.start();
 
         let transfer_array = Array::new();

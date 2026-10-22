@@ -12,3 +12,6 @@ pub use exports::canopy::server_plugin::server_plugin_runtime::Guest as CanopySe
 
 #[cfg(feature = "web")]
 pub mod web;
+
+#[cfg(feature = "web")]
+pub use web::{PluginRpcClient, launch};

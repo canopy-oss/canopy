@@ -1,9 +1,6 @@
 use anyhow::anyhow;
 use canopy_plugin::web::rpc::PluginInboundRequestHandler;
-use canopy_rpc::{
-    CanopyRpcHandler, RpcError, RpcInboundConnection, RpcOutboundConnection, RpcRequest,
-    RpcResponse,
-};
+use canopy_rpc::{CanopyRpcHandler, RpcError, RpcOutboundConnection, RpcRequest, RpcResponse};
 
 use dioxus::prelude::*;
 
@@ -39,7 +36,7 @@ pub fn launch(app: fn() -> Element) {
         .accept_connection("canopy-host".to_string(), inbound_rpc_request_connection)
         .expect("failed to connect inbound rpc connection to request handler");
 
-    let host_rpc_inbound = LaunchBuilder::new()
+    LaunchBuilder::new()
         .with_context(host_rpc_client)
         .launch(app);
 }

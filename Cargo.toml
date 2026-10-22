@@ -25,7 +25,7 @@ web-sys = { version = "0.3.106", features = ["Window", "EventTarget", "MessageEv
 
 [features]
 default = ["web"]
-web = ["dioxus/web", "dep:web-sys", "dep:wasm-bindgen-futures", "dep:serde-wasm-bindgen", "dep:canopy-plugin", "canopy-plugin/web"]
+web = ["dioxus/web", "dep:anyhow", "dep:web-sys", "dep:wasm-bindgen-futures", "dep:serde-wasm-bindgen", "dep:canopy-plugin", "canopy-plugin/web"]
 server = [
     "dioxus/server", "dep:canopy-services",
     "dep:anyhow", "dep:axum", "dep:canopy-server-repositories", "dep:canopy-plugin-package",

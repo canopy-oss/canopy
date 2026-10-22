@@ -1,41 +1,36 @@
+use canopy_rpc::CanopyRpcHandler;
 use dioxus::prelude::*;
 
 pub mod rpc;
 
-#[derive(Clone, Copy)]
-struct PluginApp(fn() -> Element);
+use rpc::{PluginInboundRequestHandler, PluginUpstreamRpcConnection};
 
-/// Launch a plugin after connecting its RPC client to the Canopy host.
+/// Shared RPC handler for plugin requests and requests from hosted sub-plugins.
+pub type PluginRpcClient = CanopyRpcHandler<PluginUpstreamRpcConnection>;
+
+/// Launch a plugin after connecting to its parent and installing its child listener.
 ///
 /// Components can access the connected client with
-/// `use_context::<SharedRpcClient>()`.
+/// `use_context::<PluginRpcClient>()`.
 pub fn launch(app: fn() -> Element) {
-    LaunchBuilder::new()
-        .with_context(PluginApp(app))
-        .launch(PluginRoot);
-}
+    wasm_bindgen_futures::spawn_local(async move {
+        let window = web_sys::window().expect("plugin must be launched from a valid window");
+        let parent_window = window
+            .parent()
+            .expect("failed to access plugin parent window")
+            .expect("plugin must have a parent window");
 
-#[component]
-fn PluginRoot() -> Element {
-    rsx! {
-        SuspenseBoundary {
-            fallback: |_| rsx! { p { "Loading..." } },
-            RpcProvider {}
-        }
-    }
-}
+        let upstream_connection = PluginUpstreamRpcConnection::connect(parent_window)
+            .await
+            .expect("failed to connect plugin to parent");
+        let rpc_client = PluginRpcClient::new(upstream_connection, Default::default());
 
-#[component]
-fn RpcProvider() -> Element {
-    #[allow(non_snake_case)]
-    let App = use_context::<PluginApp>().0;
-    let client = use_resource(initialize_rpc_client).suspend()?;
-    let client = match &*client.read() {
-        Ok(client) => client.clone(),
-        Err(err) => return rsx! { p { "Failed to connect: {err}" } },
-    };
+        let inbound_connection = PluginInboundRequestHandler::listen(window)
+            .expect("failed to initialize child plugin rpc request handler");
+        rpc_client
+            .accept_connection("children".to_string(), inbound_connection)
+            .expect("failed to connect child plugin requests to rpc handler");
 
-    // This is not a hook: publish the required client only after initialization.
-    provide_context(client);
-    rsx! { App {} }
+        LaunchBuilder::new().with_context(rpc_client).launch(app);
+    });
 }

@@ -17,4 +17,4 @@ tracing = "0.1.44"
 wasm-bindgen-futures = "0.4.79"
 
 [features]
-web = ["dep:canopy-rpc", "dep:serde_json", "dep:dioxus", "dep:futures", "dep:serde", "dep:serde-wasm-bindgen", "dep:web-sys"]
+web = ["dep:canopy-rpc", "dep:serde_json", "dep:dioxus", "dep:futures", "dep:serde", "dep:serde-wasm-bindgen", "dep:web-sys", "uuid/js"]

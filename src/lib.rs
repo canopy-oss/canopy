@@ -4,7 +4,7 @@ pub use app::App;
 #[cfg(feature = "web")]
 mod bootstrap;
 #[cfg(feature = "web")]
-pub use bootstrap::{HostRequestBus, HostRpcClient, SharedHostRpcClient, launch};
+pub use bootstrap::{HostRequestBus, launch};
 
 #[cfg(feature = "server")]
 mod config;
