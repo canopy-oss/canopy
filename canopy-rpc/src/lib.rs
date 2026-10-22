@@ -115,14 +115,17 @@ where
         let outbound = self.outbound_connection.clone();
         let middleware = self.middleware.clone();
 
+        let connections_clone = self.inbound_connections.clone();
+        let mut connections = self.inbound_connections.lock().unwrap();
+        connections.insert(id.clone(), handle);
+
+        let connection_id = id.clone();
+
         wasm_bindgen_futures::spawn_local(async move {
-            loop {
+            while let Some((mut request, on_complete)) = connection.next_request().await {
                 if local_handle.is_aborted() {
                     return;
                 }
-
-                // Wait for the next request
-                let (mut request, on_complete) = connection.next_request().await.unwrap();
 
                 // Apply middleware
                 for m in &middleware {
@@ -137,11 +140,14 @@ where
                     on_complete.send(response).unwrap();
                 });
             }
+
+            connections_clone.lock().unwrap().remove(&connection_id);
         });
 
-        let mut connections = self.inbound_connections.lock().unwrap();
-        connections.insert(id, handle);
-
         Ok(())
+    }
+
+    pub async fn send_request(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
+        self.outbound_connection.send_request(request).await
     }
 }

@@ -95,8 +95,8 @@ impl PluginUpstreamRpcConnection {
         });
 
         // Start waiting for the response before sending the request so we are ready.
-        plugin_window
-            .add_event_listener_with_callback("message", on_handshake.as_ref().unchecked_ref())?;
+        host_response_port.set_onmessage(Some(&on_handshake.as_ref().unchecked_ref()));
+        host_response_port.start();
 
         let transfer_array = Array::new();
         transfer_array.push(&host_receiver_port);
@@ -146,8 +146,6 @@ impl PluginUpstreamRpcConnection {
         // Set up connection handling for our message port
         host_response_port.set_onmessage(Some(on_response.as_ref().unchecked_ref()));
         on_response.forget();
-
-        host_response_port.start();
 
         Ok(Self {
             upstream_connection: host_response_port,
@@ -260,6 +258,8 @@ impl PluginInboundRequestHandler {
         // Start waiting for the response before sending the request so we are ready.
         window
             .add_event_listener_with_callback("message", on_handshake.as_ref().unchecked_ref())?;
+
+        on_handshake.forget();
 
         Ok(Self {
             request_receiver: receiver,
