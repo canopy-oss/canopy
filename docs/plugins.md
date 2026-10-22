@@ -173,9 +173,9 @@ constructs the Dioxus router and adds the plugin and runtime route modules;
 - The route modules own serializable API request/response types, available on
   both targets. Server-only `From` implementations convert service results into
   those response types; services own their types independently.
-- `canopy-web` owns the main host component and browser bootstrap. The root
-  crate connects it to the typed Dioxus `/api/runtime/root` server function and
-  converts the route response into the web crate's `PluginView`.
+- The root `canopy` crate owns the host component in `src/app.rs` and browser
+  bootstrap in `src/bootstrap.rs`. The component uses the typed Dioxus
+  `/api/runtime/root` server function and its route response directly.
 
 Resources are prepared once per process and reused when the router is rebuilt.
 Dioxus owns the listener, static assets, SSR, hydration, and development hot
@@ -200,3 +200,25 @@ needed when replicas use the same immutable version.
 An OCI pull-through mirror such as `oci-registry` can be an optional deployment
 component. Kubernetes image volumes may suit pre-provisioned roots in the future,
 but the portable runtime does not require containerd access or cluster features.
+
+## RPC request flow
+
+`canopy-rpc` provides `RpcClient<B>` and the `RpcRequestBus` trait, with
+JSON-compatible payloads and typed request/response serialization. The crate has
+no browser or Dioxus dependency.
+
+Plugins use `canopy_plugin::launch(App)` and obtain `SharedRpcClient` from Dioxus
+context. This is an `Rc<RpcClient<PluginRequestBus>>`. The plugin announces it is
+ready, and the host verifies the sender against the root iframe before
+transferring a dedicated `MessagePort`. Plugin requests carry IDs so concurrent
+responses can be matched to their callers; canceled futures release their pending
+entries.
+
+The host forwards every registered plugin request through its shared
+`RpcClient<HostRequestBus>`. `HostRequestBus` invokes the Dioxus HTTP server
+function at `POST /api/rpc`; the backend currently ignores the request payload
+and returns `{"message":"request received"}`. The host sends either that response
+or a transport error back over the plugin's message channel. Host components can
+also obtain `SharedHostRpcClient` from context and call the same backend directly.
+Payloads must be JSON-compatible; browser objects are not supported across the
+HTTP boundary. Request deadlines and automatic reconnection are not implemented.

@@ -15,11 +15,6 @@ pub struct Health {
     pub status: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Greeting {
-    pub message: String,
-}
-
 pub struct RuntimeService {
     plugins: Box<dyn PluginRepository>,
     // Retain the initialized connection for runtime object operations.
@@ -49,12 +44,6 @@ impl RuntimeService {
     pub fn health(&self) -> Health {
         Health {
             status: "ok".into(),
-        }
-    }
-
-    pub fn greet(&self, name: Option<&str>) -> Greeting {
-        Greeting {
-            message: format!("hello, {}", name.unwrap_or("world")),
         }
     }
 }

@@ -4,11 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.104"
+canopy-plugin = { path = "../../canopy-plugin", features = ["web"] }
 dioxus = { version = "0.7", features = ["web"] }
-futures = "0.3.34"
 serde = { version = "1.0.229", features = ["derive"] }
-serde-wasm-bindgen = "0.6.5"
-thiserror = "2.0.21"
-uuid = { version = "1.28.0", features = ["serde", "v4", "js"] }
-web-sys = { version = "0.3.106", features = ["MessageChannel", "EventTarget", "MessagePort", "Location"] }

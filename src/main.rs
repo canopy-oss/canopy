@@ -3,5 +3,5 @@ fn main() {
     dioxus::serve(canopy::router);
 
     #[cfg(not(feature = "server"))]
-    canopy_web::launch(canopy::App);
+    canopy::launch(canopy::App);
 }

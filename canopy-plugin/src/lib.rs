@@ -9,3 +9,6 @@ wit_bindgen::generate!({
 });
 
 pub use exports::canopy::server_plugin::server_plugin_runtime::Guest as CanopyServerPlugin;
+
+#[cfg(feature = "web")]
+pub mod web;

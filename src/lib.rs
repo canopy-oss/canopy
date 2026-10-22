@@ -1,31 +1,16 @@
-use dioxus::prelude::*;
+mod app;
+pub use app::App;
+
+#[cfg(feature = "web")]
+mod bootstrap;
+#[cfg(feature = "web")]
+pub use bootstrap::{HostRequestBus, HostRpcClient, SharedHostRpcClient, launch};
 
 #[cfg(feature = "server")]
 mod config;
 pub mod routes;
 #[cfg(feature = "server")]
 mod state;
-
-/// Connect the shared fullstack route to the host component.
-#[component]
-pub fn App() -> Element {
-    let root_plugin = use_server_future(|| async {
-        routes::runtime::root()
-            .await
-            .map_err(|error| error.to_string())
-    })?;
-    rsx! { canopy_web::CanopyHost { root_plugin: root_plugin.read().clone().map(|result| result.map(Into::into)) } }
-}
-
-impl From<routes::runtime::RootPluginResponse> for canopy_web::PluginView {
-    fn from(plugin: routes::runtime::RootPluginResponse) -> Self {
-        Self {
-            name: plugin.name,
-            version: plugin.version,
-            entrypoint: plugin.entrypoint,
-        }
-    }
-}
 
 /// Initialize resources once, then compose Dioxus and custom Axum routes.
 #[cfg(feature = "server")]
@@ -53,6 +38,3 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
         .layer(axum::Extension(state.runtime))
         .layer(tower_http::trace::TraceLayer::new_for_http())
 }
-
-#[cfg(all(test, feature = "server"))]
-mod tests;

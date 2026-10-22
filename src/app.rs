@@ -1,25 +1,35 @@
 use dioxus::prelude::*;
 
-/// The fields the host needs to render a plugin frame.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PluginView {
-    pub name: String,
-    pub version: String,
-    pub entrypoint: String,
+use crate::routes::runtime::RootPluginResponse;
+
+/// Fetch the root plugin through the shared fullstack route.
+#[component]
+pub fn App() -> Element {
+    let root_plugin = use_server_future(|| async {
+        crate::routes::runtime::root()
+            .await
+            .map_err(|error| error.to_string())
+    })?;
+
+    rsx! { CanopyHost { root_plugin: root_plugin.read().clone() } }
 }
 
 #[component]
-pub fn CanopyHost(root_plugin: Option<Result<PluginView, String>>) -> Element {
+fn CanopyHost(root_plugin: Option<Result<RootPluginResponse, String>>) -> Element {
     // Wait for hydration so bootstrap has installed the host message listener
     // before the iframe can announce that its plugin is ready.
     let mut mounted = use_signal(|| false);
+
     use_effect(move || mounted.set(true));
+
     if !mounted() {
         return rsx! { div { "Loading..." } };
     }
+
     match root_plugin {
         Some(Ok(plugin)) => rsx! {
             iframe {
+                id: "canopy-root-plugin",
                 src: "{plugin.entrypoint}",
                 title: "{plugin.name} {plugin.version}",
                 referrerpolicy: "no-referrer",
