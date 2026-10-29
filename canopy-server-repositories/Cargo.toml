@@ -20,6 +20,7 @@ tempfile = "3"
 fs2 = "0.4"
 walkdir = "2"
 tracing = "0.1"
+moka = { version = "0.12.16", features = ["future"] }
 
 [dev-dependencies]
 axum = "0.8"

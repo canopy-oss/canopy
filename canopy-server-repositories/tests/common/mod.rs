@@ -89,15 +89,18 @@ pub async fn next_event<'a>(stream: &mut Subscription<'a>, what: &str) -> Modifi
 
 /// `put` supplies identity (revision, timestamps) on top of the caller's key
 /// and value, and `get` round-trips the stored object.
-pub async fn put_and_get<R: ObjectRepository>(repo: &R) {
+pub async fn put_and_get<R: ObjectRepository>(repo: &R, tenant_id: &str) {
     let key = composite_key(collection_key(), Some(range_key()));
     let value = sample_value();
 
     let stored = repo
-        .put(Put {
-            key: key.clone(),
-            value: value.clone(),
-        })
+        .put(
+            tenant_id,
+            Put {
+                key: key.clone(),
+                value: value.clone(),
+            },
+        )
         .await
         .unwrap();
 
@@ -111,7 +114,7 @@ pub async fn put_and_get<R: ObjectRepository>(repo: &R) {
     assert!(updated_at >= stored.created_at);
 
     let fetched = repo
-        .get(key.clone())
+        .get(tenant_id, key.clone())
         .await
         .unwrap()
         .expect("the object must exist after put");
@@ -119,38 +122,47 @@ pub async fn put_and_get<R: ObjectRepository>(repo: &R) {
 
     // A fresh key that was never stored resolves to None.
     assert!(
-        repo.get(composite_key(collection_key(), Some(range_key())))
-            .await
-            .unwrap()
-            .is_none()
+        repo.get(
+            tenant_id,
+            composite_key(collection_key(), Some(range_key()))
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
 }
 
 /// `put` is insert-only: writing an existing key must fail and must not touch
 /// the stored object.
-pub async fn put_existing_errors<R: ObjectRepository>(repo: &R) {
+pub async fn put_existing_errors<R: ObjectRepository>(repo: &R, tenant_id: &str) {
     let key = composite_key(collection_key(), Some(range_key()));
 
     let stored = repo
-        .put(Put {
-            key: key.clone(),
-            value: sample_value(),
-        })
+        .put(
+            tenant_id,
+            Put {
+                key: key.clone(),
+                value: sample_value(),
+            },
+        )
         .await
         .unwrap();
 
     assert!(
-        repo.put(Put {
-            key: key.clone(),
-            value: json!({"replacement": true}),
-        })
+        repo.put(
+            tenant_id,
+            Put {
+                key: key.clone(),
+                value: json!({"replacement": true}),
+            }
+        )
         .await
         .is_err(),
         "put must reject an existing key"
     );
 
     let current = repo
-        .get(key)
+        .get(tenant_id, key)
         .await
         .unwrap()
         .expect("the original object must be untouched");
@@ -159,31 +171,40 @@ pub async fn put_existing_errors<R: ObjectRepository>(repo: &R) {
 
 /// A query returns every object in the collection, in range-key order, and
 /// never leaks objects from other collections.
-pub async fn query_collection<R: ObjectRepository>(repo: &R) {
+pub async fn query_collection<R: ObjectRepository>(repo: &R, tenant_id: &str) {
     let collection = collection_key();
 
     // One object without a range key plus one per range key.
     let mut expected = Vec::new();
     expected.push(
-        repo.put(Put {
-            key: composite_key(collection.clone(), None),
-            value: json!({"index": 0}),
-        })
+        repo.put(
+            tenant_id,
+            Put {
+                key: composite_key(collection.clone(), None),
+                value: json!({"index": 0}),
+            },
+        )
         .await
         .unwrap(),
     );
     for (index, range) in ["alpha", "beta", "gamma"].iter().enumerate() {
         expected.push(
-            repo.put(Put {
-                key: composite_key(collection.clone(), Some(Key::new(range.to_string()))),
-                value: json!({"index": index + 1}),
-            })
+            repo.put(
+                tenant_id,
+                Put {
+                    key: composite_key(collection.clone(), Some(Key::new(range.to_string()))),
+                    value: json!({"index": index + 1}),
+                },
+            )
             .await
             .unwrap(),
         );
     }
 
-    let actual = repo.query(query(collection, None)).await.unwrap();
+    let actual = repo
+        .query(tenant_id, query(collection, None))
+        .await
+        .unwrap();
     assert_eq!(
         actual.len(),
         expected.len(),
@@ -206,7 +227,7 @@ pub async fn query_collection<R: ObjectRepository>(repo: &R) {
 
     // Other collections stay empty.
     assert!(
-        repo.query(query(collection_key(), None))
+        repo.query(tenant_id, query(collection_key(), None))
             .await
             .unwrap()
             .is_empty()
@@ -215,27 +236,33 @@ pub async fn query_collection<R: ObjectRepository>(repo: &R) {
 
 /// Range filters bound the result by range key: start is inclusive, end is
 /// exclusive, and either side may be open.
-pub async fn query_range_filter<R: ObjectRepository>(repo: &R) {
+pub async fn query_range_filter<R: ObjectRepository>(repo: &R, tenant_id: &str) {
     let collection = collection_key();
 
     for range in ["a", "b", "c", "d"] {
-        repo.put(Put {
-            key: composite_key(collection.clone(), Some(Key::new(range.to_string()))),
-            value: json!(range),
-        })
+        repo.put(
+            tenant_id,
+            Put {
+                key: composite_key(collection.clone(), Some(Key::new(range.to_string()))),
+                value: json!(range),
+            },
+        )
         .await
         .unwrap();
     }
 
     // Start inclusive, end exclusive.
     let actual = repo
-        .query(query(
-            collection.clone(),
-            Some(RangeFilter {
-                start: Some(Key::new("b".to_string())),
-                end: Some(Key::new("d".to_string())),
-            }),
-        ))
+        .query(
+            tenant_id,
+            query(
+                collection.clone(),
+                Some(RangeFilter {
+                    start: Some(Key::new("b".to_string())),
+                    end: Some(Key::new("d".to_string())),
+                }),
+            ),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -245,13 +272,16 @@ pub async fn query_range_filter<R: ObjectRepository>(repo: &R) {
 
     // An open start covers everything below the end.
     let actual = repo
-        .query(query(
-            collection.clone(),
-            Some(RangeFilter {
-                start: None,
-                end: Some(Key::new("c".to_string())),
-            }),
-        ))
+        .query(
+            tenant_id,
+            query(
+                collection.clone(),
+                Some(RangeFilter {
+                    start: None,
+                    end: Some(Key::new("c".to_string())),
+                }),
+            ),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -261,13 +291,16 @@ pub async fn query_range_filter<R: ObjectRepository>(repo: &R) {
 
     // An open end covers everything from the start.
     let actual = repo
-        .query(query(
-            collection.clone(),
-            Some(RangeFilter {
-                start: Some(Key::new("c".to_string())),
-                end: None,
-            }),
-        ))
+        .query(
+            tenant_id,
+            query(
+                collection.clone(),
+                Some(RangeFilter {
+                    start: Some(Key::new("c".to_string())),
+                    end: None,
+                }),
+            ),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -277,13 +310,16 @@ pub async fn query_range_filter<R: ObjectRepository>(repo: &R) {
 
     // A range past the last key is empty.
     let actual = repo
-        .query(query(
-            collection,
-            Some(RangeFilter {
-                start: Some(Key::new("e".to_string())),
-                end: None,
-            }),
-        ))
+        .query(
+            tenant_id,
+            query(
+                collection,
+                Some(RangeFilter {
+                    start: Some(Key::new("e".to_string())),
+                    end: None,
+                }),
+            ),
+        )
         .await
         .unwrap();
     assert!(actual.is_empty());
@@ -291,58 +327,67 @@ pub async fn query_range_filter<R: ObjectRepository>(repo: &R) {
 
 /// `delete` returns the removed object and the key resolves to None from then
 /// on; deleting a missing key also resolves to None.
-pub async fn delete<R: ObjectRepository>(repo: &R) {
+pub async fn delete<R: ObjectRepository>(repo: &R, tenant_id: &str) {
     let key = composite_key(collection_key(), Some(range_key()));
 
     let stored = repo
-        .put(Put {
-            key: key.clone(),
-            value: sample_value(),
-        })
+        .put(
+            tenant_id,
+            Put {
+                key: key.clone(),
+                value: sample_value(),
+            },
+        )
         .await
         .unwrap();
 
     let deleted = repo
-        .delete(key.clone())
+        .delete(tenant_id, key.clone())
         .await
         .unwrap()
         .expect("delete must return the removed object");
     assert_object(&deleted, &stored);
 
-    assert!(repo.get(key.clone()).await.unwrap().is_none());
+    assert!(repo.get(tenant_id, key.clone()).await.unwrap().is_none());
 
     assert!(
-        repo.delete(key).await.unwrap().is_none(),
+        repo.delete(tenant_id, key).await.unwrap().is_none(),
         "deleting a missing key must resolve to None"
     );
 }
 
 /// A live query delivers only its own collection: an add and a delete arrive
 /// with the object, and writes to other collections never do.
-pub async fn live_changes<R: ObjectRepository>(repo: &R) {
+pub async fn live_changes<R: ObjectRepository>(repo: &R, tenant_id: &str) {
     let collection = collection_key();
     let mut stream = repo
-        .live_query(query(collection.clone(), None))
+        .live_query(tenant_id, query(collection.clone(), None))
         .await
         .unwrap();
 
     // Noise in other collections must never reach the stream: if the first
     // notification inspected is not ours, the subscription is leaking.
     for noise in 0..2 {
-        repo.put(Put {
-            key: composite_key(collection_key(), Some(Key::new(format!("noise-{noise}")))),
-            value: json!({"noise": noise}),
-        })
+        repo.put(
+            tenant_id,
+            Put {
+                key: composite_key(collection_key(), Some(Key::new(format!("noise-{noise}")))),
+                value: json!({"noise": noise}),
+            },
+        )
         .await
         .unwrap();
     }
 
     let key = composite_key(collection.clone(), Some(Key::new("lively".to_string())));
     let stored = repo
-        .put(Put {
-            key: key.clone(),
-            value: json!({"alive": true}),
-        })
+        .put(
+            tenant_id,
+            Put {
+                key: key.clone(),
+                value: json!({"alive": true}),
+            },
+        )
         .await
         .unwrap();
 
@@ -350,7 +395,7 @@ pub async fn live_changes<R: ObjectRepository>(repo: &R) {
     assert!(matches!(event.action, Action::Add));
     assert_object(&event.object, &stored);
 
-    repo.delete(key).await.unwrap();
+    repo.delete(tenant_id, key).await.unwrap();
 
     let event = next_event(&mut stream, "remove").await;
     assert!(matches!(event.action, Action::Remove));
@@ -361,5 +406,88 @@ pub async fn live_changes<R: ObjectRepository>(repo: &R) {
             .await
             .is_err(),
         "unexpected extra notification"
+    );
+}
+
+/// Tenants can reuse an identical key without sharing reads, writes, deletes,
+/// or live notifications, even while both tenant clients are cached.
+pub async fn tenant_isolation<R: ObjectRepository>(
+    repo: &R,
+    tenant_id: &str,
+    other_tenant_id: &str,
+) {
+    let collection = collection_key();
+    let key = composite_key(collection.clone(), Some(range_key()));
+    let mut stream = repo
+        .live_query(tenant_id, query(collection.clone(), None))
+        .await
+        .unwrap();
+
+    let other = repo
+        .put(
+            other_tenant_id,
+            Put {
+                key: key.clone(),
+                value: json!({"tenant": "other"}),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(repo.get(tenant_id, key.clone()).await.unwrap().is_none());
+    assert!(
+        repo.query(tenant_id, query(collection.clone(), None))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(repo.delete(tenant_id, key.clone()).await.unwrap().is_none());
+
+    let stored = repo
+        .put(
+            tenant_id,
+            Put {
+                key: key.clone(),
+                value: json!({"tenant": "primary"}),
+            },
+        )
+        .await
+        .unwrap();
+    let event = next_event(&mut stream, "tenant add").await;
+    assert!(matches!(event.action, Action::Add));
+    assert_object(&event.object, &stored);
+
+    for (tenant, expected) in [(tenant_id, &stored), (other_tenant_id, &other)] {
+        let fetched = repo.get(tenant, key.clone()).await.unwrap().unwrap();
+        assert_object(&fetched, expected);
+        let results = repo
+            .query(tenant, query(collection.clone(), None))
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_object(&results[0], expected);
+    }
+
+    let deleted = repo
+        .delete(other_tenant_id, key.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_object(&deleted, &other);
+    assert!(
+        repo.get(other_tenant_id, key.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let deleted = repo.delete(tenant_id, key).await.unwrap().unwrap();
+    assert_object(&deleted, &stored);
+    let event = next_event(&mut stream, "tenant remove").await;
+    assert!(matches!(event.action, Action::Remove));
+    assert_object(&event.object, &stored);
+    assert!(
+        timeout(Duration::from_millis(200), stream.next())
+            .await
+            .is_err(),
+        "another tenant's write must not reach the subscription"
     );
 }

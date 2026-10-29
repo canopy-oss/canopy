@@ -14,12 +14,14 @@ DOCKER_HOST="unix://$HOME/.colima/default/docker.sock" cargo test -p canopy-serv
 
 `common/mod.rs` contains backend-independent checks parameterized by
 `R: ObjectRepository`. To test another implementation, create an integration test
-file that imports `mod common`, constructs that repository in a fixture, and
-calls each contract function. Keep the fixture alive until the check completes.
+file that imports `mod common`, constructs that repository in a fixture,
+initializes each tenant schema, and calls each contract function with a tenant ID.
+Keep the fixture alive until the check completes.
 The SurrealDB adapter demonstrates registration of separate named test cases.
 
-Coverage includes empty reads, multiple-object round trips, room and collection
-isolation with reused IDs, edits preserving identity and creation time, missing
-edits without inserts, and scoped create/update subscriptions with timeouts.
-Fetch ordering and duplicate-store behavior are not prescribed by these checks.
-Deletion notifications are not covered because the trait has no delete method.
+Coverage includes put/get round trips, duplicate insert rejection, collection
+isolation and range ordering, inclusive/exclusive range bounds, deletion and
+missing keys, and live add/modify/remove notifications. Tenant isolation checks
+reuse the same key across two tenants and verify independent reads, queries,
+deletes, and live notifications. The fixture initializes the schema explicitly
+because repository construction no longer performs schema setup.

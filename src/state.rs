@@ -1,10 +1,12 @@
 use crate::config::Config;
 use canopy_server_repositories::{
     plugin_cache::{CachedPluginRepository, PluginCacheConfig},
-    surreal_db::SurrealObjectRepository,
+    surreal_db::{
+        Config as SurrealConfig, MultiTenantSurrealClient, object_store::SurrealObjectRepository,
+    },
 };
 use canopy_services::{plugin::PluginService, runtime::RuntimeService};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -21,10 +23,23 @@ impl AppState {
             max_bytes: config.plugin_cache.max_bytes,
         })
         .await?;
+
         let url =
             std::env::var("CANOPY_SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());
-        let objects = SurrealObjectRepository::connect_url(&url, "canopy", "canopy").await?;
+
+        let client = MultiTenantSurrealClient::connect(
+            &url,
+            SurrealConfig {
+                max_capacity: 10,
+                idle_time: Duration::from_secs(3600),
+            },
+        )
+        .await?;
+
+        let objects = SurrealObjectRepository::new(client);
+
         tracing::info!("connected to object repository at {url}");
+
         Ok(Self {
             plugins: Arc::new(PluginService::new(
                 Box::new(plugins.clone()),

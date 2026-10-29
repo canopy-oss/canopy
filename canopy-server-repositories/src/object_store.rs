@@ -109,15 +109,31 @@ pub struct Query {
 
 #[async_trait]
 pub trait ObjectRepository {
-    async fn put(&self, object: Put) -> Result<Object, ObjectRepositoryError>;
+    async fn put(&self, tenant_id: &str, object: Put) -> Result<Object, ObjectRepositoryError>;
 
-    async fn get(&self, key: CompositeKey) -> Result<Option<Object>, ObjectRepositoryError>;
+    async fn get(
+        &self,
+        tenant_id: &str,
+        key: CompositeKey,
+    ) -> Result<Option<Object>, ObjectRepositoryError>;
 
-    async fn query(&self, query: Query) -> Result<Vec<Object>, ObjectRepositoryError>;
+    async fn query(
+        &self,
+        tenant_id: &str,
+        query: Query,
+    ) -> Result<Vec<Object>, ObjectRepositoryError>;
 
-    async fn live_query(&self, query: Query) -> Result<Subscription<'_>, ObjectRepositoryError>;
+    async fn live_query(
+        &self,
+        tenant_id: &str,
+        query: Query,
+    ) -> Result<Subscription<'_>, ObjectRepositoryError>;
 
-    async fn delete(&self, key: CompositeKey) -> Result<Option<Object>, ObjectRepositoryError>;
+    async fn delete(
+        &self,
+        tenant_id: &str,
+        key: CompositeKey,
+    ) -> Result<Option<Object>, ObjectRepositoryError>;
 
     // TODO: Index
 }

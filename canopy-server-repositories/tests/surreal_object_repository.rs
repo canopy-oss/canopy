@@ -1,9 +1,12 @@
 mod common;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use canopy_server_repositories::object_store::{Action, Key, Object, ObjectRepository, Put};
-use canopy_server_repositories::surreal_db::{SurrealObject, SurrealObjectRepository};
+use canopy_server_repositories::surreal_db::object_store::{
+    SurrealObject, SurrealObjectRepository,
+};
+use canopy_server_repositories::surreal_db::{Config, MultiTenantSurrealClient};
 use serde_json::json;
 use surrealdb::{
     Surreal,
@@ -17,7 +20,14 @@ use tokio::time::{sleep, timeout};
 
 type RemoteDb = Surreal<Client>;
 
-async fn fixture() -> (SurrealObjectRepository, RemoteDb, ContainerAsync<GenericImage>) {
+const TENANT_ID: &str = "repository_tests";
+const OTHER_TENANT_ID: &str = "other_repository_tests";
+
+async fn fixture() -> (
+    SurrealObjectRepository,
+    Arc<RemoteDb>,
+    ContainerAsync<GenericImage>,
+) {
     let container = GenericImage::new("surrealdb/surrealdb", "v3.2.4")
         .with_exposed_port(8000.tcp())
         .with_cmd([
@@ -50,14 +60,29 @@ async fn fixture() -> (SurrealObjectRepository, RemoteDb, ContainerAsync<Generic
     .await
     .expect("SurrealDB RPC startup timed out");
 
-    db.use_ns("repository_tests")
-        .use_db("objects")
-        .await
-        .unwrap();
+    let client = MultiTenantSurrealClient::new(
+        db,
+        Config {
+            max_capacity: 100,
+            idle_time: Duration::from_secs(60),
+        },
+    );
+    for tenant_id in [TENANT_ID, OTHER_TENANT_ID] {
+        client
+            .client(tenant_id)
+            .await
+            .unwrap()
+            .query(include_str!("../src/surreal_db/init.surql"))
+            .await
+            .unwrap()
+            .check()
+            .expect("initialize tenant schema");
+    }
+    let db = client.client(TENANT_ID).await.unwrap();
 
     // The repository keeps one handle; the raw handle lets tests perform
     // writes the trait does not express.
-    let repo = SurrealObjectRepository::connect(db.clone()).await.unwrap();
+    let repo = SurrealObjectRepository::new(client);
 
     (repo, db, container)
 }
@@ -70,7 +95,7 @@ macro_rules! contract_tests {
         async fn $case() {
             let (repo, _db, _container) = fixture().await;
 
-            timeout(Duration::from_secs(30), common::$case(&repo))
+            timeout(Duration::from_secs(30), common::$case(&repo, TENANT_ID))
                 .await
                 .expect("repository contract test timed out");
         }
@@ -86,6 +111,18 @@ contract_tests!(
     live_changes
 );
 
+#[tokio::test]
+async fn tenant_isolation() {
+    let (repo, _db, _container) = fixture().await;
+
+    timeout(
+        Duration::from_secs(30),
+        common::tenant_isolation(&repo, TENANT_ID, OTHER_TENANT_ID),
+    )
+    .await
+    .expect("tenant isolation test timed out");
+}
+
 /// `put` is insert-only, so a `Modify` can only come from a write outside the
 /// trait (another service, a migration, an admin tool). Drive a partial update
 /// through the raw client and verify the Update → Modify mapping.
@@ -96,6 +133,7 @@ async fn live_modify_from_external_update() {
     let key = common::composite_key(common::collection_key(), Some(common::range_key()));
     let stored = ObjectRepository::put(
         &repo,
+        TENANT_ID,
         Put {
             key: key.clone(),
             value: json!({"state": "before"}),
@@ -106,6 +144,7 @@ async fn live_modify_from_external_update() {
 
     let mut stream = ObjectRepository::live_query(
         &repo,
+        TENANT_ID,
         common::query(stored.key.collection_key.clone(), None),
     )
     .await
@@ -113,17 +152,17 @@ async fn live_modify_from_external_update() {
 
     let mut results = db
         .query("UPDATE $record SET value = $value")
-        .bind((
-            "record",
-            RecordId::from(key),
-            "value",
-            json!({"state": "after"}),
-        ))
+        .bind(("record", RecordId::from(key)))
+        .bind(("value", json!({"state": "after"})))
         .await
         .expect("partial update through the raw client failed");
 
-    let updated: Option<SurrealObject> = results.take(0).expect("UPDATE returned no record");
-    let expected: Object = updated.expect("UPDATE returned no record").into();
+    let updated: Vec<SurrealObject> = results.take(0).expect("UPDATE returned no record");
+    let expected: Object = updated
+        .into_iter()
+        .next()
+        .expect("UPDATE returned no record")
+        .into();
 
     assert_eq!(
         expected.created_at, stored.created_at,
