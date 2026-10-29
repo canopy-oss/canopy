@@ -7,6 +7,7 @@ use surrealdb::{
 };
 
 pub mod object_store;
+pub mod pending_login;
 pub mod tenant;
 pub mod user;
 
