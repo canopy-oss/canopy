@@ -7,10 +7,11 @@ use surrealdb::{
 };
 
 pub mod object_store;
+pub mod tenant;
 pub mod user;
 
 #[derive(Clone)]
-pub struct MultiTenantSurrealClient {
+pub struct SurrealClientPool {
     client: Arc<Surreal<Client>>,
     tenant_cache: Cache<String, Arc<Surreal<Client>>>,
 }
@@ -21,7 +22,7 @@ pub struct Config {
     pub idle_time: Duration,
 }
 
-impl MultiTenantSurrealClient {
+impl SurrealClientPool {
     pub async fn connect(url: &str, config: Config) -> Result<Self, surrealdb::Error> {
         let db: Surreal<Client> = if let Some(endpoint) = url.strip_prefix("wss://") {
             Surreal::new::<Wss>(endpoint).await?
@@ -33,8 +34,8 @@ impl MultiTenantSurrealClient {
         Ok(Self::new(db, config))
     }
 
-    pub fn new(db: Surreal<Client>, config: Config) -> MultiTenantSurrealClient {
-        MultiTenantSurrealClient {
+    pub fn new(db: Surreal<Client>, config: Config) -> SurrealClientPool {
+        SurrealClientPool {
             client: Arc::new(db),
             tenant_cache: Cache::builder()
                 .max_capacity(config.max_capacity)
@@ -43,12 +44,17 @@ impl MultiTenantSurrealClient {
         }
     }
 
-    pub async fn client(&self, tenant_id: &str) -> Result<Arc<Surreal<Client>>, surrealdb::Error> {
-        self.tenant_cache
-            .try_get_with_by_ref(tenant_id, async {
-                let db = self.client.as_ref().clone();
+    pub async fn client(
+        &self,
+        namespace: &str,
+        database: &str,
+    ) -> Result<Arc<Surreal<Client>>, surrealdb::Error> {
+        let key = format!("namespace#{namespace}#db#{database}");
 
-                db.use_ns(tenant_id).use_db("app").await?;
+        self.tenant_cache
+            .try_get_with_by_ref(&key, async {
+                let db = self.client.as_ref().clone();
+                db.use_ns(namespace).use_db(database).await?;
 
                 Ok::<Arc<Surreal<Client>>, surrealdb::Error>(Arc::new(db))
             })

@@ -6,7 +6,7 @@ use canopy_server_repositories::object_store::{Action, Key, Object, ObjectReposi
 use canopy_server_repositories::surreal_db::object_store::{
     SurrealObject, SurrealObjectRepository,
 };
-use canopy_server_repositories::surreal_db::{Config, MultiTenantSurrealClient};
+use canopy_server_repositories::surreal_db::{Config, SurrealClientPool};
 use serde_json::json;
 use surrealdb::{
     Surreal,
@@ -60,7 +60,7 @@ async fn fixture() -> (
     .await
     .expect("SurrealDB RPC startup timed out");
 
-    let client = MultiTenantSurrealClient::new(
+    let client = SurrealClientPool::new(
         db,
         Config {
             max_capacity: 100,
@@ -69,7 +69,7 @@ async fn fixture() -> (
     );
     for tenant_id in [TENANT_ID, OTHER_TENANT_ID] {
         client
-            .client(tenant_id)
+            .client(tenant_id, "app")
             .await
             .unwrap()
             .query(include_str!("../src/surreal_db/init.surql"))
@@ -78,7 +78,7 @@ async fn fixture() -> (
             .check()
             .expect("initialize tenant schema");
     }
-    let db = client.client(TENANT_ID).await.unwrap();
+    let db = client.client(TENANT_ID, "app").await.unwrap();
 
     // The repository keeps one handle; the raw handle lets tests perform
     // writes the trait does not express.

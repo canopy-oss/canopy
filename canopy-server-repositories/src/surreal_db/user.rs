@@ -4,7 +4,7 @@ use chrono::Utc;
 use surrealdb::types::{SurrealValue, Uuid};
 
 use crate::{
-    surreal_db::MultiTenantSurrealClient,
+    surreal_db::SurrealClientPool,
     users::{NewUser, OIDCInfo, Profile, User, UserRepository, UserRepositoryError},
 };
 
@@ -66,17 +66,17 @@ pub struct SurrealNewUser {
 }
 
 pub struct SurrealUserRepository {
-    db: MultiTenantSurrealClient,
+    db: SurrealClientPool,
 }
 
 impl SurrealUserRepository {
-    pub fn new(db: MultiTenantSurrealClient) -> Self {
+    pub fn new(db: SurrealClientPool) -> Self {
         Self { db }
     }
 
     pub async fn create(
         &self,
-        tenant_id: &str,
+        tenant_id: uuid::Uuid,
         user: NewUser,
     ) -> Result<User, UserRepositoryError> {
         let new_user = SurrealNewUser {
@@ -90,7 +90,7 @@ impl SurrealUserRepository {
 
         let Some(new_user): Option<SurrealUser> = self
             .db
-            .client(tenant_id)
+            .client(&tenant_id.to_string(), "app")
             .await?
             .create("user")
             .content(new_user)
@@ -104,12 +104,16 @@ impl SurrealUserRepository {
         Ok(new_user.into())
     }
 
-    async fn get(&self, tenant_id: &str, id: &str) -> Result<Option<User>, UserRepositoryError> {
+    async fn get(
+        &self,
+        tenant_id: uuid::Uuid,
+        id: uuid::Uuid,
+    ) -> Result<Option<User>, UserRepositoryError> {
         let record: Option<SurrealUser> = self
             .db
-            .client(tenant_id)
+            .client(&tenant_id.to_string(), "app")
             .await?
-            .select(("user", id))
+            .select(("user", Uuid::from(id)))
             .await?;
 
         Ok(record.map(Into::into))
@@ -117,8 +121,8 @@ impl SurrealUserRepository {
 
     async fn update_profile(
         &self,
-        tenant_id: &str,
-        id: &str,
+        tenant_id: uuid::Uuid,
+        id: uuid::Uuid,
         profile: Profile,
     ) -> Result<User, UserRepositoryError> {
         let profile = SurrealProfile {
@@ -130,9 +134,9 @@ impl SurrealUserRepository {
 
         let Some(user): Option<SurrealUser> = self
             .db
-            .client(tenant_id)
+            .client(&tenant_id.to_string(), "app")
             .await?
-            .update(("user", id))
+            .update(("user", Uuid::from(id)))
             .merge(profile)
             .await?
         else {
@@ -144,12 +148,16 @@ impl SurrealUserRepository {
         Ok(user.into())
     }
 
-    async fn delete(&self, tenant_id: &str, id: &str) -> Result<Option<User>, UserRepositoryError> {
+    async fn delete(
+        &self,
+        tenant_id: uuid::Uuid,
+        id: uuid::Uuid,
+    ) -> Result<Option<User>, UserRepositoryError> {
         Ok(self
             .db
-            .client(tenant_id)
+            .client(&tenant_id.to_string(), "app")
             .await?
-            .delete(("user", id))
+            .delete(("user", Uuid::from(id)))
             .await?
             .map(|deleted: SurrealUser| deleted.into()))
     }
@@ -157,24 +165,36 @@ impl SurrealUserRepository {
 
 #[async_trait]
 impl UserRepository for SurrealUserRepository {
-    async fn create(&self, tenant_id: &str, user: NewUser) -> Result<User, UserRepositoryError> {
+    async fn create(
+        &self,
+        tenant_id: uuid::Uuid,
+        user: NewUser,
+    ) -> Result<User, UserRepositoryError> {
         self.create(tenant_id, user).await
     }
 
-    async fn get(&self, tenant_id: &str, id: &str) -> Result<Option<User>, UserRepositoryError> {
+    async fn get(
+        &self,
+        tenant_id: uuid::Uuid,
+        id: uuid::Uuid,
+    ) -> Result<Option<User>, UserRepositoryError> {
         self.get(tenant_id, id).await
     }
 
     async fn update_profile(
         &self,
-        tenant_id: &str,
-        id: &str,
+        tenant_id: uuid::Uuid,
+        id: uuid::Uuid,
         profile: Profile,
     ) -> Result<User, UserRepositoryError> {
         self.update_profile(tenant_id, id, profile).await
     }
 
-    async fn delete(&self, tenant_id: &str, id: &str) -> Result<Option<User>, UserRepositoryError> {
+    async fn delete(
+        &self,
+        tenant_id: uuid::Uuid,
+        id: uuid::Uuid,
+    ) -> Result<Option<User>, UserRepositoryError> {
         self.delete(tenant_id, id).await
     }
 }

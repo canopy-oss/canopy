@@ -35,16 +35,16 @@ pub enum UserRepositoryError {
 
 #[async_trait]
 pub trait UserRepository {
-    async fn create(&self, tenant_id: &str, user: NewUser) -> Result<User, UserRepositoryError>;
+    async fn create(&self, tenant_id: Uuid, user: NewUser) -> Result<User, UserRepositoryError>;
 
-    async fn get(&self, tenant_id: &str, id: &str) -> Result<Option<User>, UserRepositoryError>;
+    async fn get(&self, tenant_id: Uuid, id: Uuid) -> Result<Option<User>, UserRepositoryError>;
 
     async fn update_profile(
         &self,
-        tenant_id: &str,
-        id: &str,
+        tenant_id: Uuid,
+        id: Uuid,
         profile: Profile,
     ) -> Result<User, UserRepositoryError>;
 
-    async fn delete(&self, tenant_id: &str, id: &str) -> Result<Option<User>, UserRepositoryError>;
+    async fn delete(&self, tenant_id: Uuid, id: Uuid) -> Result<Option<User>, UserRepositoryError>;
 }

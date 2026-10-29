@@ -2,7 +2,7 @@ use crate::config::Config;
 use canopy_server_repositories::{
     plugin_cache::{CachedPluginRepository, PluginCacheConfig},
     surreal_db::{
-        Config as SurrealConfig, MultiTenantSurrealClient, object_store::SurrealObjectRepository,
+        Config as SurrealConfig, SurrealClientPool, object_store::SurrealObjectRepository,
     },
 };
 use canopy_services::{plugin::PluginService, runtime::RuntimeService};
@@ -27,7 +27,7 @@ impl AppState {
         let url =
             std::env::var("CANOPY_SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());
 
-        let client = MultiTenantSurrealClient::connect(
+        let client = SurrealClientPool::connect(
             &url,
             SurrealConfig {
                 max_capacity: 10,

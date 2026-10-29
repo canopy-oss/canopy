@@ -14,7 +14,7 @@ use crate::{
         Action, CompositeKey, Modification, Object, ObjectRepository, ObjectRepositoryError, Put,
         Query, Subscription,
     },
-    surreal_db::MultiTenantSurrealClient,
+    surreal_db::SurrealClientPool,
 };
 
 impl From<surrealdb::Error> for ObjectRepositoryError {
@@ -56,7 +56,7 @@ pub struct SurrealPut {
 }
 
 pub struct SurrealObjectRepository {
-    db: MultiTenantSurrealClient,
+    db: SurrealClientPool,
 }
 
 impl From<CompositeKey> for RecordId {
@@ -112,7 +112,7 @@ fn range_value(query: &Query) -> RecordIdKeyRange {
 }
 
 impl SurrealObjectRepository {
-    pub fn new(db: MultiTenantSurrealClient) -> Self {
+    pub fn new(db: SurrealClientPool) -> Self {
         Self { db }
     }
 
@@ -125,7 +125,7 @@ impl SurrealObjectRepository {
 
         let Some(new_object): Option<SurrealObject> = self
             .db
-            .client(tenant_id)
+            .client(tenant_id, "app")
             .await?
             .create(RecordId::from(object.key))
             .content(put)
@@ -146,7 +146,7 @@ impl SurrealObjectRepository {
     ) -> Result<Option<Object>, ObjectRepositoryError> {
         let record: Option<SurrealObject> = self
             .db
-            .client(tenant_id)
+            .client(tenant_id, "app")
             .await?
             .select(RecordId::from(key))
             .await?;
@@ -158,7 +158,7 @@ impl SurrealObjectRepository {
         tenant_id: &str,
         query: Query,
     ) -> Result<Vec<Object>, ObjectRepositoryError> {
-        let db_client = self.db.client(tenant_id).await?;
+        let db_client = self.db.client(tenant_id, "app").await?;
 
         let builder = db_client.select("object").range(range_value(&query));
 
@@ -172,7 +172,7 @@ impl SurrealObjectRepository {
         tenant_id: &str,
         query: Query,
     ) -> Result<Subscription<'_>, ObjectRepositoryError> {
-        let db_client = self.db.client(tenant_id).await?;
+        let db_client = self.db.client(tenant_id, "app").await?;
 
         let builder = db_client.select("object").range(range_value(&query));
 
@@ -205,7 +205,7 @@ impl SurrealObjectRepository {
     ) -> Result<Option<Object>, ObjectRepositoryError> {
         Ok(self
             .db
-            .client(tenant_id)
+            .client(tenant_id, "app")
             .await?
             .delete(RecordId::from(key))
             .await?
