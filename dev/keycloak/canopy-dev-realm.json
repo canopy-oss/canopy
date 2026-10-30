@@ -1,0 +1,55 @@
+{
+  "realm": "canopy-dev",
+  "enabled": true,
+  "displayName": "Canopy Development",
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "defaultSignatureAlgorithm": "EdDSA",
+  "components": {
+    "org.keycloak.keys.KeyProvider": [
+      {
+        "name": "eddsa-generated",
+        "providerId": "eddsa-generated",
+        "config": {
+          "priority": ["100"],
+          "enabled": ["true"],
+          "active": ["true"],
+          "algorithm": ["EdDSA"]
+        }
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "canopy-web",
+      "name": "Canopy Web",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "canopy-dev-client-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:3000/api/auth/callback?tenant_id=00000000-0000-0000-0000-000000000001"],
+      "webOrigins": ["http://localhost:3000"],
+      "defaultClientScopes": ["basic", "profile", "email"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "id.token.signed.response.alg": "EdDSA"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "enabled": true,
+      "email": "alice@example.test",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Developer",
+      "requiredActions": [],
+      "credentials": [{"type": "password", "value": "alice-dev-password", "temporary": false}]
+    }
+  ]
+}

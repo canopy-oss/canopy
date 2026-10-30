@@ -76,6 +76,51 @@ fn invalid_tenant_ids_convert_to_bad_request() {
 fn service_errors_convert_to_http_statuses_and_safe_public_messages() {
     for (error, status, message) in [
         (
+            AuthServiceError::InvalidTenantSlug,
+            StatusCode::BAD_REQUEST,
+            "Invalid tenant slug",
+        ),
+        (
+            AuthServiceError::InvalidLoginTransaction,
+            StatusCode::BAD_REQUEST,
+            "Invalid or expired login",
+        ),
+        (
+            AuthServiceError::InvalidAuthorizationResponse,
+            StatusCode::BAD_REQUEST,
+            "Invalid or expired login",
+        ),
+        (
+            AuthServiceError::AuthorizationDenied,
+            StatusCode::FORBIDDEN,
+            "Authorization was declined",
+        ),
+        (
+            AuthServiceError::InvalidIdentityToken,
+            StatusCode::UNAUTHORIZED,
+            "Identity provider response was rejected",
+        ),
+        (
+            AuthServiceError::InvalidSessionToken,
+            StatusCode::UNAUTHORIZED,
+            "Authentication is required",
+        ),
+        (
+            AuthServiceError::ProviderTokenRequest,
+            StatusCode::BAD_GATEWAY,
+            "Identity provider is unavailable",
+        ),
+        (
+            AuthServiceError::SessionSigning,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Login is unavailable",
+        ),
+        (
+            AuthServiceError::InvalidSessionConfiguration,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Login is unavailable",
+        ),
+        (
             AuthServiceError::TenantNotFound,
             StatusCode::NOT_FOUND,
             "Tenant was not found",
@@ -136,5 +181,92 @@ fn service_errors_convert_to_http_statuses_and_safe_public_messages() {
 
         assert_eq!(error.status, status);
         assert_eq!(error.message.as_deref(), Some(message));
+    }
+}
+
+#[test]
+fn callback_input_uses_the_tenant_query_and_only_the_cookie_for_its_state() {
+    let state = "S".repeat(43);
+    let query = CallbackQuery {
+        tenant_id: uuid::Uuid::from_u128(1).to_string(),
+        state: state.clone(),
+        code: Some("code".into()),
+        iss: Some("https://idp.example".into()),
+        error: None,
+    };
+    let cookies = CookieJar::new()
+        .add(Cookie::new(
+            format!("__Host-canopy_login_{state}"),
+            "B".repeat(43),
+        ))
+        .add(Cookie::new(
+            format!("__Host-canopy_login_{}", "X".repeat(43)),
+            "wrong-cookie",
+        ));
+    let input = CallbackHttpRequest::try_from((query, cookies)).unwrap();
+
+    assert_eq!(
+        input.tenant_id.to_string(),
+        uuid::Uuid::from_u128(1).to_string()
+    );
+    assert_eq!(input.callback.state, state);
+    assert_eq!(input.callback.browser_binding, Some("B".repeat(43)));
+    assert_eq!(
+        input.callback.issuer.as_deref(),
+        Some("https://idp.example")
+    );
+    assert_eq!(input.callback.code.as_deref(), Some("code"));
+}
+
+#[test]
+fn callback_output_redirects_locally_and_sets_and_clears_the_correct_cookies() {
+    let state = "S".repeat(43);
+    let session = LoginSession {
+        token: "private-app-jwt".into(),
+        expires_at: "2026-10-30T12:10:00Z".parse().unwrap(),
+        state: state.clone(),
+        return_path: "/".into(),
+    };
+    let response = CallbackHttpResponse::try_from(session).unwrap().0;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/");
+    let cookies: Vec<_> = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| Cookie::parse(value.to_str().unwrap()).unwrap())
+        .collect();
+
+    assert_eq!(cookies.len(), 2);
+    assert_eq!(cookies[0].name(), "__Host-canopy_session");
+    assert_eq!(cookies[0].value(), "private-app-jwt");
+    assert_eq!(cookies[1].name(), format!("__Host-canopy_login_{state}"));
+    assert_eq!(cookies[1].max_age(), Some(time::Duration::ZERO));
+    for cookie in cookies {
+        assert_eq!(cookie.http_only(), Some(true));
+        assert_eq!(cookie.secure(), Some(true));
+        assert_eq!(cookie.same_site(), Some(SameSite::Lax));
+        assert_eq!(cookie.path(), Some("/"));
+        assert!(cookie.domain().is_none());
+    }
+}
+
+#[test]
+fn callback_output_rejects_open_redirects_and_invalid_cookie_headers() {
+    for (path, token) in [
+        ("//attacker.example", "jwt"),
+        ("https://attacker.example", "jwt"),
+        ("/\\attacker.example", "jwt"),
+        ("/", "invalid\r\nheader"),
+    ] {
+        let session = LoginSession {
+            token: token.into(),
+            expires_at: "2026-10-30T12:10:00Z".parse().unwrap(),
+            state: "S".repeat(43),
+            return_path: path.into(),
+        };
+
+        assert!(CallbackHttpResponse::try_from(session).is_err());
     }
 }

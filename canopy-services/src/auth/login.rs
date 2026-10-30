@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use canopy_server_repositories::{
     pending_login::PendingLogin,
-    tenant::{AuthConfig, TenantId, TenantOidcConfig},
+    tenant::{AuthConfig, TenantId, TenantOidcConfig, TenantSlug},
 };
 use chrono::{DateTime, Utc};
 use openidconnect::{
@@ -37,14 +37,16 @@ pub struct TenantLogin {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct PkceProviderMetadata {
+pub(super) struct PkceProviderMetadata {
     #[serde(default)]
     code_challenge_methods_supported: Vec<String>,
+    #[serde(default)]
+    authorization_response_iss_parameter_supported: bool,
 }
 
 impl AdditionalProviderMetadata for PkceProviderMetadata {}
 
-type OidcProviderMetadata = ProviderMetadata<
+pub(super) type OidcProviderMetadata = ProviderMetadata<
     PkceProviderMetadata,
     CoreAuthDisplay,
     CoreClientAuthMethod,
@@ -61,63 +63,44 @@ type OidcProviderMetadata = ProviderMetadata<
 
 impl AuthService {
     /// Start a tenant-scoped Authorization Code + S256 PKCE transaction.
-    /// The route parses the path parameter as TenantId before calling this method, sets
+    /// Resolves the UI-facing slug to an internal tenant ID. The route sets
     /// the browser-binding cookie, and returns the URL or a redirect with Cache-Control: no-store.
     /// Tenant OIDC settings must be managed by trusted administrators, since discovery
     /// contacts their configured issuer and its advertised JWKS endpoint.
-    pub async fn login_tenant(&self, tenant_id: TenantId) -> Result<TenantLogin, AuthServiceError> {
-        let http_client = reqwest::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|_| AuthServiceError::ProviderDiscovery)?;
+    pub async fn login_tenant(&self, tenant_slug: &str) -> Result<TenantLogin, AuthServiceError> {
+        let http_client = http_client(self.allow_insecure_loopback)?;
 
-        self.login_tenant_with_http_client(tenant_id, &http_client)
+        self.login_tenant_with_http_client(tenant_slug, &http_client)
             .await
     }
 
     async fn login_tenant_with_http_client<C>(
         &self,
-        tenant_id: TenantId,
+        tenant_slug: &str,
         http_client: &C,
     ) -> Result<TenantLogin, AuthServiceError>
     where
         C: for<'c> AsyncHttpClient<'c>,
     {
+        let tenant_slug = TenantSlug::try_from(tenant_slug.to_owned())
+            .map_err(|_| AuthServiceError::InvalidTenantSlug)?;
+
         let tenant = self
             .tenant_repository
-            .get(tenant_id)
+            .get_by_slug(&tenant_slug)
             .await?
             .ok_or(AuthServiceError::TenantNotFound)?;
+        let tenant_id = tenant.id;
 
         let AuthConfig::Oidc(config) = tenant.auth else {
             return Err(AuthServiceError::TenantDisabled);
         };
 
-        let (issuer, redirect_uri) = validate_config(&config)?;
+        let (issuer, redirect_uri) = validate_config(&config, self.allow_insecure_loopback)?;
+        let redirect_uri = tenant_redirect_uri(redirect_uri, tenant_id)?;
+        let metadata = discover(issuer, http_client, self.allow_insecure_loopback).await?;
 
-        // Check both discovery and JWKS requests before sending them. Never follow redirects.
-        let guarded_client = |request: HttpRequest| async move {
-            let url = Url::parse(&request.uri().to_string())
-                .map_err(|_| std::io::Error::other("invalid OIDC endpoint"))?;
-
-            if !is_secure_url(&url) {
-                return Err(std::io::Error::other("insecure OIDC endpoint"));
-            }
-
-            http_client
-                .call(request)
-                .await
-                .map_err(|_| std::io::Error::other("OIDC request failed"))
-        };
-
-        let metadata = OidcProviderMetadata::discover_async(issuer, &guarded_client)
-            .await
-            .map_err(|_| AuthServiceError::ProviderDiscovery)?;
-
-        validate_provider(&metadata)?;
+        validate_provider(&metadata, self.allow_insecure_loopback)?;
 
         let client = CoreClient::from_provider_metadata(
             metadata,
@@ -135,6 +118,7 @@ impl AuthService {
             )
             .add_scope(Scope::new("email".into()))
             .add_scope(Scope::new("profile".into()))
+            .add_extra_param("claims", r#"{"id_token":{"auth_time":{"essential":true}}}"#)
             .set_pkce_challenge(challenge);
 
         if let Some(max_age) = config.max_age_seconds {
@@ -145,6 +129,7 @@ impl AuthService {
         let created_at = Utc::now();
         let expires_at = created_at + chrono::Duration::minutes(10);
         let pending_login = PendingLogin {
+            tenant_id,
             state: state.secret().clone(),
             nonce: nonce.secret().clone(),
             pkce_verifier: verifier.secret().clone(),
@@ -172,17 +157,18 @@ impl AuthService {
     }
 }
 
-fn validate_config(
+pub(super) fn validate_config(
     config: &TenantOidcConfig,
+    allow_insecure_loopback: bool,
 ) -> Result<(IssuerUrl, RedirectUrl), AuthServiceError> {
     let issuer = IssuerUrl::new(config.issuer_url.clone())
         .map_err(|_| AuthServiceError::InvalidOidcConfiguration)?;
     let redirect_uri = RedirectUrl::new(config.redirect_uri.clone())
         .map_err(|_| AuthServiceError::InvalidOidcConfiguration)?;
 
-    if !is_secure_url(issuer.url())
+    if !is_allowed_oidc_url(issuer.url(), allow_insecure_loopback)
         || issuer.url().query().is_some()
-        || !is_secure_url(redirect_uri.url())
+        || !is_allowed_oidc_url(redirect_uri.url(), allow_insecure_loopback)
         || config.client_id.trim().is_empty()
         || config.client_secret.trim().is_empty()
     {
@@ -192,7 +178,10 @@ fn validate_config(
     Ok((issuer, redirect_uri))
 }
 
-fn validate_provider(metadata: &OidcProviderMetadata) -> Result<(), AuthServiceError> {
+pub(super) fn validate_provider(
+    metadata: &OidcProviderMetadata,
+    allow_insecure_loopback: bool,
+) -> Result<(), AuthServiceError> {
     let supports_code = metadata
         .response_types_supported()
         .iter()
@@ -215,10 +204,19 @@ fn validate_provider(metadata: &OidcProviderMetadata) -> Result<(), AuthServiceE
         || !supports_pkce
         || !supports_grant
         || !supports_client_auth
-        || !is_secure_url(metadata.authorization_endpoint().url())
+        || !metadata
+            .additional_metadata()
+            .authorization_response_iss_parameter_supported
+        || !is_allowed_oidc_url(
+            metadata.authorization_endpoint().url(),
+            allow_insecure_loopback,
+        )
         || metadata
             .token_endpoint()
-            .is_none_or(|endpoint| !is_secure_url(endpoint.url()))
+            .is_none_or(|endpoint| !is_allowed_oidc_url(endpoint.url(), allow_insecure_loopback))
+        || metadata
+            .userinfo_endpoint()
+            .is_some_and(|endpoint| !is_allowed_oidc_url(endpoint.url(), allow_insecure_loopback))
     {
         return Err(AuthServiceError::UnsupportedProvider);
     }
@@ -226,7 +224,7 @@ fn validate_provider(metadata: &OidcProviderMetadata) -> Result<(), AuthServiceE
     Ok(())
 }
 
-fn is_secure_url(url: &Url) -> bool {
+pub(super) fn is_secure_url(url: &Url) -> bool {
     url.scheme() == "https"
         && url.host_str().is_some()
         && url.username().is_empty()
@@ -234,12 +232,86 @@ fn is_secure_url(url: &Url) -> bool {
         && url.fragment().is_none()
 }
 
-fn hash(value: impl AsRef<[u8]>) -> String {
+pub(super) fn hash(value: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(value))
 }
 
-fn config_hash(config: &TenantOidcConfig) -> Result<String, AuthServiceError> {
+pub(super) fn config_hash(config: &TenantOidcConfig) -> Result<String, AuthServiceError> {
     serde_json::to_vec(config)
         .map(hash)
         .map_err(|_| AuthServiceError::InvalidOidcConfiguration)
+}
+
+pub(super) fn http_client(
+    allow_insecure_loopback: bool,
+) -> Result<reqwest::Client, AuthServiceError> {
+    reqwest::Client::builder()
+        .https_only(!allow_insecure_loopback)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| AuthServiceError::ProviderDiscovery)
+}
+
+pub(super) async fn discover<C>(
+    issuer: IssuerUrl,
+    http_client: &C,
+    allow_insecure_loopback: bool,
+) -> Result<OidcProviderMetadata, AuthServiceError>
+where
+    C: for<'c> AsyncHttpClient<'c>,
+{
+    // Discovery also fetches JWKS, so validate every outbound URL before it is contacted.
+    let guarded_client = |request: HttpRequest| async move {
+        let url = Url::parse(&request.uri().to_string())
+            .map_err(|_| std::io::Error::other("invalid OIDC endpoint"))?;
+
+        if !is_allowed_oidc_url(&url, allow_insecure_loopback) {
+            return Err(std::io::Error::other("insecure OIDC endpoint"));
+        }
+
+        http_client
+            .call(request)
+            .await
+            .map_err(|_| std::io::Error::other("OIDC request failed"))
+    };
+
+    OidcProviderMetadata::discover_async(issuer, &guarded_client)
+        .await
+        .map_err(|_| AuthServiceError::ProviderDiscovery)
+}
+
+/// This exact URI, including tenant_id, must be registered with the provider.
+pub(super) fn tenant_redirect_uri(
+    redirect_uri: RedirectUrl,
+    tenant_id: TenantId,
+) -> Result<RedirectUrl, AuthServiceError> {
+    let mut uri = redirect_uri.url().clone();
+    let tenants: Vec<_> = uri
+        .query_pairs()
+        .filter(|(key, _)| key == "tenant_id")
+        .map(|(_, value)| value.into_owned())
+        .collect();
+
+    if !tenants.is_empty() && tenants != [tenant_id.to_string()] {
+        return Err(AuthServiceError::InvalidOidcConfiguration);
+    }
+
+    if tenants.is_empty() {
+        uri.query_pairs_mut()
+            .append_pair("tenant_id", &tenant_id.to_string());
+    }
+
+    RedirectUrl::new(uri.into()).map_err(|_| AuthServiceError::InvalidOidcConfiguration)
+}
+
+fn is_allowed_oidc_url(url: &Url, allow_insecure_loopback: bool) -> bool {
+    is_secure_url(url)
+        || (allow_insecure_loopback
+            && url.scheme() == "http"
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none())
 }

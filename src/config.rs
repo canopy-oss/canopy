@@ -8,12 +8,37 @@ use std::{
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)]
+    pub allow_insecure_loopback_auth: bool,
+    pub session: Session,
     pub root_plugin: String,
     /// Browser-facing origin when a reverse proxy changes the Host header.
     pub public_origin: Option<String>,
     pub registries: Vec<Registry>,
     #[serde(default)]
     pub plugin_cache: Cache,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Session {
+    pub issuer: String,
+    pub audience: String,
+    pub key_id: String,
+    pub lifetime_seconds: u32,
+    pub private_key_file: PathBuf,
+    pub public_key_file: PathBuf,
+}
+
+impl Session {
+    pub fn token_config(&self) -> canopy_services::auth::SessionTokenConfig {
+        canopy_services::auth::SessionTokenConfig {
+            issuer: self.issuer.clone(),
+            audience: self.audience.clone(),
+            key_id: self.key_id.clone(),
+            lifetime_seconds: self.lifetime_seconds,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,10 +71,28 @@ impl Config {
             .context("locate canopy.toml (set CANOPY_CONFIG to select another file)")?;
         let mut config: Self =
             toml::from_str(&std::fs::read_to_string(&path)?).context("parse canopy.toml")?;
+        if config.session.private_key_file.is_relative() {
+            config.session.private_key_file = path
+                .parent()
+                .context("configuration directory")?
+                .join(&config.session.private_key_file);
+        }
+        if config.session.public_key_file.is_relative() {
+            config.session.public_key_file = path
+                .parent()
+                .context("configuration directory")?
+                .join(&config.session.public_key_file);
+        }
         if let Some(origin) = &mut config.public_origin {
             *origin = origin.trim_end_matches('/').to_owned();
             let uri: axum::http::Uri = origin.parse().context("invalid public_origin")?;
             let authority = uri.authority().context("public_origin requires a host")?;
+            if config.allow_insecure_loopback_auth {
+                ensure!(
+                    matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]"),
+                    "insecure auth is restricted to loopback development origins"
+                );
+            }
             ensure!(
                 matches!(uri.scheme_str(), Some("http" | "https"))
                     && authority
@@ -60,6 +103,10 @@ impl Config {
                 "public_origin must be an HTTP(S) origin without a path, query, or credentials"
             );
         }
+        ensure!(
+            !config.allow_insecure_loopback_auth || config.public_origin.is_some(),
+            "insecure local auth requires an explicit loopback public_origin"
+        );
         let source = canopy_plugin_package::registry::reference(&config.root_plugin)?;
         let mut hosts = BTreeSet::new();
         for registry in &config.registries {
@@ -99,12 +146,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn session_settings() -> &'static str {
+        "\n[session]\nissuer = 'https://canopy.example.com'\naudience = 'canopy-web'\nkey_id = 'test'\nlifetime_seconds = 3600\nprivate_key_file = 'secrets/session.pem'\npublic_key_file = 'secrets/session-public.pem'\n"
+    }
     #[test]
     fn defaults_relative_paths_and_registry_validation() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("canopy.toml");
         let text = "root_plugin = 'localhost:5000/example:1.0.0'\n[[registries]]\nhost = 'localhost:5000'\nplain_http = true\n";
-        std::fs::write(&path, text).unwrap();
+        let text = format!("{text}{}", session_settings());
+        std::fs::write(&path, &text).unwrap();
         let config = Config::load(&path).unwrap();
         assert_eq!(
             config.plugin_cache.directory,
@@ -130,6 +182,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("canopy.toml");
         let text = "root_plugin = 'localhost:5000/example:1.0.0'\n[[registries]]\nhost = 'localhost:5000'\n";
+        let text = format!("{text}{}", session_settings());
         for origin in [
             "http://localhost:3000",
             "https://canopy.example/",

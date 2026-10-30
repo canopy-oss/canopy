@@ -17,6 +17,7 @@ impl From<surrealdb::Error> for PendingLoginRepositoryError {
 
 #[derive(Debug, Clone, SurrealValue)]
 pub struct SurrealPendingLogin {
+    pub tenant_id: TenantId,
     pub state: String,
     pub nonce: String,
     pub pkce_verifier: String,
@@ -33,6 +34,7 @@ pub struct SurrealPendingLogin {
 impl From<SurrealPendingLogin> for PendingLogin {
     fn from(value: SurrealPendingLogin) -> Self {
         PendingLogin {
+            tenant_id: value.tenant_id,
             state: value.state,
             nonce: value.nonce,
             pkce_verifier: value.pkce_verifier,
@@ -63,6 +65,7 @@ impl SurrealPendingLoginRepository {
         pending_login: PendingLogin,
     ) -> Result<PendingLogin, PendingLoginRepositoryError> {
         let new_pending_login = SurrealPendingLogin {
+            tenant_id: pending_login.tenant_id,
             state: pending_login.state,
             nonce: pending_login.nonce,
             pkce_verifier: pending_login.pkce_verifier,

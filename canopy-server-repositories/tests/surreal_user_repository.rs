@@ -1319,6 +1319,7 @@ async fn tenant_repository_uses_typed_record_ids() {
     };
     let tenant = repository
         .create(NewTenant {
+            slug: "Acme".parse().unwrap(),
             auth: auth("https://old.example"),
         })
         .await
@@ -1331,11 +1332,57 @@ async fn tenant_repository_uses_typed_record_ids() {
         repository.get(tenant.id).await.unwrap().unwrap().id,
         tenant.id
     );
+    assert_eq!(tenant.slug.as_ref(), "acme");
+    assert_eq!(
+        repository
+            .get_by_slug(&"ACME".parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        tenant.id
+    );
+    assert!(
+        repository
+            .get_by_slug(&"missing".parse().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        repository
+            .create(NewTenant {
+                slug: "ACME".parse().unwrap(),
+                auth: auth("https://duplicate.example")
+            })
+            .await,
+        Err(canopy_server_repositories::tenant::TenantRepositoryError::SlugConflict)
+    ));
+
+    let (first, second) = tokio::join!(
+        repository.create(NewTenant {
+            slug: "shared".parse().unwrap(),
+            auth: auth("https://first.example")
+        }),
+        repository.create(NewTenant {
+            slug: "shared".parse().unwrap(),
+            auth: auth("https://second.example")
+        }),
+    );
+    assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
+    assert!(
+        repository
+            .get_by_slug(&"shared".parse().unwrap())
+            .await
+            .unwrap()
+            .is_some()
+    );
     let updated = repository
         .update_auth_config(tenant.id, auth("https://new.example"))
         .await
         .unwrap();
     assert_eq!(updated.id, tenant.id);
+    assert_eq!(updated.slug.as_ref(), "acme");
     let AuthConfig::Oidc(config) = updated.auth else {
         panic!("expected OIDC configuration");
     };
@@ -1375,6 +1422,7 @@ async fn pending_login_roundtrips_bindings_and_is_consumed_once_within_its_tenan
     let repository = SurrealPendingLoginRepository::new(pool);
     let created_at = chrono::Utc::now();
     let pending = PendingLogin {
+        tenant_id,
         state: "state".into(),
         nonce: "nonce".into(),
         pkce_verifier: "verifier".into(),

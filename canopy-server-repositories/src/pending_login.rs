@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingLogin {
+    pub tenant_id: TenantId,
     pub state: String,
     pub nonce: String,
     pub pkce_verifier: String,

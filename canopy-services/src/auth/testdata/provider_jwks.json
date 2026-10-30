@@ -1,0 +1,12 @@
+{
+  "keys": [
+    {
+      "kty": "OKP",
+      "kid": "provider-test",
+      "use": "sig",
+      "alg": "EdDSA",
+      "crv": "Ed25519",
+      "x": "g0rKbQdZ9BxnZPyduRF76_3s-hCmwU-1b8fqE8shl1U"
+    }
+  ]
+}

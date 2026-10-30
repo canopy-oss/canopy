@@ -9,14 +9,24 @@ use canopy_server_repositories::users::{
     UserStatus,
 };
 
+mod callback;
 mod login;
+mod session;
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod tests;
 
+pub use callback::{LoginCallback, LoginSession, valid_login_secret, valid_return_path};
 pub use login::TenantLogin;
+pub use session::{
+    SessionClaims, SessionTokenConfig, SessionTokenIssuer, SessionTokenVerifier, VerifiedSession,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthServiceError {
+    #[error("invalid tenant slug")]
+    InvalidTenantSlug,
     #[error("tenant was not found")]
     TenantNotFound,
     #[error("tenant authentication is disabled")]
@@ -27,6 +37,22 @@ pub enum AuthServiceError {
     ProviderDiscovery,
     #[error("OIDC provider does not support the required authorization code flow")]
     UnsupportedProvider,
+    #[error("invalid or expired login transaction")]
+    InvalidLoginTransaction,
+    #[error("identity provider declined authorization")]
+    AuthorizationDenied,
+    #[error("invalid authorization response")]
+    InvalidAuthorizationResponse,
+    #[error("identity provider token request failed")]
+    ProviderTokenRequest,
+    #[error("invalid identity token or required claims")]
+    InvalidIdentityToken,
+    #[error("invalid session token configuration")]
+    InvalidSessionConfiguration,
+    #[error("session token signing failed")]
+    SessionSigning,
+    #[error("invalid or expired session token")]
+    InvalidSessionToken,
     #[error("user is inactive")]
     InactiveUser,
     #[error("an explicitly verified email is required to link or provision a user")]
@@ -43,6 +69,8 @@ pub struct AuthService {
     user_repository: Arc<dyn UserRepository>,
     tenant_repository: Arc<dyn TenantRepository>,
     pending_login_repository: Arc<dyn PendingLoginRepository>,
+    session_tokens: Arc<SessionTokenIssuer>,
+    allow_insecure_loopback: bool,
 }
 
 impl AuthService {
@@ -50,12 +78,21 @@ impl AuthService {
         user_repository: Arc<dyn UserRepository>,
         tenant_repository: Arc<dyn TenantRepository>,
         pending_login_repository: Arc<dyn PendingLoginRepository>,
+        session_tokens: Arc<SessionTokenIssuer>,
     ) -> Self {
         Self {
             user_repository,
             tenant_repository,
             pending_login_repository,
+            session_tokens,
+            allow_insecure_loopback: false,
         }
+    }
+
+    /// Explicit local-development opt-in. Only literal loopback hosts may use HTTP.
+    pub fn with_insecure_loopback_for_development(mut self) -> Self {
+        self.allow_insecure_loopback = true;
+        self
     }
 
     /// Resolve claims already verified against this tenant's currently trusted OIDC configuration.

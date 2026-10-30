@@ -60,6 +60,26 @@ impl_record_id!(crate::users::UserId, "user");
 impl_record_id!(crate::users::UserIdentityId, "user_identity");
 impl_record_id!(crate::tenant::TenantId, "tenant");
 
+impl SurrealValue for crate::tenant::TenantSlug {
+    fn kind_of() -> Kind {
+        String::kind_of()
+    }
+
+    fn is_value(value: &Value) -> bool {
+        Self::from_value(value.clone()).is_ok()
+    }
+
+    fn into_value(self) -> Value {
+        String::from(self).into_value()
+    }
+
+    fn from_value(value: Value) -> Result<Self, surrealdb::Error> {
+        String::from_value(value)?
+            .try_into()
+            .map_err(|_| surrealdb::Error::internal("invalid tenant slug".into()))
+    }
+}
+
 #[derive(Clone)]
 pub struct SurrealClientPool {
     client: Arc<Surreal<Client>>,

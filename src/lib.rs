@@ -36,6 +36,13 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
         .merge(routes::plugin::router(state.plugins))
         .merge(routes::runtime::router())
         .layer(axum::Extension(state.auth))
+        .layer(axum::Extension(state.sessions))
+        .layer(axum::Extension(state.users))
         .layer(axum::Extension(state.runtime))
-        .layer(tower_http::trace::TraceLayer::new_for_http())
+        .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(
+            |request: &axum::http::Request<_>| {
+                // Callback query strings contain authorization codes and state.
+                tracing::info_span!("request", method = %request.method(), path = request.uri().path())
+            },
+        ))
 }

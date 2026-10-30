@@ -22,10 +22,9 @@ toml = { version = "0.8", optional = true }
 tower-http = { version = "0.6", features = ["trace"], optional = true }
 tracing = { version = "0.1", optional = true }
 time = { version = "0.3", optional = true }
-web-sys = { version = "0.3.106", features = ["Window", "EventTarget", "MessageEvent", "MessageChannel", "MessagePort", "Document", "HtmlIFrameElement", "console"], optional = true }
-axum-extra = { version = "0.12.6", features = ["cookie"] }
-jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
-uuid = { version = "1.29.0", features = ["v4", "serde"] }
+web-sys = { version = "0.3.106", features = ["Window", "Location", "EventTarget", "MessageEvent", "MessageChannel", "MessagePort", "Document", "HtmlIFrameElement", "console"], optional = true }
+axum-extra = { version = "0.12.6", features = ["cookie"], optional = true }
+uuid = { version = "1.29.0", features = ["v4", "serde"], optional = true }
 
 [features]
 default = ["web"]
@@ -33,10 +32,11 @@ web = ["dioxus/web", "dep:anyhow", "dep:web-sys", "dep:wasm-bindgen-futures", "d
 server = [
     "dioxus/server", "dep:canopy-services",
     "dep:anyhow", "dep:axum", "dep:canopy-server-repositories", "dep:canopy-plugin-package",
-    "dep:tokio", "dep:tokio-util", "dep:toml", "dep:tower-http", "dep:tracing", "dep:time",
+    "dep:tokio", "dep:tokio-util", "dep:toml", "dep:tower-http", "dep:tracing", "dep:time", "dep:axum-extra", "dep:uuid",
 ]
 
 [dev-dependencies]
+jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 async-trait = "0.1"

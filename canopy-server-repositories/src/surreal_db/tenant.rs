@@ -6,12 +6,19 @@ use crate::{
     surreal_db::SurrealClientPool,
     tenant::{
         AuthConfig, NewTenant, Tenant, TenantId, TenantOidcConfig, TenantRepository,
-        TenantRepositoryError,
+        TenantRepositoryError, TenantSlug,
     },
 };
 
 impl From<surrealdb::Error> for TenantRepositoryError {
     fn from(value: surrealdb::Error) -> Self {
+        if value
+            .message()
+            .starts_with("Database index `tenant_slug` already contains ")
+        {
+            return Self::SlugConflict;
+        }
+
         TenantRepositoryError::EngineError(value.into())
     }
 }
@@ -19,6 +26,7 @@ impl From<surrealdb::Error> for TenantRepositoryError {
 #[derive(Debug, Clone, SurrealValue)]
 pub struct SurrealTenant {
     pub id: TenantId,
+    pub slug: TenantSlug,
     pub auth: SurrealAuthConfig,
 }
 
@@ -71,6 +79,7 @@ impl From<SurrealTenant> for Tenant {
     fn from(value: SurrealTenant) -> Self {
         Tenant {
             id: value.id,
+            slug: value.slug,
             auth: value.auth.into(),
         }
     }
@@ -78,7 +87,13 @@ impl From<SurrealTenant> for Tenant {
 
 #[derive(Debug, Clone, SurrealValue)]
 pub struct SurrealNewTenant {
+    pub slug: TenantSlug,
     pub auth: SurrealAuthConfig,
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+struct SurrealAuthUpdate {
+    auth: SurrealAuthConfig,
 }
 
 pub struct SurrealTenantRepository {
@@ -92,6 +107,7 @@ impl SurrealTenantRepository {
 
     pub async fn create(&self, tenant: NewTenant) -> Result<Tenant, TenantRepositoryError> {
         let new_tenant = SurrealNewTenant {
+            slug: tenant.slug,
             auth: tenant.auth.into(),
         };
 
@@ -127,7 +143,7 @@ impl SurrealTenantRepository {
         id: TenantId,
         auth: AuthConfig,
     ) -> Result<Tenant, TenantRepositoryError> {
-        let auth = SurrealNewTenant { auth: auth.into() };
+        let auth = SurrealAuthUpdate { auth: auth.into() };
 
         let Some(tenant): Option<SurrealTenant> = self
             .db
@@ -154,6 +170,23 @@ impl SurrealTenantRepository {
             .await?
             .map(|deleted: SurrealTenant| deleted.into()))
     }
+
+    async fn get_by_slug(
+        &self,
+        slug: &TenantSlug,
+    ) -> Result<Option<Tenant>, TenantRepositoryError> {
+        let mut response = self
+            .db
+            .client("sys_admin", "tenants")
+            .await?
+            .query("SELECT * FROM tenant WHERE slug = $slug LIMIT 1")
+            .bind(("slug", slug.clone()))
+            .await?
+            .check()?;
+        let records: Vec<SurrealTenant> = response.take(0)?;
+
+        Ok(records.into_iter().next().map(Into::into))
+    }
 }
 
 #[async_trait]
@@ -164,6 +197,13 @@ impl TenantRepository for SurrealTenantRepository {
 
     async fn get(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError> {
         self.get(id).await
+    }
+
+    async fn get_by_slug(
+        &self,
+        slug: &TenantSlug,
+    ) -> Result<Option<Tenant>, TenantRepositoryError> {
+        self.get_by_slug(slug).await
     }
 
     async fn update_auth_config(

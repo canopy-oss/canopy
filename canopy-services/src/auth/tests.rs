@@ -64,6 +64,7 @@ fn service(transactions: Vec<MockUserRepositoryTransaction>) -> AuthService {
         Arc::new(repository),
         Arc::new(MockTenantRepository::new()),
         Arc::new(MockPendingLoginRepository::new()),
+        super::test_support::session_tokens(),
     )
 }
 
@@ -631,6 +632,7 @@ async fn begin_failure_is_returned_without_attempting_operations() {
         Arc::new(repository),
         Arc::new(MockTenantRepository::new()),
         Arc::new(MockPendingLoginRepository::new()),
+        super::test_support::session_tokens(),
     );
 
     let result = service

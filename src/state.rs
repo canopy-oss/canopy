@@ -7,18 +7,31 @@ use canopy_server_repositories::{
         user::SurrealUserRepository,
     },
 };
-use canopy_services::{auth::AuthService, plugin::PluginService, runtime::RuntimeService};
+use canopy_services::{
+    auth::{AuthService, SessionTokenIssuer, SessionTokenVerifier},
+    plugin::PluginService,
+    runtime::RuntimeService,
+    user::UserService,
+};
 use std::{sync::Arc, time::Duration};
 
 #[derive(Clone)]
 pub struct AppState {
     pub auth: Arc<AuthService>,
+    pub sessions: Arc<SessionTokenVerifier>,
+    pub users: Arc<UserService>,
     pub plugins: Arc<PluginService>,
     pub runtime: Arc<RuntimeService>,
 }
 
 impl AppState {
     pub async fn new(config: &Config) -> anyhow::Result<Self> {
+        let private_key = tokio::fs::read(&config.session.private_key_file).await?;
+        let public_key = tokio::fs::read(&config.session.public_key_file).await?;
+        let session_tokens =
+            SessionTokenIssuer::new(config.session.token_config(), &private_key, &public_key)?;
+        let sessions = Arc::new(session_tokens.verifier());
+
         let plugins = CachedPluginRepository::connect(&PluginCacheConfig {
             root_plugin: config.root_plugin.clone(),
             http_hosts: config.http_hosts(),
@@ -39,17 +52,26 @@ impl AppState {
         )
         .await?;
 
-        let auth = AuthService::new(
-            Arc::new(SurrealUserRepository::new(client.clone())),
+        let user_repository = Arc::new(SurrealUserRepository::new(client.clone()));
+        let users = UserService::new(user_repository.clone());
+        let mut auth = AuthService::new(
+            user_repository,
             Arc::new(SurrealTenantRepository::new(client.clone())),
             Arc::new(SurrealPendingLoginRepository::new(client.clone())),
+            Arc::new(session_tokens),
         );
+
+        if config.allow_insecure_loopback_auth {
+            auth = auth.with_insecure_loopback_for_development();
+        }
         let objects = SurrealObjectRepository::new(client);
 
         tracing::info!("connected to object repository at {url}");
 
         Ok(Self {
             auth: Arc::new(auth),
+            sessions,
+            users: Arc::new(users),
             plugins: Arc::new(PluginService::new(
                 Box::new(plugins.clone()),
                 config.public_origin.clone(),

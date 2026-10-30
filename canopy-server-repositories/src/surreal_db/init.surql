@@ -90,11 +90,16 @@ DEFINE EVENT IF NOT EXISTS user_delete_identities ON user
 DEFINE TABLE IF NOT EXISTS pending_login SCHEMALESS;
 
 -- Login transaction
+DEFINE FIELD IF NOT EXISTS tenant_id ON pending_login TYPE record<tenant>;
 DEFINE FIELD IF NOT EXISTS state ON pending_login TYPE string;
 DEFINE FIELD IF NOT EXISTS nonce ON pending_login TYPE string;
 DEFINE FIELD IF NOT EXISTS pkce_verifier ON pending_login TYPE string;
 DEFINE FIELD IF NOT EXISTS browser_binding_hash ON pending_login TYPE string;
 DEFINE FIELD IF NOT EXISTS expected_issuer ON pending_login TYPE string;
+DEFINE FIELD IF NOT EXISTS oidc_config_hash ON pending_login TYPE string;
+DEFINE FIELD IF NOT EXISTS redirect_uri ON pending_login TYPE string;
+DEFINE FIELD IF NOT EXISTS max_age_seconds ON pending_login TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS created_at ON pending_login TYPE datetime;
 DEFINE FIELD IF NOT EXISTS return_path ON pending_login TYPE string;
 DEFINE FIELD IF NOT EXISTS expires_at ON pending_login TYPE datetime;
 

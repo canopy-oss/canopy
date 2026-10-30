@@ -1,6 +1,13 @@
-use axum::http::{HeaderValue, StatusCode};
-use axum_extra::extract::cookie::{Cookie, SameSite};
-use canopy_services::auth::{AuthServiceError, TenantLogin};
+use axum::{
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
+};
+use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use canopy_server_repositories::tenant::TenantId;
+use canopy_services::auth::{
+    AuthServiceError, LoginCallback, LoginSession, TenantLogin, valid_login_secret,
+    valid_return_path,
+};
 use dioxus::prelude::HttpError;
 use time::OffsetDateTime;
 
@@ -8,6 +15,87 @@ use super::LoginResponse;
 
 #[cfg(test)]
 mod tests;
+
+#[derive(serde::Deserialize)]
+pub(super) struct CallbackQuery {
+    pub tenant_id: String,
+    pub state: String,
+    pub code: Option<String>,
+    pub iss: Option<String>,
+    pub error: Option<String>,
+}
+
+pub(super) struct CallbackHttpRequest {
+    pub tenant_id: TenantId,
+    pub callback: LoginCallback,
+}
+
+impl TryFrom<(CallbackQuery, CookieJar)> for CallbackHttpRequest {
+    type Error = AuthHttpError;
+
+    fn try_from((query, cookies): (CallbackQuery, CookieJar)) -> Result<Self, Self::Error> {
+        let tenant_id = query.tenant_id.parse().map_err(AuthHttpError::from)?;
+
+        if !valid_login_secret(&query.state) {
+            return Err(AuthServiceError::InvalidLoginTransaction.into());
+        }
+
+        let browser_binding = cookies
+            .get(&format!("__Host-canopy_login_{}", query.state))
+            .map(|cookie| cookie.value().to_owned());
+
+        Ok(Self {
+            tenant_id,
+            callback: LoginCallback {
+                state: query.state,
+                code: query.code,
+                issuer: query.iss,
+                error: query.error,
+                browser_binding,
+            },
+        })
+    }
+}
+
+pub(super) struct CallbackHttpResponse(pub Response);
+
+impl TryFrom<LoginSession> for CallbackHttpResponse {
+    type Error = AuthHttpError;
+
+    fn try_from(session: LoginSession) -> Result<Self, Self::Error> {
+        if !valid_login_secret(&session.state) || !valid_return_path(&session.return_path) {
+            return Err(AuthHttpError::unavailable());
+        }
+
+        let expiry = OffsetDateTime::from_unix_timestamp(session.expires_at.timestamp())
+            .map_err(|_| AuthHttpError::unavailable())?;
+        let session_cookie = Cookie::build(("__Host-canopy_session", session.token))
+            .http_only(true)
+            .secure(true)
+            .same_site(SameSite::Lax)
+            .path("/")
+            .expires(expiry)
+            .build();
+        let clear_cookie = Cookie::build((format!("__Host-canopy_login_{}", session.state), ""))
+            .http_only(true)
+            .secure(true)
+            .same_site(SameSite::Lax)
+            .path("/")
+            .expires(OffsetDateTime::UNIX_EPOCH)
+            .max_age(time::Duration::ZERO)
+            .build();
+        let mut response = Redirect::to(&session.return_path).into_response();
+
+        for cookie in [session_cookie, clear_cookie] {
+            let header = HeaderValue::from_str(&cookie.to_string())
+                .map_err(|_| AuthHttpError::unavailable())?;
+
+            response.headers_mut().append(header::SET_COOKIE, header);
+        }
+
+        Ok(Self(response))
+    }
+}
 
 pub(super) struct LoginHttpResponse {
     pub body: LoginResponse,
@@ -47,7 +135,41 @@ impl TryFrom<TenantLogin> for LoginHttpResponse {
 
 /// Local adapter so service errors can convert to Dioxus errors through `?`.
 #[derive(Debug)]
-pub(super) struct AuthHttpError(HttpError);
+pub(crate) struct AuthHttpError(HttpError);
+
+impl From<HttpError> for AuthHttpError {
+    fn from(error: HttpError) -> Self {
+        Self(error)
+    }
+}
+
+impl IntoResponse for AuthHttpError {
+    fn into_response(self) -> Response {
+        #[derive(serde::Serialize)]
+        struct ErrorResponse {
+            code: u16,
+            message: String,
+        }
+
+        let status = self.0.status;
+        let body = ErrorResponse {
+            code: status.as_u16(),
+            message: self.0.message.unwrap_or_else(|| status.to_string()),
+        };
+        let mut response = (status, axum::Json(body)).into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+
+        if status == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+
+        response
+    }
+}
 
 impl AuthHttpError {
     pub(super) fn unavailable() -> Self {
@@ -61,6 +183,7 @@ impl AuthHttpError {
 impl From<AuthServiceError> for AuthHttpError {
     fn from(error: AuthServiceError) -> Self {
         let (status, message) = match error {
+            AuthServiceError::InvalidTenantSlug => (StatusCode::BAD_REQUEST, "Invalid tenant slug"),
             AuthServiceError::TenantNotFound => (StatusCode::NOT_FOUND, "Tenant was not found"),
             AuthServiceError::TenantDisabled => {
                 (StatusCode::FORBIDDEN, "Tenant authentication is disabled")
@@ -72,6 +195,28 @@ impl From<AuthServiceError> for AuthHttpError {
                 tracing::warn!("OIDC provider discovery failed");
 
                 (StatusCode::BAD_GATEWAY, "Identity provider is unavailable")
+            }
+            AuthServiceError::InvalidLoginTransaction
+            | AuthServiceError::InvalidAuthorizationResponse => {
+                (StatusCode::BAD_REQUEST, "Invalid or expired login")
+            }
+            AuthServiceError::AuthorizationDenied => {
+                (StatusCode::FORBIDDEN, "Authorization was declined")
+            }
+            AuthServiceError::InvalidIdentityToken => (
+                StatusCode::UNAUTHORIZED,
+                "Identity provider response was rejected",
+            ),
+            AuthServiceError::InvalidSessionToken => {
+                (StatusCode::UNAUTHORIZED, "Authentication is required")
+            }
+            AuthServiceError::ProviderTokenRequest => {
+                (StatusCode::BAD_GATEWAY, "Identity provider is unavailable")
+            }
+            AuthServiceError::InvalidSessionConfiguration | AuthServiceError::SessionSigning => {
+                tracing::error!(%error, "session token issuance failed");
+
+                return Self::unavailable();
             }
             AuthServiceError::InvalidOidcConfiguration | AuthServiceError::UnsupportedProvider => {
                 tracing::error!(%error, "tenant authentication configuration is unusable");

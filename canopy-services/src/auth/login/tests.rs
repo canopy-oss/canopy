@@ -38,8 +38,9 @@ fn metadata() -> Value {
         "jwks_uri": "https://idp.example/keys",
         "response_types_supported": ["code"],
         "subject_types_supported": ["public"],
-        "id_token_signing_alg_values_supported": ["RS256"],
-        "code_challenge_methods_supported": ["S256"]
+        "id_token_signing_alg_values_supported": ["EdDSA"],
+        "code_challenge_methods_supported": ["S256"],
+        "authorization_response_iss_parameter_supported": true
     })
 }
 
@@ -89,15 +90,24 @@ impl<'c> AsyncHttpClient<'c> for Provider {
 fn service(auth: Option<AuthConfig>, pending: MockPendingLoginRepository) -> AuthService {
     let mut tenants = MockTenantRepository::new();
     tenants
-        .expect_get()
-        .with(eq(tenant_id()))
+        .expect_get_by_slug()
+        .with(eq("acme"
+            .parse::<canopy_server_repositories::tenant::TenantSlug>()
+            .unwrap()))
         .once()
-        .return_once(move |id| Ok(auth.map(|auth| Tenant { id, auth })));
+        .return_once(move |_| {
+            Ok(auth.map(|auth| Tenant {
+                id: tenant_id(),
+                slug: "acme".parse().unwrap(),
+                auth,
+            }))
+        });
 
     AuthService::new(
         Arc::new(MockUserRepository::new()),
         Arc::new(tenants),
         Arc::new(pending),
+        crate::auth::test_support::session_tokens(),
     )
 }
 
@@ -124,12 +134,15 @@ async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
         let mut tenants = MockTenantRepository::new();
         let selected_config = config.clone();
         tenants
-            .expect_get()
-            .with(eq(tenant_id()))
+            .expect_get_by_slug()
+            .with(eq("acme"
+                .parse::<canopy_server_repositories::tenant::TenantSlug>()
+                .unwrap()))
             .times(2)
-            .returning(move |id| {
+            .returning(move |_| {
                 Ok(Some(Tenant {
-                    id,
+                    id: tenant_id(),
+                    slug: "acme".parse().unwrap(),
                     auth: AuthConfig::Oidc(selected_config.clone()),
                 }))
             });
@@ -137,13 +150,14 @@ async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
             Arc::new(MockUserRepository::new()),
             Arc::new(tenants),
             Arc::new(pending),
+            crate::auth::test_support::session_tokens(),
         );
 
         for _ in 0..2 {
             let provider = Provider::new(metadata());
             let before = Utc::now();
             let login = service
-                .login_tenant_with_http_client(tenant_id(), &provider)
+                .login_tenant_with_http_client("acme", &provider)
                 .await
                 .unwrap();
             let stored = stored.lock().unwrap();
@@ -152,7 +166,10 @@ async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
 
             assert_eq!(query["response_type"], "code");
             assert_eq!(query["client_id"], config.client_id);
-            assert_eq!(query["redirect_uri"], config.redirect_uri);
+            assert_eq!(
+                query["redirect_uri"],
+                format!("{}?tenant_id={}", config.redirect_uri, tenant_id())
+            );
             assert_eq!(query["scope"], "openid email profile");
             assert_eq!(query["state"], transaction.state);
             assert_eq!(login.state.secret(), &transaction.state);
@@ -167,7 +184,8 @@ async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
                 max_age_seconds.map(|age| age.to_string())
             );
             assert_eq!(transaction.expected_issuer, config.issuer_url);
-            assert_eq!(transaction.redirect_uri, config.redirect_uri);
+            assert_eq!(transaction.redirect_uri, query["redirect_uri"]);
+            assert_eq!(transaction.tenant_id, tenant_id());
             assert_eq!(transaction.oidc_config_hash, config_hash(&config).unwrap());
             assert_eq!(transaction.max_age_seconds, max_age_seconds);
             assert_eq!(transaction.return_path, "/");
@@ -216,7 +234,7 @@ async fn unknown_and_disabled_tenants_fail_before_discovery_or_writes() {
     for auth in [None, Some(AuthConfig::Disabled)] {
         let unknown = auth.is_none();
         let result = service(auth, MockPendingLoginRepository::new())
-            .login_tenant(tenant_id())
+            .login_tenant("acme")
             .await;
 
         if unknown {
@@ -224,6 +242,43 @@ async fn unknown_and_disabled_tenants_fail_before_discovery_or_writes() {
         } else {
             assert!(matches!(result, Err(AuthServiceError::TenantDisabled)));
         }
+    }
+}
+
+#[tokio::test]
+async fn invalid_slugs_fail_before_repository_access() {
+    let auth = AuthService::new(
+        Arc::new(MockUserRepository::new()),
+        Arc::new(MockTenantRepository::new()),
+        Arc::new(MockPendingLoginRepository::new()),
+        crate::auth::test_support::session_tokens(),
+    );
+
+    assert!(matches!(
+        auth.login_tenant("invalid slug").await,
+        Err(AuthServiceError::InvalidTenantSlug)
+    ));
+}
+
+#[test]
+fn insecure_development_urls_are_restricted_to_literal_loopback_hosts() {
+    for value in [
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+    ] {
+        let url = Url::parse(value).unwrap();
+
+        assert!(!is_allowed_oidc_url(&url, false));
+        assert!(is_allowed_oidc_url(&url, true));
+    }
+    for value in [
+        "http://example.com",
+        "http://localhost.example.com",
+        "http://user@localhost",
+        "http://localhost#fragment",
+    ] {
+        assert!(!is_allowed_oidc_url(&Url::parse(value).unwrap(), true));
     }
 }
 
@@ -248,7 +303,7 @@ async fn invalid_configuration_fails_before_discovery_or_writes() {
             Some(AuthConfig::Oidc(config)),
             MockPendingLoginRepository::new(),
         )
-        .login_tenant(tenant_id())
+        .login_tenant("acme")
         .await;
 
         assert!(
@@ -282,7 +337,7 @@ async fn unusable_providers_fail_without_persisting_transactions() {
             Some(AuthConfig::Oidc(config())),
             MockPendingLoginRepository::new(),
         )
-        .login_tenant_with_http_client(tenant_id(), &Provider::new(metadata))
+        .login_tenant_with_http_client("acme", &Provider::new(metadata))
         .await;
 
         assert!(
@@ -306,7 +361,7 @@ async fn discovery_rejects_issuer_mismatches_and_insecure_jwks_before_fetching_k
             Some(AuthConfig::Oidc(config())),
             MockPendingLoginRepository::new(),
         )
-        .login_tenant_with_http_client(tenant_id(), &provider)
+        .login_tenant_with_http_client("acme", &provider)
         .await;
 
         assert!(
@@ -333,7 +388,7 @@ async fn discovery_does_not_follow_redirect_responses() {
         Some(AuthConfig::Oidc(config())),
         MockPendingLoginRepository::new(),
     )
-    .login_tenant_with_http_client(tenant_id(), &provider)
+    .login_tenant_with_http_client("acme", &provider)
     .await;
 
     assert!(matches!(result, Err(AuthServiceError::ProviderDiscovery)));
@@ -349,7 +404,7 @@ async fn persistence_failure_never_returns_redirect_instructions() {
         ))
     });
     let result = service(Some(AuthConfig::Oidc(config())), pending)
-        .login_tenant_with_http_client(tenant_id(), &Provider::new(metadata()))
+        .login_tenant_with_http_client("acme", &Provider::new(metadata()))
         .await;
 
     assert!(matches!(
@@ -361,7 +416,7 @@ async fn persistence_failure_never_returns_redirect_instructions() {
 #[tokio::test]
 async fn tenant_repository_errors_propagate() {
     let mut tenants = MockTenantRepository::new();
-    tenants.expect_get().once().return_once(|_| {
+    tenants.expect_get_by_slug().once().return_once(|_| {
         Err(TenantRepositoryError::EngineError(
             std::io::Error::other("database unavailable").into(),
         ))
@@ -370,10 +425,11 @@ async fn tenant_repository_errors_propagate() {
         Arc::new(MockUserRepository::new()),
         Arc::new(tenants),
         Arc::new(MockPendingLoginRepository::new()),
+        crate::auth::test_support::session_tokens(),
     );
 
     assert!(matches!(
-        service.login_tenant(tenant_id()).await,
+        service.login_tenant("acme").await,
         Err(AuthServiceError::TenantRepository(_))
     ));
 }
