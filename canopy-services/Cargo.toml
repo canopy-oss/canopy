@@ -7,3 +7,10 @@ edition = "2024"
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 mime_guess = "2"
 thiserror = "2"
+uuid = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+surrealdb = "3.2.4"
+testcontainers = "0.28.0"

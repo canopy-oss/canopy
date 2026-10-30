@@ -6,6 +6,7 @@ use surrealdb::types::SurrealValue;
 use crate::{
     pending_login::{PendingLogin, PendingLoginRepository, PendingLoginRepositoryError},
     surreal_db::SurrealClientPool,
+    tenant::TenantId,
 };
 
 impl From<surrealdb::Error> for PendingLoginRepositoryError {
@@ -50,7 +51,7 @@ impl SurrealPendingLoginRepository {
 
     pub async fn create(
         &self,
-        tenant_id: uuid::Uuid,
+        tenant_id: TenantId,
         pending_login: PendingLogin,
     ) -> Result<PendingLogin, PendingLoginRepositoryError> {
         let new_pending_login = SurrealPendingLogin {
@@ -81,7 +82,7 @@ impl SurrealPendingLoginRepository {
 
     async fn consume(
         &self,
-        tenant_id: uuid::Uuid,
+        tenant_id: TenantId,
         state: &str,
     ) -> Result<Option<PendingLogin>, PendingLoginRepositoryError> {
         Ok(self
@@ -98,7 +99,7 @@ impl SurrealPendingLoginRepository {
 impl PendingLoginRepository for SurrealPendingLoginRepository {
     async fn create(
         &self,
-        tenant_id: uuid::Uuid,
+        tenant_id: TenantId,
         pending_login: PendingLogin,
     ) -> Result<PendingLogin, PendingLoginRepositoryError> {
         self.create(tenant_id, pending_login).await
@@ -106,7 +107,7 @@ impl PendingLoginRepository for SurrealPendingLoginRepository {
 
     async fn consume(
         &self,
-        tenant_id: uuid::Uuid,
+        tenant_id: TenantId,
         state: &str,
     ) -> Result<Option<PendingLogin>, PendingLoginRepositoryError> {
         self.consume(tenant_id, state).await

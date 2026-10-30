@@ -6,7 +6,11 @@ use axum::{
 };
 #[cfg(feature = "server")]
 use axum_extra::extract::CookieJar;
-use canopy_server_repositories::{object_store::ObjectRepository, users::UserRepository};
+use canopy_server_repositories::{
+    object_store::ObjectRepository,
+    tenant::TenantId,
+    users::{UserId, UserRepository},
+};
 use dioxus::prelude::*;
 use jsonwebtoken::{DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
@@ -31,23 +35,25 @@ struct UserService {
 }
 
 impl UserService {
-    pub async fn user_profile(&self, tenant_id: Uuid, user_id: Uuid) -> Result<Option<User>> {
+    pub async fn user_profile(&self, tenant_id: TenantId, user_id: UserId) -> Result<Option<User>> {
         todo!();
         self.storage
             .get(tenant_id, user_id)
             .await
             .map_err(|e| e.into())
-            .map(|user| User {
-                id: user.id,
-                display_name: user.profile.display_name,
-                email: user.profile.email,
+            .map(|user| {
+                user.map(|user| User {
+                    id: user.id.into(),
+                    display_name: user.profile.display_name,
+                    email: user.profile.email,
+                })
             })
     }
 }
 
 struct CanopySession {
-    tenant_id: String,
-    user_id: String,
+    tenant_id: TenantId,
+    user_id: UserId,
 }
 
 #[derive(Clone)]
@@ -109,7 +115,7 @@ pub struct Claims {
     pub jwt_id: Uuid,
 
     #[serde(rename = "tid")]
-    pub tenant_id: Uuid,
+    pub tenant_id: TenantId,
 
     // Canopy-specific claims
     pub token: TokenUse,

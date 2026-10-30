@@ -1,6 +1,6 @@
+use crate::tenant::TenantId;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use uuid::Uuid;
 
 pub struct PendingLogin {
     pub state: String,
@@ -22,13 +22,13 @@ pub enum PendingLoginRepositoryError {
 pub trait PendingLoginRepository {
     async fn create(
         &self,
-        tenant_id: Uuid,
+        tenant_id: TenantId,
         pending_login: PendingLogin,
     ) -> Result<PendingLogin, PendingLoginRepositoryError>;
 
     async fn consume(
         &self,
-        tenant_id: Uuid,
+        tenant_id: TenantId,
         state: &str,
     ) -> Result<Option<PendingLogin>, PendingLoginRepositoryError>;
 }

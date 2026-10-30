@@ -1,11 +1,12 @@
 use anyhow::anyhow;
 use async_trait::async_trait;
-use surrealdb::types::{SurrealValue, Uuid};
+use surrealdb::types::{RecordId, SurrealValue};
 
 use crate::{
     surreal_db::SurrealClientPool,
     tenant::{
-        AuthConfig, NewTenant, Tenant, TenantOidcConfig, TenantRepository, TenantRepositoryError,
+        AuthConfig, NewTenant, Tenant, TenantId, TenantOidcConfig, TenantRepository,
+        TenantRepositoryError,
     },
 };
 
@@ -17,7 +18,7 @@ impl From<surrealdb::Error> for TenantRepositoryError {
 
 #[derive(Debug, Clone, SurrealValue)]
 pub struct SurrealTenant {
-    pub id: Uuid,
+    pub id: TenantId,
     pub auth: SurrealAuthConfig,
 }
 
@@ -60,7 +61,7 @@ impl From<SurrealAuthConfig> for AuthConfig {
 impl From<SurrealTenant> for Tenant {
     fn from(value: SurrealTenant) -> Self {
         Tenant {
-            id: value.id.into(),
+            id: value.id,
             auth: value.auth.into(),
         }
     }
@@ -80,10 +81,7 @@ impl SurrealTenantRepository {
         Self { db }
     }
 
-    pub async fn create(
-        &self,
-        tenant: NewTenant,
-    ) -> Result<Tenant, TenantRepositoryError> {
+    pub async fn create(&self, tenant: NewTenant) -> Result<Tenant, TenantRepositoryError> {
         let new_tenant = SurrealNewTenant {
             auth: tenant.auth.into(),
         };
@@ -104,15 +102,12 @@ impl SurrealTenantRepository {
         Ok(new_tenant.into())
     }
 
-    async fn get(
-        &self,
-        id: uuid::Uuid,
-    ) -> Result<Option<Tenant>, TenantRepositoryError> {
+    async fn get(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError> {
         let record: Option<SurrealTenant> = self
             .db
             .client("sys_admin", "tenants")
             .await?
-            .select(("tenant", Uuid::from(id)))
+            .select(RecordId::from(id))
             .await?;
 
         Ok(record.map(Into::into))
@@ -120,18 +115,16 @@ impl SurrealTenantRepository {
 
     async fn update_auth_config(
         &self,
-        id: uuid::Uuid,
+        id: TenantId,
         auth: AuthConfig,
     ) -> Result<Tenant, TenantRepositoryError> {
-        let auth = SurrealNewTenant {
-            auth: auth.into(),
-        };
+        let auth = SurrealNewTenant { auth: auth.into() };
 
         let Some(tenant): Option<SurrealTenant> = self
             .db
             .client("sys_admin", "tenants")
             .await?
-            .update(("tenant", Uuid::from(id)))
+            .update(RecordId::from(id))
             .merge(auth)
             .await?
         else {
@@ -143,15 +136,12 @@ impl SurrealTenantRepository {
         Ok(tenant.into())
     }
 
-    async fn delete(
-        &self,
-        id: uuid::Uuid,
-    ) -> Result<Option<Tenant>, TenantRepositoryError> {
+    async fn delete(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError> {
         Ok(self
             .db
             .client("sys_admin", "tenants")
             .await?
-            .delete(("tenant", Uuid::from(id)))
+            .delete(RecordId::from(id))
             .await?
             .map(|deleted: SurrealTenant| deleted.into()))
     }
@@ -163,25 +153,19 @@ impl TenantRepository for SurrealTenantRepository {
         self.create(tenant).await
     }
 
-    async fn get(
-        &self,
-        id: uuid::Uuid,
-    ) -> Result<Option<Tenant>, TenantRepositoryError> {
+    async fn get(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError> {
         self.get(id).await
     }
 
     async fn update_auth_config(
         &self,
-        id: uuid::Uuid,
+        id: TenantId,
         auth: AuthConfig,
     ) -> Result<Tenant, TenantRepositoryError> {
         self.update_auth_config(id, auth).await
     }
 
-    async fn delete(
-        &self,
-        id: uuid::Uuid,
-    ) -> Result<Option<Tenant>, TenantRepositoryError> {
+    async fn delete(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError> {
         self.delete(id).await
     }
 }
