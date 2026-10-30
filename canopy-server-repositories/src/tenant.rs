@@ -37,10 +37,16 @@ pub struct TenantOidcConfig {
     pub issuer_url: String,
     pub client_id: String,
     pub client_secret: String,
+    /// Registered callback URI, managed by a trusted administrator.
+    pub redirect_uri: String,
+    /// None permits the provider's existing SSO session; zero requires reauthentication.
+    #[serde(default)]
+    pub max_age_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AuthConfig {
+    Disabled,
     Oidc(TenantOidcConfig),
 }
 
@@ -61,8 +67,9 @@ pub enum TenantRepositoryError {
     EngineError(anyhow::Error),
 }
 
+#[cfg_attr(feature = "mock", mockall::automock)]
 #[async_trait]
-pub trait TenantRepository {
+pub trait TenantRepository: Send + Sync {
     async fn create(&self, new_tenant: NewTenant) -> Result<Tenant, TenantRepositoryError>;
 
     async fn get(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError>;

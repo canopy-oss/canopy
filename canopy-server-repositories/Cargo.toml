@@ -3,6 +3,9 @@ name = "canopy-server-repositories"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+mock = ["dep:mockall"]
+
 [dependencies]
 anyhow = "1.0.104"
 async-trait = "0.1.92"
@@ -21,7 +24,7 @@ fs2 = "0.4"
 walkdir = "2"
 tracing = "0.1"
 moka = { version = "0.12.16", features = ["future"] }
-ambassador = "0.5.1"
+mockall = { version = "0.15", optional = true }
 
 [dev-dependencies]
 axum = "0.8"

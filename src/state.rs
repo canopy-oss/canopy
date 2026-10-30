@@ -3,13 +3,16 @@ use canopy_server_repositories::{
     plugin_cache::{CachedPluginRepository, PluginCacheConfig},
     surreal_db::{
         Config as SurrealConfig, SurrealClientPool, object_store::SurrealObjectRepository,
+        pending_login::SurrealPendingLoginRepository, tenant::SurrealTenantRepository,
+        user::SurrealUserRepository,
     },
 };
-use canopy_services::{plugin::PluginService, runtime::RuntimeService};
+use canopy_services::{auth::AuthService, plugin::PluginService, runtime::RuntimeService};
 use std::{sync::Arc, time::Duration};
 
 #[derive(Clone)]
 pub struct AppState {
+    pub auth: Arc<AuthService>,
     pub plugins: Arc<PluginService>,
     pub runtime: Arc<RuntimeService>,
 }
@@ -36,11 +39,17 @@ impl AppState {
         )
         .await?;
 
+        let auth = AuthService::new(
+            Arc::new(SurrealUserRepository::new(client.clone())),
+            Arc::new(SurrealTenantRepository::new(client.clone())),
+            Arc::new(SurrealPendingLoginRepository::new(client.clone())),
+        );
         let objects = SurrealObjectRepository::new(client);
 
         tracing::info!("connected to object repository at {url}");
 
         Ok(Self {
+            auth: Arc::new(auth),
             plugins: Arc::new(PluginService::new(
                 Box::new(plugins.clone()),
                 config.public_origin.clone(),

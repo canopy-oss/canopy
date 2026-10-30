@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{ops::Deref, sync::Arc, time::Duration};
 
 use moka::future::Cache;
 use surrealdb::{
@@ -7,9 +7,15 @@ use surrealdb::{
     types::{Kind, RecordId, RecordIdKey, SurrealValue, Uuid, Value},
 };
 
+use std::borrow::Cow;
+
+use surrealdb::{
+    method::{Cancel, Commit, Create, Delete, Insert, Query, Select, Transaction, Update, Upsert},
+    opt::{CreateResource, IntoResource},
+};
+
 pub mod object_store;
 pub mod pending_login;
-mod query;
 pub mod tenant;
 pub mod user;
 
@@ -92,7 +98,7 @@ impl SurrealClientPool {
         &self,
         namespace: &str,
         database: &str,
-    ) -> Result<Arc<Surreal<Client>>, surrealdb::Error> {
+    ) -> Result<ClientQuery, surrealdb::Error> {
         let key = format!("namespace#{namespace}#db#{database}");
 
         self.tenant_cache
@@ -103,9 +109,94 @@ impl SurrealClientPool {
                 Ok::<Arc<Surreal<Client>>, surrealdb::Error>(Arc::new(db))
             })
             .await
+            .map(ClientQuery)
             .map_err(|err| (*err).clone())
     }
+
+    pub async fn transaction(
+        &self,
+        namespace: &str,
+        database: &str,
+    ) -> Result<TransactionQuery, surrealdb::Error> {
+        let client = self.client(namespace, database).await?;
+        let transaction = client.0.as_ref().clone().begin().await?;
+
+        Ok(TransactionQuery(transaction))
+    }
 }
+
+/// Statically dispatched SDK builder interface shared by repository implementations.
+#[allow(dead_code)] // Keep the CRUD superset available to shared repository implementations.
+pub(crate) trait SurrealQuery: Send + Sync {
+    fn query<'a>(&'a self, query: impl Into<Cow<'a, str>>) -> Query<'a, Client>;
+    fn create<R>(&self, resource: impl CreateResource<R>) -> Create<'_, Client, R>;
+    fn insert<R>(&self, resource: impl IntoResource<R>) -> Insert<'_, Client, R>;
+    fn upsert<R>(&self, resource: impl IntoResource<R>) -> Upsert<'_, Client, R>;
+    fn select<R>(&self, resource: impl IntoResource<R>) -> Select<'_, Client, R>;
+    fn update<R>(&self, resource: impl IntoResource<R>) -> Update<'_, Client, R>;
+    fn delete<R>(&self, resource: impl IntoResource<R>) -> Delete<'_, Client, R>;
+}
+
+pub struct ClientQuery(Arc<Surreal<Client>>);
+
+impl Deref for ClientQuery {
+    type Target = Arc<Surreal<Client>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+pub struct TransactionQuery(Transaction<Client>);
+
+impl TransactionQuery {
+    pub fn commit(self) -> Commit<Client> {
+        self.0.commit()
+    }
+
+    pub fn cancel(self) -> Cancel<Client> {
+        self.0.cancel()
+    }
+}
+
+impl Deref for TransactionQuery {
+    type Target = Transaction<Client>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+macro_rules! impl_query {
+    ($wrapper:ty) => {
+        impl SurrealQuery for $wrapper {
+            fn query<'a>(&'a self, query: impl Into<Cow<'a, str>>) -> Query<'a, Client> {
+                self.0.query(query)
+            }
+            fn create<R>(&self, resource: impl CreateResource<R>) -> Create<'_, Client, R> {
+                self.0.create(resource)
+            }
+            fn insert<R>(&self, resource: impl IntoResource<R>) -> Insert<'_, Client, R> {
+                self.0.insert(resource)
+            }
+            fn upsert<R>(&self, resource: impl IntoResource<R>) -> Upsert<'_, Client, R> {
+                self.0.upsert(resource)
+            }
+            fn select<R>(&self, resource: impl IntoResource<R>) -> Select<'_, Client, R> {
+                self.0.select(resource)
+            }
+            fn update<R>(&self, resource: impl IntoResource<R>) -> Update<'_, Client, R> {
+                self.0.update(resource)
+            }
+            fn delete<R>(&self, resource: impl IntoResource<R>) -> Delete<'_, Client, R> {
+                self.0.delete(resource)
+            }
+        }
+    };
+}
+
+impl_query!(ClientQuery);
+impl_query!(TransactionQuery);
 
 #[cfg(test)]
 mod tests {

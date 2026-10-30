@@ -7,8 +7,8 @@ use canopy_server_repositories::{
     },
     tenant::TenantId,
     users::{
-        OIDCInfo, Profile, TransactionalUserRepository, UserId, UserRepository,
-        UserRepositoryError, UserStatus,
+        OIDCInfo, Profile, User, UserId, UserIdentity, UserRepository, UserRepositoryError,
+        UserRepositoryTransaction, UserStatus,
     },
 };
 use surrealdb::{
@@ -83,7 +83,7 @@ async fn fixture() -> (
             .check()
             .expect("initialize tenant schema");
     }
-    let db = client.client(&tenant_id.to_string(), "app").await.unwrap();
+    let db = Arc::clone(&client.client(&tenant_id.to_string(), "app").await.unwrap());
 
     // The repository keeps one handle; the raw handle lets tests perform
     // writes the trait does not express.
@@ -127,39 +127,112 @@ async fn counts(db: &RemoteDb) -> (usize, usize) {
     (users.len(), identities.len())
 }
 
+/// Normalize the two APIs so the same CRUD assertions cover both execution paths.
+enum UserOperations<'a> {
+    Regular(&'a dyn UserRepository, TenantId),
+    Transaction(&'a dyn UserRepositoryTransaction),
+}
+
+impl UserOperations<'_> {
+    async fn create(&self, profile: Profile) -> Result<User, UserRepositoryError> {
+        match self {
+            Self::Regular(repo, tenant) => repo.create(*tenant, profile).await,
+            Self::Transaction(tx) => tx.create(profile).await,
+        }
+    }
+
+    async fn get(&self, id: UserId) -> Result<Option<User>, UserRepositoryError> {
+        match self {
+            Self::Regular(repo, tenant) => repo.get(*tenant, id).await,
+            Self::Transaction(tx) => tx.get(id).await,
+        }
+    }
+
+    async fn find_by_identity(
+        &self,
+        identity: &OIDCInfo,
+    ) -> Result<Option<User>, UserRepositoryError> {
+        match self {
+            Self::Regular(repo, tenant) => repo.find_by_identity(*tenant, identity).await,
+            Self::Transaction(tx) => tx.find_by_identity(identity).await,
+        }
+    }
+
+    async fn find_by_email(&self, email: &str) -> Result<Option<User>, UserRepositoryError> {
+        match self {
+            Self::Regular(repo, tenant) => repo.find_by_email(*tenant, email).await,
+            Self::Transaction(tx) => tx.find_by_email(email).await,
+        }
+    }
+
+    async fn create_identity(
+        &self,
+        user_id: UserId,
+        identity: OIDCInfo,
+    ) -> Result<UserIdentity, UserRepositoryError> {
+        match self {
+            Self::Regular(repo, tenant) => repo.create_identity(*tenant, user_id, identity).await,
+            Self::Transaction(tx) => tx.create_identity(user_id, identity).await,
+        }
+    }
+
+    async fn update_profile(
+        &self,
+        id: UserId,
+        profile: Profile,
+    ) -> Result<User, UserRepositoryError> {
+        match self {
+            Self::Regular(repo, tenant) => repo.update_profile(*tenant, id, profile).await,
+            Self::Transaction(tx) => tx.update_profile(id, profile).await,
+        }
+    }
+
+    async fn update_status(
+        &self,
+        id: UserId,
+        status: UserStatus,
+    ) -> Result<User, UserRepositoryError> {
+        match self {
+            Self::Regular(repo, tenant) => repo.update_status(*tenant, id, status).await,
+            Self::Transaction(tx) => tx.update_status(id, status).await,
+        }
+    }
+
+    async fn delete(&self, id: UserId) -> Result<Option<User>, UserRepositoryError> {
+        match self {
+            Self::Regular(repo, tenant) => repo.delete(*tenant, id).await,
+            Self::Transaction(tx) => tx.delete(id).await,
+        }
+    }
+}
+
 /// The exact same persistence contract runs against both execution paths.
-async fn crud_contract<R: UserRepository + ?Sized>(repo: &R, tenant: TenantId) {
+async fn crud_contract(repo: UserOperations<'_>) {
     assert!(
-        repo.get(tenant, UserId::from(Uuid::new_v4()))
+        repo.get(UserId::from(Uuid::new_v4()))
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        repo.find_by_identity(tenant, &identity("issuer", "missing"))
+        repo.find_by_identity(&identity("issuer", "missing"))
             .await
             .unwrap()
             .is_none()
     );
-    let first = repo
-        .create(tenant, profile("shared@example.test"))
-        .await
-        .unwrap();
-    let second = repo
-        .create(tenant, profile("second@example.test"))
-        .await
-        .unwrap();
+    let first = repo.create(profile("shared@example.test")).await.unwrap();
+    let second = repo.create(profile("second@example.test")).await.unwrap();
     assert_ne!(first.id, second.id);
     assert_eq!(first.status, UserStatus::Active);
     assert_eq!(first.revision, 1);
     assert_eq!(second.status, UserStatus::Active);
     assert_eq!(
-        repo.get(tenant, first.id).await.unwrap().unwrap().profile,
+        repo.get(first.id).await.unwrap().unwrap().profile,
         first.profile
     );
     // Lookup includes unverified cached addresses and uses the database's case folding.
     assert_eq!(
-        repo.find_by_email(tenant, "SHARED@example.test")
+        repo.find_by_email("SHARED@example.test")
             .await
             .unwrap()
             .unwrap()
@@ -169,10 +242,10 @@ async fn crud_contract<R: UserRepository + ?Sized>(repo: &R, tenant: TenantId) {
 
     let external = identity("https://issuer.example/", "CaseSensitive");
     let mapping = repo
-        .create_identity(tenant, first.id, external.clone())
+        .create_identity(first.id, external.clone())
         .await
         .unwrap();
-    let after_identity_creation = repo.get(tenant, first.id).await.unwrap().unwrap();
+    let after_identity_creation = repo.get(first.id).await.unwrap().unwrap();
     assert_eq!(after_identity_creation.revision, first.revision + 1);
     assert_eq!(
         after_identity_creation.profile_synced_at,
@@ -181,35 +254,28 @@ async fn crud_contract<R: UserRepository + ?Sized>(repo: &R, tenant: TenantId) {
     assert_eq!(mapping.user, first.id);
     assert_eq!(mapping.oidc, external);
     assert_eq!(
-        repo.find_by_identity(tenant, &external)
-            .await
-            .unwrap()
-            .unwrap()
-            .id,
+        repo.find_by_identity(&external).await.unwrap().unwrap().id,
         first.id
     );
     assert!(
-        repo.find_by_identity(tenant, &identity("https://issuer.example", "CaseSensitive"))
+        repo.find_by_identity(&identity("https://issuer.example", "CaseSensitive"))
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        repo.find_by_identity(
-            tenant,
-            &identity("https://issuer.example/", "casesensitive")
-        )
-        .await
-        .unwrap()
-        .is_none()
+        repo.find_by_identity(&identity("https://issuer.example/", "casesensitive"))
+            .await
+            .unwrap()
+            .is_none()
     );
-    repo.create_identity(tenant, first.id, identity("another", "subject"))
+    repo.create_identity(first.id, identity("another", "subject"))
         .await
         .unwrap();
 
-    let before_status = repo.get(tenant, first.id).await.unwrap().unwrap();
+    let before_status = repo.get(first.id).await.unwrap().unwrap();
     let inactive = repo
-        .update_status(tenant, first.id, UserStatus::Inactive)
+        .update_status(first.id, UserStatus::Inactive)
         .await
         .unwrap();
     assert_eq!(inactive.id, first.id);
@@ -219,11 +285,11 @@ async fn crud_contract<R: UserRepository + ?Sized>(repo: &R, tenant: TenantId) {
     assert_eq!(inactive.created_at, first.created_at);
     assert_eq!(inactive.profile_synced_at, first.profile_synced_at);
     assert_eq!(
-        repo.get(tenant, first.id).await.unwrap().unwrap().status,
+        repo.get(first.id).await.unwrap().unwrap().status,
         UserStatus::Inactive
     );
     assert_eq!(
-        repo.find_by_identity(tenant, &external)
+        repo.find_by_identity(&external)
             .await
             .unwrap()
             .unwrap()
@@ -232,7 +298,7 @@ async fn crud_contract<R: UserRepository + ?Sized>(repo: &R, tenant: TenantId) {
     );
     // The repository returns inactive users too; eligibility is a service policy.
     let matched = repo
-        .find_by_email(tenant, "shared@example.test")
+        .find_by_email("shared@example.test")
         .await
         .unwrap()
         .unwrap();
@@ -245,7 +311,7 @@ async fn crud_contract<R: UserRepository + ?Sized>(repo: &R, tenant: TenantId) {
     changed.email_verified = true;
     changed.avatar_url = None;
     let updated = repo
-        .update_profile(tenant, first.id, changed.clone())
+        .update_profile(first.id, changed.clone())
         .await
         .unwrap();
     assert_eq!(updated.profile, changed);
@@ -253,15 +319,11 @@ async fn crud_contract<R: UserRepository + ?Sized>(repo: &R, tenant: TenantId) {
     assert_eq!(updated.revision, inactive.revision + 1);
     assert_eq!(updated.created_at, first.created_at);
     assert_eq!(
-        repo.find_by_identity(tenant, &external)
-            .await
-            .unwrap()
-            .unwrap()
-            .id,
+        repo.find_by_identity(&external).await.unwrap().unwrap().id,
         first.id
     );
     assert_eq!(
-        repo.find_by_identity(tenant, &identity("another", "subject"))
+        repo.find_by_identity(&identity("another", "subject"))
             .await
             .unwrap()
             .unwrap()
@@ -270,14 +332,14 @@ async fn crud_contract<R: UserRepository + ?Sized>(repo: &R, tenant: TenantId) {
     );
     assert!(updated.profile_synced_at > first.profile_synced_at);
     assert!(
-        repo.find_by_email(tenant, "shared@example.test")
+        repo.find_by_email("shared@example.test")
             .await
             .unwrap()
             .is_none()
     );
 
     let active = repo
-        .update_status(tenant, first.id, UserStatus::Active)
+        .update_status(first.id, UserStatus::Active)
         .await
         .unwrap();
     assert_eq!(active.status, UserStatus::Active);
@@ -286,30 +348,22 @@ async fn crud_contract<R: UserRepository + ?Sized>(repo: &R, tenant: TenantId) {
     assert_eq!(active.profile_synced_at, updated.profile_synced_at);
     assert_eq!(active.created_at, first.created_at);
 
-    assert_eq!(
-        repo.delete(tenant, first.id).await.unwrap().unwrap().id,
-        first.id
-    );
-    assert!(repo.delete(tenant, first.id).await.unwrap().is_none());
+    assert_eq!(repo.delete(first.id).await.unwrap().unwrap().id, first.id);
+    assert!(repo.delete(first.id).await.unwrap().is_none());
+    assert!(repo.find_by_identity(&external).await.unwrap().is_none());
     assert!(
-        repo.find_by_identity(tenant, &external)
+        repo.find_by_identity(&identity("another", "subject"))
             .await
             .unwrap()
             .is_none()
     );
-    assert!(
-        repo.find_by_identity(tenant, &identity("another", "subject"))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(repo.get(tenant, second.id).await.unwrap().is_some());
+    assert!(repo.get(second.id).await.unwrap().is_some());
 }
 
 #[tokio::test]
 async fn regular_repository_crud() {
     let (repo, db, tenant, _, _container) = fixture().await;
-    crud_contract(&repo, tenant).await;
+    crud_contract(UserOperations::Regular(&repo, tenant)).await;
     assert_eq!(counts(&db).await, (1, 0));
     assert!(matches!(
         repo.update_profile(
@@ -331,21 +385,16 @@ async fn regular_repository_crud() {
 async fn transaction_reuses_crud_and_commits_all_writes() {
     let (repo, db, tenant, _, _container) = fixture().await;
     let tx = repo.begin_transaction(tenant).await.unwrap();
-    crud_contract(tx.as_ref(), tenant).await;
-    let user = tx.create(tenant, profile("a@example.test")).await.unwrap();
+    crud_contract(UserOperations::Transaction(tx.as_ref())).await;
+    let user = tx.create(profile("a@example.test")).await.unwrap();
     let mapping = tx
-        .create_identity(tenant, user.id, identity("issuer", "subject"))
+        .create_identity(user.id, identity("issuer", "subject"))
         .await
         .unwrap();
-    assert_eq!(tx.get(tenant, user.id).await.unwrap().unwrap().id, user.id);
-    assert!(
-        tx.find_by_email(tenant, "a@example.test")
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert_eq!(tx.get(user.id).await.unwrap().unwrap().id, user.id);
+    assert!(tx.find_by_email("a@example.test").await.unwrap().is_some());
     assert_eq!(
-        tx.find_by_identity(tenant, &mapping.oidc)
+        tx.find_by_identity(&mapping.oidc)
             .await
             .unwrap()
             .unwrap()
@@ -356,21 +405,18 @@ async fn transaction_reuses_crud_and_commits_all_writes() {
     changed.avatar_url = None;
     changed.display_name = "Updated".into();
     assert_eq!(
-        tx.update_profile(tenant, user.id, changed.clone())
+        tx.update_profile(user.id, changed.clone())
             .await
             .unwrap()
             .profile,
         changed
     );
-    let temporary = tx
-        .create(tenant, profile("temporary@example.test"))
+    let temporary = tx.create(profile("temporary@example.test")).await.unwrap();
+    tx.create_identity(temporary.id, identity("issuer", "temporary"))
         .await
         .unwrap();
-    tx.create_identity(tenant, temporary.id, identity("issuer", "temporary"))
-        .await
-        .unwrap();
-    tx.delete(tenant, temporary.id).await.unwrap();
-    assert!(tx.get(tenant, temporary.id).await.unwrap().is_none());
+    tx.delete(temporary.id).await.unwrap();
+    assert!(tx.get(temporary.id).await.unwrap().is_none());
     assert_eq!(counts(&db).await, (0, 0));
     tx.commit().await.unwrap();
     assert_eq!(counts(&db).await, (2, 1));
@@ -393,11 +439,9 @@ async fn cancel_rolls_back_creates_updates_and_deletes() {
     let tx = repo.begin_transaction(tenant).await.unwrap();
     let mut changed = original.profile.clone();
     changed.display_name = "Transient".into();
-    tx.update_profile(tenant, original.id, changed)
-        .await
-        .unwrap();
+    tx.update_profile(original.id, changed).await.unwrap();
     assert_eq!(
-        tx.update_status(tenant, original.id, UserStatus::Inactive)
+        tx.update_status(original.id, UserStatus::Inactive)
             .await
             .unwrap()
             .status,
@@ -407,21 +451,18 @@ async fn cancel_rolls_back_creates_updates_and_deletes() {
         repo.get(tenant, original.id).await.unwrap().unwrap().status,
         UserStatus::Active
     );
-    tx.delete(tenant, original.id).await.unwrap();
+    tx.delete(original.id).await.unwrap();
     assert!(
-        tx.find_by_identity(tenant, &identity("issuer", "original"))
+        tx.find_by_identity(&identity("issuer", "original"))
             .await
             .unwrap()
             .is_none()
     );
-    let transient = tx
-        .create(tenant, profile("transient@example.test"))
+    let transient = tx.create(profile("transient@example.test")).await.unwrap();
+    tx.create_identity(transient.id, identity("issuer", "transient"))
         .await
         .unwrap();
-    tx.create_identity(tenant, transient.id, identity("issuer", "transient"))
-        .await
-        .unwrap();
-    assert!(tx.get(tenant, original.id).await.unwrap().is_none());
+    assert!(tx.get(original.id).await.unwrap().is_none());
     tx.cancel().await.unwrap();
     assert_eq!(counts(&db).await, (1, 1));
     let current = repo.get(tenant, original.id).await.unwrap().unwrap();
@@ -445,9 +486,9 @@ async fn identity_write_failure_can_be_cancelled_without_orphans() {
     db.query("DEFINE FIELD OVERWRITE subject ON user_identity TYPE string ASSERT $value != 'reject' READONLY;")
         .await.unwrap().check().unwrap();
     let tx = repo.begin_transaction(tenant).await.unwrap();
-    let user = tx.create(tenant, profile("a@example.test")).await.unwrap();
+    let user = tx.create(profile("a@example.test")).await.unwrap();
     assert!(
-        tx.create_identity(tenant, user.id, identity("issuer", "reject"))
+        tx.create_identity(user.id, identity("issuer", "reject"))
             .await
             .is_err()
     );
@@ -474,11 +515,8 @@ async fn identity_constraint_failures_cancel_all_pending_writes() {
         (missing, identity("issuer", "missing")),
     ] {
         let tx = repo.begin_transaction(tenant).await.unwrap();
-        let pending = tx
-            .create(tenant, profile("pending@example.test"))
-            .await
-            .unwrap();
-        let error = tx.create_identity(tenant, owner, oidc).await.unwrap_err();
+        let pending = tx.create(profile("pending@example.test")).await.unwrap();
+        let error = tx.create_identity(owner, oidc).await.unwrap_err();
         if owner == missing {
             assert!(matches!(error, UserRepositoryError::NotFound));
         } else {
@@ -502,7 +540,7 @@ async fn identity_creation_conflicts_with_concurrent_owner_deletion() {
         .await
         .unwrap();
     let tx = repo.begin_transaction(tenant).await.unwrap();
-    tx.create_identity(tenant, user.id, identity("issuer", "subject"))
+    tx.create_identity(user.id, identity("issuer", "subject"))
         .await
         .unwrap();
     repo.delete(tenant, user.id).await.unwrap();
@@ -522,7 +560,7 @@ async fn user_deletion_conflicts_with_concurrent_identity_creation() {
         .await
         .unwrap();
     let tx = repo.begin_transaction(tenant).await.unwrap();
-    tx.delete(tenant, user.id).await.unwrap();
+    tx.delete(user.id).await.unwrap();
     let new = identity("new-issuer", "new");
     repo.create_identity(tenant, user.id, new.clone())
         .await
@@ -697,6 +735,7 @@ async fn tenant_isolation_and_transaction_scope() {
     repo.create_identity(other_tenant, other.id, identity("issuer", "subject"))
         .await
         .unwrap();
+    let other = repo.get(other_tenant, other.id).await.unwrap().unwrap();
     assert!(repo.get(other_tenant, first.id).await.unwrap().is_none());
     assert_eq!(
         repo.find_by_identity(other_tenant, &identity("issuer", "subject"))
@@ -706,52 +745,68 @@ async fn tenant_isolation_and_transaction_scope() {
             .id,
         other.id
     );
+    // The tenant is fixed when the transaction begins; operations take no tenant ID.
     let tx = repo.begin_transaction(tenant).await.unwrap();
-    assert!(
-        tx.create(other_tenant, profile("wrong@example.test"))
-            .await
-            .is_err()
-    );
-    assert!(tx.get(other_tenant, other.id).await.is_err());
-    assert!(
-        tx.find_by_email(other_tenant, "same@example.test")
-            .await
-            .is_err()
-    );
-    assert!(
-        tx.find_by_identity(other_tenant, &identity("issuer", "subject"))
-            .await
-            .is_err()
-    );
-    assert!(
-        tx.create_identity(other_tenant, other.id, identity("issuer", "wrong"))
-            .await
-            .is_err()
-    );
-    assert!(
-        tx.update_profile(other_tenant, other.id, other.profile.clone())
-            .await
-            .is_err()
-    );
-    assert!(
-        tx.update_status(other_tenant, other.id, UserStatus::Inactive)
-            .await
-            .is_err()
-    );
-    assert!(tx.delete(other_tenant, other.id).await.is_err());
-    tx.find_by_email(tenant, "same@example.test").await.unwrap();
-    // A different tenant already owns this address independently.
+    assert!(tx.get(other.id).await.unwrap().is_none());
     assert_eq!(
-        repo.find_by_email(other_tenant, "SAME@example.test")
+        tx.find_by_email("same@example.test")
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        first.id
+    );
+    assert_eq!(
+        tx.find_by_identity(&identity("issuer", "subject"))
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        first.id
+    );
+    assert!(tx.delete(other.id).await.unwrap().is_none());
+    let scoped = tx.create(profile("scoped@example.test")).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(repo.get(tenant, scoped.id).await.unwrap().is_some());
+    assert!(repo.get(other_tenant, scoped.id).await.unwrap().is_none());
+    assert_eq!(counts(&db).await, (2, 1));
+
+    // Cancel each failed operation independently, as required by the transaction contract.
+    let tx = repo.begin_transaction(tenant).await.unwrap();
+    assert!(matches!(
+        tx.create_identity(other.id, identity("issuer", "wrong"))
+            .await,
+        Err(UserRepositoryError::NotFound)
+    ));
+    tx.cancel().await.unwrap();
+
+    let tx = repo.begin_transaction(tenant).await.unwrap();
+    assert!(matches!(
+        tx.update_profile(other.id, profile("wrong@example.test"))
+            .await,
+        Err(UserRepositoryError::NotFound)
+    ));
+    tx.cancel().await.unwrap();
+
+    let tx = repo.begin_transaction(tenant).await.unwrap();
+    assert!(matches!(
+        tx.update_status(other.id, UserStatus::Inactive).await,
+        Err(UserRepositoryError::NotFound)
+    ));
+    tx.cancel().await.unwrap();
+
+    let unchanged = repo.get(other_tenant, other.id).await.unwrap().unwrap();
+    assert_eq!(unchanged.profile, other.profile);
+    assert_eq!(unchanged.status, other.status);
+    assert_eq!(unchanged.revision, other.revision);
+    assert_eq!(
+        repo.find_by_identity(other_tenant, &identity("issuer", "subject"))
             .await
             .unwrap()
             .unwrap()
             .id,
         other.id
     );
-    tx.commit().await.unwrap();
-    assert_eq!(counts(&db).await, (1, 1));
-    assert!(repo.get(other_tenant, other.id).await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -761,32 +816,26 @@ async fn unrelated_transactions_commit_independently() {
     let second = repo.begin_transaction(tenant).await.unwrap();
     assert!(
         first
-            .find_by_email(tenant, "first@example.test")
+            .find_by_email("first@example.test")
             .await
             .unwrap()
             .is_none()
     );
     assert!(
         second
-            .find_by_email(tenant, "second@example.test")
+            .find_by_email("second@example.test")
             .await
             .unwrap()
             .is_none()
     );
-    let first_user = first
-        .create(tenant, profile("first@example.test"))
-        .await
-        .unwrap();
+    let first_user = first.create(profile("first@example.test")).await.unwrap();
     first
-        .create_identity(tenant, first_user.id, identity("issuer", "first"))
+        .create_identity(first_user.id, identity("issuer", "first"))
         .await
         .unwrap();
-    let second_user = second
-        .create(tenant, profile("second@example.test"))
-        .await
-        .unwrap();
+    let second_user = second.create(profile("second@example.test")).await.unwrap();
     second
-        .create_identity(tenant, second_user.id, identity("issuer", "second"))
+        .create_identity(second_user.id, identity("issuer", "second"))
         .await
         .unwrap();
     first.commit().await.unwrap();
@@ -799,15 +848,12 @@ async fn email_lookup_does_not_block_an_independent_insert() {
     let (repo, db, tenant, _, _container) = fixture().await;
     let tx = repo.begin_transaction(tenant).await.unwrap();
     assert!(
-        tx.find_by_email(tenant, "same@example.test")
+        tx.find_by_email("same@example.test")
             .await
             .unwrap()
             .is_none()
     );
-    let pending = tx
-        .create(tenant, profile("unrelated@example.test"))
-        .await
-        .unwrap();
+    let pending = tx.create(profile("unrelated@example.test")).await.unwrap();
     let committed = repo
         .create(tenant, profile("same@example.test"))
         .await
@@ -825,26 +871,20 @@ async fn concurrent_same_email_creates_cannot_both_commit() {
     let second = repo.begin_transaction(tenant).await.unwrap();
     for tx in [&first, &second] {
         assert!(
-            tx.find_by_email(tenant, "same@example.test")
+            tx.find_by_email("same@example.test")
                 .await
                 .unwrap()
                 .is_none()
         );
     }
-    let first_user = first
-        .create(tenant, profile("same@example.test"))
-        .await
-        .unwrap();
-    let second_user = second
-        .create(tenant, profile("same@example.test"))
-        .await
-        .unwrap();
+    let first_user = first.create(profile("same@example.test")).await.unwrap();
+    let second_user = second.create(profile("same@example.test")).await.unwrap();
     first
-        .create_identity(tenant, first_user.id, identity("issuer", "first"))
+        .create_identity(first_user.id, identity("issuer", "first"))
         .await
         .unwrap();
     second
-        .create_identity(tenant, second_user.id, identity("issuer", "second"))
+        .create_identity(second_user.id, identity("issuer", "second"))
         .await
         .unwrap();
     first.commit().await.unwrap();
@@ -877,7 +917,7 @@ async fn selected_user_write_conflicts_with_concurrent_identity_creation() {
 
     // Synchronizing the selected user turns its snapshot-dependent decision into a write.
     reader
-        .update_profile(tenant, user.id, user.profile.clone())
+        .update_profile(user.id, user.profile.clone())
         .await
         .unwrap();
     repo.create_identity(tenant, user.id, identity("issuer", "subject"))
@@ -898,11 +938,11 @@ async fn competing_identity_creates_for_same_user_conflict() {
     let second = repo.begin_transaction(tenant).await.unwrap();
 
     first
-        .create_identity(tenant, user.id, identity("issuer", "first"))
+        .create_identity(user.id, identity("issuer", "first"))
         .await
         .unwrap();
     second
-        .create_identity(tenant, user.id, identity("issuer", "second"))
+        .create_identity(user.id, identity("issuer", "second"))
         .await
         .unwrap();
     first.commit().await.unwrap();
@@ -919,13 +959,13 @@ async fn email_lookups_remain_snapshots_during_concurrent_changes() {
         .unwrap();
     let tx = repo.begin_transaction(tenant).await.unwrap();
     assert!(
-        tx.find_by_email(tenant, "old@example.test")
+        tx.find_by_email("old@example.test")
             .await
             .unwrap()
             .is_some()
     );
     assert!(
-        tx.find_by_email(tenant, "new@example.test")
+        tx.find_by_email("new@example.test")
             .await
             .unwrap()
             .is_none()
@@ -934,13 +974,13 @@ async fn email_lookups_remain_snapshots_during_concurrent_changes() {
         .await
         .unwrap();
     assert!(
-        tx.find_by_email(tenant, "old@example.test")
+        tx.find_by_email("old@example.test")
             .await
             .unwrap()
             .is_some()
     );
     assert!(
-        tx.find_by_email(tenant, "new@example.test")
+        tx.find_by_email("new@example.test")
             .await
             .unwrap()
             .is_none()
@@ -968,11 +1008,9 @@ async fn selected_user_write_conflicts_with_concurrent_deletion() {
         .await
         .unwrap();
     let tx = repo.begin_transaction(tenant).await.unwrap();
-    tx.find_by_email(tenant, "same@example.test").await.unwrap();
+    tx.find_by_email("same@example.test").await.unwrap();
 
-    tx.update_profile(tenant, user.id, user.profile)
-        .await
-        .unwrap();
+    tx.update_profile(user.id, user.profile).await.unwrap();
     repo.delete(tenant, user.id).await.unwrap();
     assert_transaction_conflict(tx.commit().await);
     assert_eq!(counts(&db).await, (0, 0));
@@ -993,7 +1031,7 @@ async fn selected_user_write_conflicts_with_concurrent_identity_removal() {
 
     let before = repo.get(tenant, user.id).await.unwrap().unwrap();
     reader
-        .update_profile(tenant, user.id, user.profile.clone())
+        .update_profile(user.id, user.profile.clone())
         .await
         .unwrap();
     db.query("DELETE $identity")
@@ -1023,11 +1061,11 @@ async fn same_external_identity_cannot_be_created_for_different_users_concurrent
     let first = repo.begin_transaction(tenant).await.unwrap();
     let second = repo.begin_transaction(tenant).await.unwrap();
     first
-        .create_identity(tenant, first_user.id, identity("issuer", "subject"))
+        .create_identity(first_user.id, identity("issuer", "subject"))
         .await
         .unwrap();
     second
-        .create_identity(tenant, second_user.id, identity("issuer", "subject"))
+        .create_identity(second_user.id, identity("issuer", "subject"))
         .await
         .unwrap();
     first.commit().await.unwrap();
@@ -1057,13 +1095,13 @@ async fn existing_identity_logins_commit_independently() {
     let first = repo.begin_transaction(tenant).await.unwrap();
     let second = repo.begin_transaction(tenant).await.unwrap();
     let mut first_profile = first
-        .find_by_identity(tenant, &first_identity)
+        .find_by_identity(&first_identity)
         .await
         .unwrap()
         .unwrap()
         .profile;
     let mut second_profile = second
-        .find_by_identity(tenant, &second_identity)
+        .find_by_identity(&second_identity)
         .await
         .unwrap()
         .unwrap()
@@ -1071,11 +1109,11 @@ async fn existing_identity_logins_commit_independently() {
     first_profile.display_name = "First".into();
     second_profile.display_name = "Second".into();
     first
-        .update_profile(tenant, first_user.id, first_profile)
+        .update_profile(first_user.id, first_profile)
         .await
         .unwrap();
     second
-        .update_profile(tenant, second_user.id, second_profile)
+        .update_profile(second_user.id, second_profile)
         .await
         .unwrap();
     first.commit().await.unwrap();
@@ -1092,13 +1130,13 @@ async fn selected_user_writes_conflict_with_concurrent_status_changes() {
     for status in [UserStatus::Inactive, UserStatus::Active] {
         let tx = repo.begin_transaction(tenant).await.unwrap();
         assert!(
-            tx.find_by_email(tenant, "same@example.test")
+            tx.find_by_email("same@example.test")
                 .await
                 .unwrap()
                 .is_some()
         );
 
-        tx.update_profile(tenant, user.id, user.profile.clone())
+        tx.update_profile(user.id, user.profile.clone())
             .await
             .unwrap();
         let updated = repo.update_status(tenant, user.id, status).await.unwrap();
@@ -1275,6 +1313,8 @@ async fn tenant_repository_uses_typed_record_ids() {
             issuer_url: issuer.into(),
             client_id: "client".into(),
             client_secret: "secret".into(),
+            redirect_uri: "https://app.example/auth/callback".into(),
+            max_age_seconds: Some(300),
         })
     };
     let tenant = repository
@@ -1296,11 +1336,85 @@ async fn tenant_repository_uses_typed_record_ids() {
         .await
         .unwrap();
     assert_eq!(updated.id, tenant.id);
-    let AuthConfig::Oidc(config) = updated.auth;
+    let AuthConfig::Oidc(config) = updated.auth else {
+        panic!("expected OIDC configuration");
+    };
     assert_eq!(config.issuer_url, "https://new.example");
+    assert_eq!(config.redirect_uri, "https://app.example/auth/callback");
+    assert_eq!(config.max_age_seconds, Some(300));
+    repository
+        .update_auth_config(tenant.id, AuthConfig::Disabled)
+        .await
+        .unwrap();
+    assert!(matches!(
+        repository.get(tenant.id).await.unwrap().unwrap().auth,
+        AuthConfig::Disabled
+    ));
     assert_eq!(
         repository.delete(tenant.id).await.unwrap().unwrap().id,
         tenant.id
     );
     assert!(repository.get(tenant.id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn pending_login_roundtrips_bindings_and_is_consumed_once_within_its_tenant() {
+    use canopy_server_repositories::{
+        pending_login::{PendingLogin, PendingLoginRepository},
+        surreal_db::pending_login::SurrealPendingLoginRepository,
+    };
+
+    let (_, db, tenant_id, other_tenant_id, _container) = fixture().await;
+    let pool = SurrealClientPool::new(
+        db.as_ref().clone(),
+        Config {
+            max_capacity: 100,
+            idle_time: Duration::from_secs(60),
+        },
+    );
+    let repository = SurrealPendingLoginRepository::new(pool);
+    let created_at = chrono::Utc::now();
+    let pending = PendingLogin {
+        state: "state".into(),
+        nonce: "nonce".into(),
+        pkce_verifier: "verifier".into(),
+        browser_binding_hash: "browser-hash".into(),
+        expected_issuer: "https://idp.example".into(),
+        oidc_config_hash: "config-hash".into(),
+        redirect_uri: "https://app.example/auth/callback".into(),
+        max_age_seconds: Some(0),
+        created_at,
+        return_path: "/".into(),
+        expires_at: created_at + chrono::Duration::minutes(10),
+    };
+
+    assert_eq!(
+        repository.create(tenant_id, pending.clone()).await.unwrap(),
+        pending
+    );
+    assert!(
+        repository
+            .consume(other_tenant_id, &pending.state)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let (first, second) = tokio::join!(
+        repository.consume(tenant_id, &pending.state),
+        repository.consume(tenant_id, &pending.state)
+    );
+    let consumed: Vec<_> = [first.unwrap(), second.unwrap()]
+        .into_iter()
+        .flatten()
+        .collect();
+
+    assert_eq!(consumed, vec![pending.clone()]);
+    assert!(
+        repository
+            .consume(tenant_id, &pending.state)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

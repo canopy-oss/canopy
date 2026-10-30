@@ -1,35 +1,66 @@
 use std::sync::Arc;
 
-use canopy_server_repositories::tenant::TenantId;
+use canopy_server_repositories::pending_login::{
+    PendingLoginRepository, PendingLoginRepositoryError,
+};
+use canopy_server_repositories::tenant::{TenantId, TenantRepository, TenantRepositoryError};
 use canopy_server_repositories::users::{
-    OIDCInfo, Profile, TransactionalUserRepository, User, UserRepository, UserRepositoryError,
+    OIDCInfo, Profile, User, UserRepository, UserRepositoryError, UserRepositoryTransaction,
     UserStatus,
 };
 
+mod login;
+#[cfg(test)]
+mod tests;
+
+pub use login::TenantLogin;
+
 #[derive(Debug, thiserror::Error)]
 pub enum AuthServiceError {
+    #[error("tenant was not found")]
+    TenantNotFound,
+    #[error("tenant authentication is disabled")]
+    TenantDisabled,
+    #[error("invalid tenant OIDC configuration")]
+    InvalidOidcConfiguration,
+    #[error("OIDC provider discovery failed")]
+    ProviderDiscovery,
+    #[error("OIDC provider does not support the required authorization code flow")]
+    UnsupportedProvider,
     #[error("user is inactive")]
     InactiveUser,
     #[error("an explicitly verified email is required to link or provision a user")]
     UnverifiedEmail,
-    #[error("just-in-time provisioning is disabled")]
-    ProvisioningDisabled,
     #[error(transparent)]
     Repository(#[from] UserRepositoryError),
+    #[error(transparent)]
+    TenantRepository(#[from] TenantRepositoryError),
+    #[error(transparent)]
+    PendingLoginRepository(#[from] PendingLoginRepositoryError),
 }
 
 pub struct AuthService {
-    user_repository: Arc<dyn TransactionalUserRepository>,
+    user_repository: Arc<dyn UserRepository>,
+    tenant_repository: Arc<dyn TenantRepository>,
+    pending_login_repository: Arc<dyn PendingLoginRepository>,
 }
 
 impl AuthService {
-    pub fn new(user_repository: Arc<dyn TransactionalUserRepository>) -> Self {
-        Self { user_repository }
+    pub fn new(
+        user_repository: Arc<dyn UserRepository>,
+        tenant_repository: Arc<dyn TenantRepository>,
+        pending_login_repository: Arc<dyn PendingLoginRepository>,
+    ) -> Self {
+        Self {
+            user_repository,
+            tenant_repository,
+            pending_login_repository,
+        }
     }
 
     /// Resolve claims already verified against this tenant's currently trusted OIDC configuration.
-    /// Protocol validation and session issuance belong to the caller. Email linking is automatic;
-    /// the provisioning flag controls only creation of a new application user.
+    /// Protocol validation and session issuance belong to the caller. New identities require an
+    /// explicitly verified email to link an existing user or provision a new one.
     ///
     /// No user is returned before commit. Concurrent writes may return a repository conflict;
     /// callers can retry this operation with the same verified claims in a fresh transaction.
@@ -38,73 +69,70 @@ impl AuthService {
         tenant_id: TenantId,
         identity: OIDCInfo,
         profile: Profile,
-        jit_provisioning_allowed: bool,
     ) -> Result<User, AuthServiceError> {
         let tx = self.user_repository.begin_transaction(tenant_id).await?;
-        let result = Self::resolve_user(
-            tx.as_ref(),
-            tenant_id,
-            identity,
-            profile,
-            jit_provisioning_allowed,
-        )
-        .await;
+
+        let result = Self::resolve_user(tx.as_ref(), tenant_id, identity, profile).await;
+
         match result {
             Ok(user) => {
                 tx.commit().await?;
+
                 Ok(user)
             }
             Err(error) => {
                 if let Err(cancel_error) = tx.cancel().await {
                     tracing::warn!(%cancel_error, "failed to cancel user resolution");
                 }
+
                 Err(error)
             }
         }
     }
 
     async fn resolve_user(
-        repository: &dyn UserRepository,
+        repository: &dyn UserRepositoryTransaction,
         tenant_id: TenantId,
         identity: OIDCInfo,
         mut profile: Profile,
-        jit_provisioning_allowed: bool,
     ) -> Result<User, AuthServiceError> {
-        if let Some(user) = repository.find_by_identity(tenant_id, &identity).await? {
+        if let Some(user) = repository.find_by_identity(&identity).await? {
             Self::require_active(&user)?;
+
             // The external identity remains authoritative even when its new email is occupied.
-            if let Some(owner) = repository.find_by_email(tenant_id, &profile.email).await?
+            if let Some(owner) = repository.find_by_email(&profile.email).await?
                 && owner.id != user.id
             {
                 tracing::warn!(%tenant_id, user_id = %user.id, conflicting_user_id = %owner.id,
                     "OIDC email is already in use; keeping the user's cached email");
+
                 profile.email = user.profile.email.clone();
                 profile.email_verified = user.profile.email_verified;
             }
-            return Self::sync_profile(repository, tenant_id, user, profile).await;
+
+            return Self::sync_profile(repository, user, profile).await;
         }
 
         if !profile.email_verified {
             return Err(AuthServiceError::UnverifiedEmail);
         }
-        if let Some(user) = repository.find_by_email(tenant_id, &profile.email).await? {
+
+        if let Some(user) = repository.find_by_email(&profile.email).await? {
             Self::require_active(&user)?;
+
             // A conflict must fail login rather than falling through to provisioning.
-            repository
-                .create_identity(tenant_id, user.id, identity)
-                .await?;
-            return Self::sync_profile(repository, tenant_id, user, profile).await;
+            repository.create_identity(user.id, identity).await?;
+
+            return Self::sync_profile(repository, user, profile).await;
         }
-        if !jit_provisioning_allowed {
-            return Err(AuthServiceError::ProvisioningDisabled);
-        }
-        let user = repository.create(tenant_id, profile).await?;
-        repository
-            .create_identity(tenant_id, user.id, identity)
-            .await?;
+
+        let user = repository.create(profile).await?;
+
+        repository.create_identity(user.id, identity).await?;
+
         // Identity creation advances the user's revision; return the final stored version.
         Ok(repository
-            .get(tenant_id, user.id)
+            .get(user.id)
             .await?
             .ok_or(UserRepositoryError::NotFound)?)
     }
@@ -117,17 +145,15 @@ impl AuthService {
     }
 
     async fn sync_profile(
-        repository: &dyn UserRepository,
-        tenant_id: TenantId,
+        repository: &dyn UserRepositoryTransaction,
         user: User,
         mut profile: Profile,
     ) -> Result<User, AuthServiceError> {
         if profile.avatar_url.is_none() {
             profile.avatar_url = user.profile.avatar_url;
         }
+
         // Always write the selected user so concurrent deactivation or identity changes conflict.
-        Ok(repository
-            .update_profile(tenant_id, user.id, profile)
-            .await?)
+        Ok(repository.update_profile(user.id, profile).await?)
     }
 }

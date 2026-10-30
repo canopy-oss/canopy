@@ -35,6 +35,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
     router
         .merge(routes::plugin::router(state.plugins))
         .merge(routes::runtime::router())
+        .layer(axum::Extension(state.auth))
         .layer(axum::Extension(state.runtime))
         .layer(tower_http::trace::TraceLayer::new_for_http())
 }

@@ -22,6 +22,10 @@ pub struct SurrealPendingLogin {
     pub pkce_verifier: String,
     pub browser_binding_hash: String,
     pub expected_issuer: String,
+    pub oidc_config_hash: String,
+    pub redirect_uri: String,
+    pub max_age_seconds: Option<u64>,
+    pub created_at: chrono::DateTime<Utc>,
     pub return_path: String,
     pub expires_at: chrono::DateTime<Utc>,
 }
@@ -34,6 +38,10 @@ impl From<SurrealPendingLogin> for PendingLogin {
             pkce_verifier: value.pkce_verifier,
             browser_binding_hash: value.browser_binding_hash,
             expected_issuer: value.expected_issuer,
+            oidc_config_hash: value.oidc_config_hash,
+            redirect_uri: value.redirect_uri,
+            max_age_seconds: value.max_age_seconds,
+            created_at: value.created_at,
             return_path: value.return_path,
             expires_at: value.expires_at,
         }
@@ -60,6 +68,10 @@ impl SurrealPendingLoginRepository {
             pkce_verifier: pending_login.pkce_verifier,
             browser_binding_hash: pending_login.browser_binding_hash,
             expected_issuer: pending_login.expected_issuer,
+            oidc_config_hash: pending_login.oidc_config_hash,
+            redirect_uri: pending_login.redirect_uri,
+            max_age_seconds: pending_login.max_age_seconds,
+            created_at: pending_login.created_at,
             return_path: pending_login.return_path,
             expires_at: pending_login.expires_at,
         };

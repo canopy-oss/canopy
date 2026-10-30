@@ -1,5 +1,4 @@
 use crate::tenant::TenantId;
-use ambassador::Delegate;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -118,8 +117,8 @@ pub enum UserRepositoryError {
 }
 
 /// Persistence primitives only. Authentication, linking and provisioning policy live in services.
+#[cfg_attr(feature = "mock", mockall::automock)]
 #[async_trait]
-#[ambassador::delegatable_trait]
 pub trait UserRepository: Send + Sync {
     /// Create a new active user. Email addresses are case-insensitively unique across all statuses.
     async fn create(
@@ -182,31 +181,63 @@ pub trait UserRepository: Send + Sync {
         tenant_id: TenantId,
         id: UserId,
     ) -> Result<Option<User>, UserRepositoryError>;
-}
 
-/// Cancel after any operation fails: explicit SDK transactions can retain partial
-/// statement writes after an error, so a failed transaction must not be committed.
-#[async_trait]
-pub trait UserRepositoryTransaction: UserRepository {
-    async fn commit(self: Box<Self>) -> Result<(), UserRepositoryError>;
-    async fn cancel(self: Box<Self>) -> Result<(), UserRepositoryError>;
-}
-
-/// Transaction creation is separate so a transactional repository cannot open nested transactions.
-#[async_trait]
-pub trait TransactionalUserRepository: UserRepository {
-    /// All reads and writes through the result share one tenant-scoped transaction.
-    /// Reads use snapshot isolation. Write a selected user (for example, synchronize its profile)
-    /// to detect concurrent changes to that user or its identities at commit.
-    /// Email lookup result sets are not locked.
     async fn begin_transaction(
         &self,
         tenant_id: TenantId,
     ) -> Result<Box<dyn UserRepositoryTransaction>, UserRepositoryError>;
 }
 
-#[derive(Delegate)]
-#[delegate(UserRepository, target = "repository")]
-pub struct UserTransaction<T: UserRepository> {
-    pub(crate) repository: T,
+/// Cancel after any operation fails: explicit SDK transactions can retain partial
+/// statement writes after an error, so a failed transaction must not be committed.
+#[cfg_attr(feature = "mock", mockall::automock)]
+#[async_trait]
+pub trait UserRepositoryTransaction: Send + Sync {
+    /// Create a new active user. Email addresses are case-insensitively unique across all statuses.
+    async fn create(&self, profile: Profile) -> Result<User, UserRepositoryError>;
+
+    /// Fetch the current details about a user
+    async fn get(&self, id: UserId) -> Result<Option<User>, UserRepositoryError>;
+
+    /// Find a user based on their current OIDC identity
+    async fn find_by_identity(
+        &self,
+        identity: &OIDCInfo,
+    ) -> Result<Option<User>, UserRepositoryError>;
+
+    /// Case-insensitive lookup across all statuses, including unverified cached emails.
+    /// Uses the current snapshot; concurrent changes to the matching set are permitted.
+    async fn find_by_email(&self, email: &str) -> Result<Option<User>, UserRepositoryError>;
+
+    /// Create an external identity mapping. This is a strict insert: an existing mapping,
+    /// including one with the same owner, returns IdentityConflict. The database enforces
+    /// one owner per (issuer, subject), one subject per (user, issuer), and owner existence.
+    async fn create_identity(
+        &self,
+        user_id: UserId,
+        identity: OIDCInfo,
+    ) -> Result<UserIdentity, UserRepositoryError>;
+
+    /// Replaces the cached profile data for a User.
+    async fn update_profile(
+        &self,
+        id: UserId,
+        profile: Profile,
+    ) -> Result<User, UserRepositoryError>;
+
+    /// Changes administrative status of a user.
+    async fn update_status(
+        &self,
+        id: UserId,
+        status: UserStatus,
+    ) -> Result<User, UserRepositoryError>;
+
+    /// Explicit deletion removes the user's identity mappings atomically.
+    async fn delete(&self, id: UserId) -> Result<Option<User>, UserRepositoryError>;
+
+    /// Commit the transaction
+    async fn commit(self: Box<Self>) -> Result<(), UserRepositoryError>;
+
+    /// Cancel the transaction
+    async fn cancel(self: Box<Self>) -> Result<(), UserRepositoryError>;
 }

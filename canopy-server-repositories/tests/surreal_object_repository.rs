@@ -78,7 +78,7 @@ async fn fixture() -> (
             .check()
             .expect("initialize tenant schema");
     }
-    let db = client.client(TENANT_ID, "app").await.unwrap();
+    let db = Arc::clone(&client.client(TENANT_ID, "app").await.unwrap());
 
     // The repository keeps one handle; the raw handle lets tests perform
     // writes the trait does not express.

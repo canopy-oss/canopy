@@ -24,6 +24,7 @@ pub struct SurrealTenant {
 
 #[derive(Debug, Clone, SurrealValue)]
 pub enum SurrealAuthConfig {
+    Disabled,
     Oidc(SurrealTenantOidcConfig),
 }
 
@@ -32,15 +33,20 @@ pub struct SurrealTenantOidcConfig {
     pub issuer_url: String,
     pub client_id: String,
     pub client_secret: String,
+    pub redirect_uri: String,
+    pub max_age_seconds: Option<u64>,
 }
 
 impl From<AuthConfig> for SurrealAuthConfig {
     fn from(value: AuthConfig) -> Self {
         match value {
+            AuthConfig::Disabled => Self::Disabled,
             AuthConfig::Oidc(config) => Self::Oidc(SurrealTenantOidcConfig {
                 issuer_url: config.issuer_url,
                 client_id: config.client_id,
                 client_secret: config.client_secret,
+                redirect_uri: config.redirect_uri,
+                max_age_seconds: config.max_age_seconds,
             }),
         }
     }
@@ -49,10 +55,13 @@ impl From<AuthConfig> for SurrealAuthConfig {
 impl From<SurrealAuthConfig> for AuthConfig {
     fn from(value: SurrealAuthConfig) -> Self {
         match value {
+            SurrealAuthConfig::Disabled => Self::Disabled,
             SurrealAuthConfig::Oidc(config) => Self::Oidc(TenantOidcConfig {
                 issuer_url: config.issuer_url,
                 client_id: config.client_id,
                 client_secret: config.client_secret,
+                redirect_uri: config.redirect_uri,
+                max_age_seconds: config.max_age_seconds,
             }),
         }
     }

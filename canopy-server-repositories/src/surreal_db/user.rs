@@ -1,20 +1,17 @@
-use anyhow::anyhow;
 use async_trait::async_trait;
 use chrono::Utc;
-use surrealdb::types::{QueryError, RecordId, SurrealValue, Value};
+use surrealdb::types::{QueryError, SurrealValue, Value};
 
 use crate::{
-    surreal_db::{
-        SurrealClientPool,
-        query::{ClientQuery, SurrealQuery, TransactionQuery},
-    },
+    surreal_db::{ClientQuery, SurrealClientPool, TransactionQuery},
     tenant::TenantId,
     users::{
-        OIDCInfo, Profile, TransactionalUserRepository, User, UserId, UserIdentity, UserIdentityId,
-        UserRepository, UserRepositoryError, UserRepositoryTransaction, UserStatus,
-        UserTransaction,
+        OIDCInfo, Profile, User, UserId, UserIdentity, UserIdentityId, UserRepository,
+        UserRepositoryError, UserRepositoryTransaction, UserStatus,
     },
 };
+
+mod queries;
 
 impl From<surrealdb::Error> for UserRepositoryError {
     fn from(value: surrealdb::Error) -> Self {
@@ -160,153 +157,6 @@ impl From<SurrealIdentity> for UserIdentity {
     }
 }
 
-/// All persistence logic is shared by regular and transaction-backed repositories.
-struct UserRepositoryInner<Q> {
-    query: Q,
-    tenant_id: TenantId,
-}
-
-impl<Q: SurrealQuery> UserRepositoryInner<Q> {
-    fn check_tenant(&self, tenant_id: TenantId) -> Result<(), UserRepositoryError> {
-        if tenant_id != self.tenant_id {
-            return Err(UserRepositoryError::EngineError(anyhow!(
-                "transaction belongs to tenant {}, not {tenant_id}",
-                self.tenant_id
-            )));
-        }
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl<Q: SurrealQuery> UserRepository for UserRepositoryInner<Q> {
-    async fn create(
-        &self,
-        tenant_id: TenantId,
-        profile: Profile,
-    ) -> Result<User, UserRepositoryError> {
-        self.check_tenant(tenant_id)?;
-        let stored: Option<SurrealUser> = self
-            .query
-            .create("user")
-            .content(SurrealProfile::from(profile))
-            .await?;
-        Ok(stored
-            .ok_or_else(|| {
-                UserRepositoryError::EngineError(anyhow!("expected inserted user, received None"))
-            })?
-            .into())
-    }
-
-    async fn get(
-        &self,
-        tenant_id: TenantId,
-        id: UserId,
-    ) -> Result<Option<User>, UserRepositoryError> {
-        self.check_tenant(tenant_id)?;
-        let stored: Option<SurrealUser> = self.query.select(RecordId::from(id)).await?;
-        Ok(stored.map(Into::into))
-    }
-
-    async fn find_by_identity(
-        &self,
-        tenant_id: TenantId,
-        identity: &OIDCInfo,
-    ) -> Result<Option<User>, UserRepositoryError> {
-        self.check_tenant(tenant_id)?;
-        let mut response = self
-            .query
-            .query("SELECT VALUE user.* FROM ONLY user_identity WHERE issuer = $issuer AND subject = $subject LIMIT 1")
-            .bind(("issuer", identity.issuer.clone()))
-            .bind(("subject", identity.subject.clone()))
-            .await?
-            .check()?;
-        let stored: Option<SurrealUser> = response.take(0)?;
-        Ok(stored.map(Into::into))
-    }
-
-    async fn find_by_email(
-        &self,
-        tenant_id: TenantId,
-        email: &str,
-    ) -> Result<Option<User>, UserRepositoryError> {
-        self.check_tenant(tenant_id)?;
-        let mut response = self
-            .query
-            .query("SELECT * FROM user WHERE email_key = string::lowercase($email)")
-            .bind(("email", email.to_owned()))
-            .await?
-            .check()?;
-        let stored: Vec<SurrealUser> = response.take(0)?;
-        Ok(stored.into_iter().next().map(Into::into))
-    }
-
-    async fn create_identity(
-        &self,
-        tenant_id: TenantId,
-        user_id: UserId,
-        identity: OIDCInfo,
-    ) -> Result<UserIdentity, UserRepositoryError> {
-        self.check_tenant(tenant_id)?;
-
-        let stored: Option<SurrealIdentity> = self
-            .query
-            .create("user_identity")
-            .content(NewSurrealIdentity {
-                user: user_id,
-                issuer: identity.issuer,
-                subject: identity.subject,
-            })
-            .await?;
-
-        Ok(stored
-            .ok_or_else(|| UserRepositoryError::EngineError(anyhow!("expected identity mapping")))?
-            .into())
-    }
-
-    async fn update_profile(
-        &self,
-        tenant_id: TenantId,
-        id: UserId,
-        profile: Profile,
-    ) -> Result<User, UserRepositoryError> {
-        self.check_tenant(tenant_id)?;
-        let stored: Option<SurrealUser> = self
-            .query
-            .update(RecordId::from(id))
-            .merge(SurrealProfile::from(profile))
-            .await?;
-        Ok(stored.ok_or(UserRepositoryError::NotFound)?.into())
-    }
-
-    async fn update_status(
-        &self,
-        tenant_id: TenantId,
-        id: UserId,
-        status: UserStatus,
-    ) -> Result<User, UserRepositoryError> {
-        self.check_tenant(tenant_id)?;
-        let stored: Option<SurrealUser> = self
-            .query
-            .update(RecordId::from(id))
-            .merge(SurrealStatusUpdate {
-                status: status.into(),
-            })
-            .await?;
-        Ok(stored.ok_or(UserRepositoryError::NotFound)?.into())
-    }
-
-    async fn delete(
-        &self,
-        tenant_id: TenantId,
-        id: UserId,
-    ) -> Result<Option<User>, UserRepositoryError> {
-        self.check_tenant(tenant_id)?;
-        let stored: Option<SurrealUser> = self.query.delete(RecordId::from(id)).await?;
-        Ok(stored.map(Into::into))
-    }
-}
-
 pub struct SurrealUserRepository {
     db: SurrealClientPool,
 }
@@ -316,15 +166,21 @@ impl SurrealUserRepository {
         Self { db }
     }
 
-    async fn inner(
+    async fn get_db(&self, tenant_id: TenantId) -> Result<ClientQuery, UserRepositoryError> {
+        self.db
+            .client(&tenant_id.to_string(), "app")
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn get_transaction(
         &self,
         tenant_id: TenantId,
-    ) -> Result<UserRepositoryInner<ClientQuery>, UserRepositoryError> {
-        let client = self.db.client(&tenant_id.to_string(), "app").await?;
-        Ok(UserRepositoryInner {
-            query: ClientQuery(client.as_ref().clone()),
-            tenant_id,
-        })
+    ) -> Result<TransactionQuery, UserRepositoryError> {
+        self.db
+            .transaction(&tenant_id.to_string(), "app")
+            .await
+            .map_err(Into::into)
     }
 }
 
@@ -335,70 +191,58 @@ impl UserRepository for SurrealUserRepository {
         tenant_id: TenantId,
         profile: Profile,
     ) -> Result<User, UserRepositoryError> {
-        self.inner(tenant_id)
-            .await?
-            .create(tenant_id, profile)
-            .await
+        queries::create(&self.get_db(tenant_id).await?, profile).await
     }
+
     async fn get(
         &self,
         tenant_id: TenantId,
         id: UserId,
     ) -> Result<Option<User>, UserRepositoryError> {
-        self.inner(tenant_id).await?.get(tenant_id, id).await
+        queries::get(&self.get_db(tenant_id).await?, id).await
     }
+
     async fn find_by_identity(
         &self,
         tenant_id: TenantId,
         identity: &OIDCInfo,
     ) -> Result<Option<User>, UserRepositoryError> {
-        self.inner(tenant_id)
-            .await?
-            .find_by_identity(tenant_id, identity)
-            .await
+        queries::find_by_identity(&self.get_db(tenant_id).await?, identity).await
     }
+
     async fn find_by_email(
         &self,
         tenant_id: TenantId,
         email: &str,
     ) -> Result<Option<User>, UserRepositoryError> {
-        self.inner(tenant_id)
-            .await?
-            .find_by_email(tenant_id, email)
-            .await
+        queries::find_by_email(&self.get_db(tenant_id).await?, email).await
     }
+
     async fn create_identity(
         &self,
         tenant_id: TenantId,
         user_id: UserId,
         identity: OIDCInfo,
     ) -> Result<UserIdentity, UserRepositoryError> {
-        self.inner(tenant_id)
-            .await?
-            .create_identity(tenant_id, user_id, identity)
-            .await
+        queries::create_identity(&self.get_db(tenant_id).await?, user_id, identity).await
     }
+
     async fn update_profile(
         &self,
         tenant_id: TenantId,
         id: UserId,
         profile: Profile,
     ) -> Result<User, UserRepositoryError> {
-        self.inner(tenant_id)
-            .await?
-            .update_profile(tenant_id, id, profile)
-            .await
+        queries::update_profile(&self.get_db(tenant_id).await?, id, profile).await
     }
+
     async fn update_status(
         &self,
         tenant_id: TenantId,
         id: UserId,
         status: UserStatus,
     ) -> Result<User, UserRepositoryError> {
-        self.inner(tenant_id)
-            .await?
-            .update_status(tenant_id, id, status)
-            .await
+        queries::update_status(&self.get_db(tenant_id).await?, id, status).await
     }
 
     async fn delete(
@@ -406,38 +250,90 @@ impl UserRepository for SurrealUserRepository {
         tenant_id: TenantId,
         id: UserId,
     ) -> Result<Option<User>, UserRepositoryError> {
-        self.inner(tenant_id).await?.delete(tenant_id, id).await
+        queries::delete(&self.get_db(tenant_id).await?, id).await
     }
-}
 
-#[async_trait]
-impl TransactionalUserRepository for SurrealUserRepository {
     async fn begin_transaction(
         &self,
         tenant_id: TenantId,
     ) -> Result<Box<dyn UserRepositoryTransaction>, UserRepositoryError> {
-        let client = self.db.client(&tenant_id.to_string(), "app").await?;
-        // Surreal::clone creates a dedicated session. Dropping its owned client schedules
-        // detach, which cancels this session's open transactions without affecting the pool.
-        let tx = client.as_ref().clone().begin().await?;
-        Ok(Box::new(UserTransaction {
-            repository: UserRepositoryInner {
-                query: TransactionQuery(tx),
-                tenant_id,
-            },
-        }))
+        self.get_transaction(tenant_id).await.map(|q| {
+            Box::new(SurrealUserTransaction { query: q }) as Box<dyn UserRepositoryTransaction>
+        })
     }
 }
 
+pub struct SurrealUserTransaction {
+    query: TransactionQuery,
+}
+
 #[async_trait]
-impl UserRepositoryTransaction for UserTransaction<UserRepositoryInner<TransactionQuery>> {
+impl UserRepositoryTransaction for SurrealUserTransaction {
+    /// Create a new active user. Email addresses are case-insensitively unique across all statuses.
+    async fn create(&self, profile: Profile) -> Result<User, UserRepositoryError> {
+        queries::create(&self.query, profile).await
+    }
+
+    /// Fetch the current details about a user
+    async fn get(&self, id: UserId) -> Result<Option<User>, UserRepositoryError> {
+        queries::get(&self.query, id).await
+    }
+
+    /// Find a user based on their current OIDC identity
+    async fn find_by_identity(
+        &self,
+        identity: &OIDCInfo,
+    ) -> Result<Option<User>, UserRepositoryError> {
+        queries::find_by_identity(&self.query, identity).await
+    }
+
+    /// Case-insensitive lookup across all statuses, including unverified cached emails.
+    /// Uses the current snapshot; concurrent changes to the matching set are permitted.
+    async fn find_by_email(&self, email: &str) -> Result<Option<User>, UserRepositoryError> {
+        queries::find_by_email(&self.query, email).await
+    }
+
+    /// Create an external identity mapping. This is a strict insert: an existing mapping,
+    /// including one with the same owner, returns IdentityConflict. The database enforces
+    /// one owner per (issuer, subject), one subject per (user, issuer), and owner existence.
+    async fn create_identity(
+        &self,
+        user_id: UserId,
+        identity: OIDCInfo,
+    ) -> Result<UserIdentity, UserRepositoryError> {
+        queries::create_identity(&self.query, user_id, identity).await
+    }
+
+    /// Replaces the cached profile data for a User.
+    async fn update_profile(
+        &self,
+        id: UserId,
+        profile: Profile,
+    ) -> Result<User, UserRepositoryError> {
+        queries::update_profile(&self.query, id, profile).await
+    }
+
+    /// Changes administrative status of a user.
+    async fn update_status(
+        &self,
+        id: UserId,
+        status: UserStatus,
+    ) -> Result<User, UserRepositoryError> {
+        queries::update_status(&self.query, id, status).await
+    }
+
+    /// Explicit deletion removes the user's identity mappings atomically.
+    async fn delete(&self, id: UserId) -> Result<Option<User>, UserRepositoryError> {
+        queries::delete(&self.query, id).await
+    }
+
     async fn commit(self: Box<Self>) -> Result<(), UserRepositoryError> {
-        self.repository.query.0.commit().await?;
+        self.query.commit().await?;
         Ok(())
     }
 
     async fn cancel(self: Box<Self>) -> Result<(), UserRepositoryError> {
-        self.repository.query.0.cancel().await?;
+        self.query.cancel().await?;
         Ok(())
     }
 }
