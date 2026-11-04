@@ -222,3 +222,9 @@ or a transport error back over the plugin's message channel. Host components can
 also obtain `SharedHostRpcClient` from context and call the same backend directly.
 Payloads must be JSON-compatible; browser objects are not supported across the
 HTTP boundary. Request deadlines and automatic reconnection are not implemented.
+
+The Canopy host must run as the top-level window. Host HTML responses include
+`Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`.
+Plugin pages retain their existing framing and sandbox policies. Plugins connect directly to `window.top()` and do
+not install child request listeners. The host's persistent handshake listener
+creates a separate request callback for each accepted message port.

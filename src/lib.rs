@@ -32,7 +32,18 @@ pub async fn router() -> anyhow::Result<axum::Router> {
 
 #[cfg(feature = "server")]
 fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
+    use axum::http::{HeaderValue, header};
+    use tower_http::set_header::SetResponseHeaderLayer;
+
     router
+        .layer(SetResponseHeaderLayer::appending(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("frame-ancestors 'none'"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
         .merge(routes::plugin::router(state.plugins))
         .merge(routes::runtime::router())
         .layer(axum::Extension(state.auth))

@@ -29,7 +29,7 @@ pub fn launch(app: fn() -> Element) {
 
     let window = web_sys::window().expect("app must be launched from a valid window");
 
-    let host_rpc_client = CanopyRpcHandler::new(HostRequestBus, Default::default());
+    let host_rpc_client = CanopyRpcHandler::new(HostRequestBus);
 
     let inbound_rpc_request_connection = PluginInboundRequestHandler::listen(window)
         .expect("failed to initialize plugin rpc request handler");

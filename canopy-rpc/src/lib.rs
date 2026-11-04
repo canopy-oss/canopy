@@ -57,10 +57,6 @@ pub struct RpcResponse {
     pub data: Value,
 }
 
-pub trait RequestMiddleware: 'static + Sync + Send {
-    fn process(&self, request: RpcRequest) -> Result<RpcRequest, String>;
-}
-
 #[allow(async_fn_in_trait)]
 pub trait RpcOutboundConnection: 'static + Sync + Send {
     async fn send_request(&self, data: RpcRequest) -> Result<RpcResponse, RpcError>;
@@ -101,7 +97,6 @@ impl Drop for ConnectionLoopHandle {
 #[derive(Clone)]
 pub struct CanopyRpcHandler<O: RpcOutboundConnection + Clone> {
     inbound_connections: Arc<Mutex<HashMap<String, ConnectionLoopHandle>>>,
-    middleware: Vec<Arc<dyn RequestMiddleware>>,
     outbound_connection: O,
 }
 
@@ -109,10 +104,9 @@ impl<O> CanopyRpcHandler<O>
 where
     O: RpcOutboundConnection + Clone,
 {
-    pub fn new(outbound_connection: O, middleware: Vec<Arc<dyn RequestMiddleware>>) -> Self {
+    pub fn new(outbound_connection: O) -> Self {
         Self {
             inbound_connections: Default::default(),
-            middleware,
             outbound_connection,
         }
     }
@@ -126,7 +120,6 @@ where
         let local_handle = handle.clone();
 
         let outbound = self.outbound_connection.clone();
-        let middleware = self.middleware.clone();
 
         let connections_clone = self.inbound_connections.clone();
         let mut connections = self.inbound_connections.lock().unwrap();
@@ -135,14 +128,9 @@ where
         let connection_id = id.clone();
 
         wasm_bindgen_futures::spawn_local(async move {
-            while let Some((mut request, on_complete)) = connection.next_request().await {
+            while let Some((request, on_complete)) = connection.next_request().await {
                 if local_handle.is_aborted() {
                     return;
-                }
-
-                // Apply middleware
-                for m in &middleware {
-                    request = m.process(request).unwrap();
                 }
 
                 let outbound = outbound.clone();

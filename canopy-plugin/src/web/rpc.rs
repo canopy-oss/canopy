@@ -41,18 +41,18 @@ pub struct PluginUpstreamRpcConnection {
 }
 
 impl PluginUpstreamRpcConnection {
-    /// Implements a handshake between a plugin sitting in an iFrame and the plugin's host over a
+    /// Implements a handshake between a plugin sitting in an iFrame and the main host over a
     /// message channel.
-    pub async fn connect(parent_window: Window) -> Result<Self, RpcError> {
+    pub async fn connect(host_window: Window) -> Result<Self, RpcError> {
         let channel = MessageChannel::new()?;
 
         let host_response_port = channel.port1();
         let host_receiver_port = channel.port2();
 
-        // Do a handshake between the plugin window and the parent window.
-        // The plugin window posts a message to the parent window letting it
+        // Do a handshake between the plugin window and the host window.
+        // The plugin window posts a message to the host window letting it
         // know that it wishes to connect and provides a connection id.
-        // Then the parent responds back with an ack letting the plugin
+        // Then the host responds back with an ack letting the plugin
         // know it is ready to process requests.
 
         let connection_id = Uuid::new_v4();
@@ -90,7 +90,7 @@ impl PluginUpstreamRpcConnection {
             } else {
                 let _ = sender
                     .send(Err(RpcError::Transport(anyhow!(
-                        "request to connect plugin rejected by parent window"
+                        "request to connect plugin rejected by host window"
                     ))))
                     .inspect_err(|e| {
                         error!(?e, "failed to report connected plugin load status");
@@ -105,10 +105,10 @@ impl PluginUpstreamRpcConnection {
         let transfer_array = Array::new();
         transfer_array.push(&host_receiver_port);
 
-        // Post the request to the parent to let them know we want to connect.
+        // Post the request to the host to let it know we want to connect.
         // TODO: In the future this should include some sort of secret provided via the
-        // URL by the parent.
-        parent_window.post_message_with_transfer(
+        // URL by the host.
+        host_window.post_message_with_transfer(
             &serde_wasm_bindgen::to_value(&connection_request)?,
             "*",
             &transfer_array,
@@ -184,48 +184,7 @@ impl PluginInboundRequestHandler {
     pub fn listen(window: Window) -> Result<Self, RpcError> {
         let (sender, receiver) = channel::mpsc::unbounded();
 
-        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-            let Ok(request) = serde_wasm_bindgen::from_value::<RpcRequest>(event.data())
-                .inspect_err(|e| warn!(?e, "unable to parse request"))
-            else {
-                return;
-            };
-
-            let Some(response_port) = event
-                .target()
-                .and_then(|t| t.dyn_into::<MessagePort>().ok())
-            else {
-                warn!("unable to acquire response port for request, dropping");
-                return;
-            };
-
-            let (response_sender, response_receiver) = channel::oneshot::channel::<RpcResponse>();
-
-            if let Err(e) = sender.unbounded_send((request, response_sender)) {
-                warn!(?e, "failed to send request to request handler");
-            }
-
-            wasm_bindgen_futures::spawn_local(async move {
-                let Ok(response) = response_receiver
-                    .await
-                    .inspect_err(|e| warn!(?e, "no response for request"))
-                else {
-                    return;
-                };
-
-                let Ok(response_value) = serde_wasm_bindgen::to_value(&response)
-                    .inspect_err(|e| warn!(?e, "unable to encode response"))
-                else {
-                    return;
-                };
-
-                if let Err(e) = response_port.post_message(&response_value) {
-                    warn!(?e, "failed to post response to message port")
-                }
-            });
-        });
-
-        let on_handshake = Closure::once(move |event: web_sys::MessageEvent| {
+        let on_handshake = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             let Ok(request_open) =
                 serde_wasm_bindgen::from_value::<PluginConnectionOpen>(event.data())
                     .inspect_err(|e| warn!(?e, "received non-open message"))
@@ -237,6 +196,50 @@ impl PluginInboundRequestHandler {
                 warn!("invalid handshake packet did not contain port");
                 return;
             };
+
+            let sender = sender.clone();
+
+            let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+                let Ok(request) = serde_wasm_bindgen::from_value::<RpcRequest>(event.data())
+                    .inspect_err(|e| warn!(?e, "unable to parse request"))
+                else {
+                    return;
+                };
+
+                let Some(response_port) = event
+                    .target()
+                    .and_then(|t| t.dyn_into::<MessagePort>().ok())
+                else {
+                    warn!("unable to acquire response port for request, dropping");
+                    return;
+                };
+
+                let (response_sender, response_receiver) =
+                    channel::oneshot::channel::<RpcResponse>();
+
+                if let Err(e) = sender.unbounded_send((request, response_sender)) {
+                    warn!(?e, "failed to send request to request handler");
+                }
+
+                wasm_bindgen_futures::spawn_local(async move {
+                    let Ok(response) = response_receiver
+                        .await
+                        .inspect_err(|e| warn!(?e, "no response for request"))
+                    else {
+                        return;
+                    };
+
+                    let Ok(response_value) = serde_wasm_bindgen::to_value(&response)
+                        .inspect_err(|e| warn!(?e, "unable to encode response"))
+                    else {
+                        return;
+                    };
+
+                    if let Err(e) = response_port.post_message(&response_value) {
+                        warn!(?e, "failed to post response to message port")
+                    }
+                });
+            });
 
             let complete_handshake = PluginConnectionEstablish {
                 connection_id: request_open.connection_id,

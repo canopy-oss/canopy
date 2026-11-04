@@ -1,9 +1,4 @@
 #V2
-DEFINE FIELD IF NOT EXISTS range_key ON object TYPE option<string>;
--- Timestamps and revision
-DEFINE FIELD IF NOT EXISTS created_at ON object
-USE NS sys_admin DB tenants;
-\n--\n-- Tenant repository\n--\n\nDEFINE TABLE IF NOT EXISTS tenant SCHEMALESS;
 \n-- Generated tenant identity\nDEFINE FIELD IF NOT EXISTS id ON tenant\n    TYPE uuid\n    DEFAULT rand::uuid();
 \nDEFINE FIELD IF NOT EXISTS slug ON tenant TYPE string\n    ASSERT $value = string::lowercase($value)\n        AND string::len($value) >= 1 AND string::len($value) <= 63\n        AND $value = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 \nDEFINE INDEX IF NOT EXISTS tenant_slug ON tenant FIELDS slug UNIQUE;
@@ -38,11 +33,16 @@ DEFINE INDEX IF NOT EXISTS user_identity_user_issuer ON user_identity\n    FIELD
 \n-- Identity membership changes write the owning user in the same transaction.\n-- A service that synchronizes that user's profile detects competing membership changes\n-- through SurrealDB's ordinary write conflict checking, without separate guard records.\nDEFINE EVENT IF NOT EXISTS user_identity_revision ON user_identity\n    WHEN $event = "CREATE" OR $event = "DELETE"\n    THEN (UPDATE ($before.user ?? $after.user) SET revision += 1);
 \n-- Cascade every identity mapping (including historical issuers) in the user's deletion\n-- transaction. This also applies to deletes issued outside the repository.\nDEFINE EVENT IF NOT EXISTS user_delete_identities ON user\n    WHEN $event = "DELETE" THEN (DELETE user_identity WHERE user = $before.id);
 \n--\n-- Pending login repository\n--\n\nDEFINE TABLE IF NOT EXISTS pending_login SCHEMALESS;
-\n-- Login transaction\nDEFINE FIELD IF NOT EXISTS state ON pending_login TYPE string;
+\n-- Login transaction\nDEFINE FIELD IF NOT EXISTS tenant_id ON pending_login TYPE record<tenant>;
+DEFINE FIELD IF NOT EXISTS state ON pending_login TYPE string;
 DEFINE FIELD IF NOT EXISTS nonce ON pending_login TYPE string;
 DEFINE FIELD IF NOT EXISTS pkce_verifier ON pending_login TYPE string;
 DEFINE FIELD IF NOT EXISTS browser_binding_hash ON pending_login TYPE string;
 DEFINE FIELD IF NOT EXISTS expected_issuer ON pending_login TYPE string;
+DEFINE FIELD IF NOT EXISTS oidc_config_hash ON pending_login TYPE string;
+DEFINE FIELD IF NOT EXISTS redirect_uri ON pending_login TYPE string;
+DEFINE FIELD IF NOT EXISTS max_age_seconds ON pending_login TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS created_at ON pending_login TYPE datetime;
 DEFINE FIELD IF NOT EXISTS return_path ON pending_login TYPE string;
 DEFINE FIELD IF NOT EXISTS expires_at ON pending_login TYPE datetime;
 \n-- One pending login per state\nDEFINE INDEX IF NOT EXISTS pending_login_state\n    ON pending_login\n    FIELDS state\n    UNIQUE;
