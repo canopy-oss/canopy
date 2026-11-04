@@ -30,17 +30,21 @@ pub struct LoginResponse {
 #[get("/api/auth/callback", auth: Extension<Arc<AuthService>>, query: Query<CallbackQuery>, cookies: CookieJar)]
 pub async fn oidc_callback() -> Result<Response, HttpError> {
     let context = FullstackContext::current().ok_or_else(AuthHttpError::unavailable)?;
+
     context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+
     context.add_response_header(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
 
     let request = CallbackHttpRequest::try_from((query.0, cookies))?;
+
     let session = auth
         .callback_tenant(request.tenant_id, request.callback)
         .await
         .map_err(AuthHttpError::from)?;
+
     let response = CallbackHttpResponse::try_from(session)?;
 
     Ok(response.0)
@@ -48,7 +52,7 @@ pub async fn oidc_callback() -> Result<Response, HttpError> {
 
 /// Start login, then navigate the browser to the returned authorization URL.
 /// Dioxus serializes HttpError as JSON containing `code` and `message`.
-#[post("/api/auth/{tenant_slug}/login", auth: Extension<Arc<AuthService>>)]
+#[post("/api/auth/login?tenant_slug", auth: Extension<Arc<AuthService>>)]
 pub async fn login_tenant(tenant_slug: String) -> Result<LoginResponse, HttpError> {
     let context = FullstackContext::current().ok_or_else(AuthHttpError::unavailable)?;
     context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
