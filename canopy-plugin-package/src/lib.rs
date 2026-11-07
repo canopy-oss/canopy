@@ -21,6 +21,7 @@ pub const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 pub const MAX_LAYER_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_EXTRACTED_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 10_000;
+pub const SERVER_COMPONENT_PATH: &str = "_server/plugin.wasm";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +34,7 @@ pub struct PluginConfig {
     pub runtime: String,
     pub asset_base_path: String,
     pub entrypoint: Entrypoint,
+    pub server_component: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -74,7 +76,27 @@ impl PluginConfig {
             self.entrypoint.module.ends_with(".js") && self.entrypoint.wasm.ends_with(".wasm"),
             "invalid browser entrypoints"
         );
+        ensure!(
+            !self.entrypoint.module.starts_with("_server/")
+                && !self.entrypoint.wasm.starts_with("_server/"),
+            "browser entrypoints cannot use the server directory"
+        );
+        ensure!(
+            self.server_component == SERVER_COMPONENT_PATH,
+            "invalid server component path"
+        );
+
         Ok(())
+    }
+
+    pub fn required_files(&self) -> impl Iterator<Item = &str> {
+        [
+            "index.html",
+            self.entrypoint.module.as_str(),
+            self.entrypoint.wasm.as_str(),
+        ]
+        .into_iter()
+        .chain(std::iter::once(self.server_component.as_str()))
     }
 }
 
@@ -196,6 +218,7 @@ mod tests {
             ("assets/style.css", "body {}"),
             ("assets/snippets/bootstrap.js", "export const ready = true;"),
             ("index.html", "<html><body>Plugin</body></html>"),
+            (SERVER_COMPONENT_PATH, "component"),
         ] {
             std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
             std::fs::write(root.join(name), content).unwrap();
@@ -211,6 +234,7 @@ mod tests {
                 module: "assets/app.js".into(),
                 wasm: "assets/app.wasm".into(),
             },
+            server_component: SERVER_COMPONENT_PATH.into(),
         }
     }
     #[test]
@@ -236,7 +260,7 @@ mod tests {
             MAX_EXTRACTED_BYTES,
         )
         .unwrap();
-        assert_eq!(files.len(), 5);
+        assert_eq!(files.len(), 6);
         assert!(files.contains_key("index.html"));
         assert!(files.contains_key("assets/style.css"));
         assert_eq!(
@@ -249,6 +273,59 @@ mod tests {
         );
         assert!(layout::build(&public, &config, &first).is_err());
     }
+    #[test]
+    fn declared_server_component_is_required_and_uses_a_reserved_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let public = temp.path().join("public");
+        let mut config = fixture(&public);
+        std::fs::remove_file(public.join(SERVER_COMPONENT_PATH)).unwrap();
+        let browser_layer = temp.path().join("browser-only.tar.gz");
+        let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
+            std::fs::File::create(&browser_layer).unwrap(),
+            flate2::Compression::default(),
+        ));
+        for path in config
+            .required_files()
+            .filter(|path| *path != SERVER_COMPONENT_PATH)
+        {
+            archive
+                .append_path_with_name(public.join(path), path)
+                .unwrap();
+        }
+        archive.into_inner().unwrap().finish().unwrap();
+
+        assert!(layout::build(&public, &config, &temp.path().join("missing-server")).is_err());
+        assert!(
+            archive::extract(
+                &browser_layer,
+                &temp.path().join("missing-extracted-server"),
+                &config,
+                MAX_EXTRACTED_BYTES
+            )
+            .is_err()
+        );
+
+        std::fs::create_dir_all(public.join("_server")).unwrap();
+        std::fs::write(public.join(SERVER_COMPONENT_PATH), b"component bytes").unwrap();
+        let server_layout = temp.path().join("server-layout");
+        layout::build(&public, &config, &server_layout).unwrap();
+        let (_, manifest) = layout::read(&server_layout).unwrap();
+        let server_layer = server_layout
+            .join("blobs/sha256")
+            .join(digest_hex(&manifest.layers[0].digest).unwrap());
+        let files = archive::extract(
+            &server_layer,
+            &temp.path().join("server-extracted"),
+            &config,
+            MAX_EXTRACTED_BYTES,
+        )
+        .unwrap();
+        assert!(files.contains_key(SERVER_COMPONENT_PATH));
+
+        config.server_component = "assets/app.wasm".into();
+        assert!(config.validate().is_err());
+    }
+
     #[test]
     fn bundles_without_html_are_rejected() {
         let temp = tempfile::tempdir().unwrap();

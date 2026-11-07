@@ -43,11 +43,7 @@ pub fn pack(public: &Path, config: &PluginConfig, output: &Path) -> Result<()> {
             files.insert(name, entry.into_path());
         }
     }
-    for entry in [
-        "index.html",
-        &config.entrypoint.module,
-        &config.entrypoint.wasm,
-    ] {
+    for entry in config.required_files() {
         ensure!(
             files.contains_key(entry),
             "missing plugin entrypoint: {entry}"
@@ -149,11 +145,7 @@ pub fn extract(
         remaining.len() <= 1024 * 1024 && remaining.iter().all(|b| *b == 0),
         "unexpected trailing archive content"
     );
-    for entry in [
-        "index.html",
-        &config.entrypoint.module,
-        &config.entrypoint.wasm,
-    ] {
+    for entry in config.required_files() {
         ensure!(
             files.contains_key(entry),
             "missing extracted entrypoint: {entry}"

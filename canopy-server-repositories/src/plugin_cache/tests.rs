@@ -7,7 +7,7 @@ use axum::{
     http::{Request, header},
     response::Response,
 };
-use canopy_plugin_package::{Entrypoint, PluginConfig, RUNTIME, layout};
+use canopy_plugin_package::{Entrypoint, PluginConfig, RUNTIME, SERVER_COMPONENT_PATH, layout};
 use std::{
     path::PathBuf,
     sync::{
@@ -71,6 +71,8 @@ fn fixture(directory: &std::path::Path, version: &str, text: &str) -> PathBuf {
         public.join("index.html"),
         format!(r#"<!doctype html><html><head><title>{text}</title></head><body><div id="main"></div><script type="module" src="/plugins/demo/{version}/files/assets/app.js"></script></body></html>"#),
     ).unwrap();
+    std::fs::create_dir_all(public.join("_server")).unwrap();
+    std::fs::write(public.join(SERVER_COMPONENT_PATH), "component").unwrap();
     let config = PluginConfig {
         schema: 1,
         name: "demo".into(),
@@ -82,6 +84,7 @@ fn fixture(directory: &std::path::Path, version: &str, text: &str) -> PathBuf {
             module: "assets/app.js".into(),
             wasm: "assets/app.wasm".into(),
         },
+        server_component: SERVER_COMPONENT_PATH.into(),
     };
     let output = directory.join(format!("layout-{version}-{text}"));
     layout::build(&public, &config, &output).unwrap();

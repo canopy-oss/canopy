@@ -1,38 +1,47 @@
+#[cfg(feature = "web")]
 use canopy_plugin::{PluginRpcClient, web::rpc::RpcError};
+#[cfg(feature = "web")]
 use dioxus::prelude::*;
 
+mod protocol;
+
+#[cfg(feature = "server")]
+mod server;
+
+#[cfg(feature = "web")]
+use protocol::{EchoRequest, EchoResponse};
+
 fn main() {
+    #[cfg(feature = "web")]
     canopy_plugin::launch(App);
 }
 
-#[derive(Debug, serde::Serialize)]
-struct EchoRequest {
-    message: String,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct EchoResponse {
-    message: String,
-}
-
+#[cfg(feature = "web")]
 async fn echo_rpc_call(
     client: &PluginRpcClient,
     request: EchoRequest,
 ) -> Result<EchoResponse, RpcError> {
-    client.send_request(request).await
+    client.send_request("echo", request).await
 }
 
+#[cfg(feature = "web")]
 #[component]
 fn App() -> Element {
     let rpc_client = use_context::<PluginRpcClient>();
     let mut last_result = use_signal(|| None::<String>);
+    let mut message = use_signal(|| "message sent!".to_string());
 
     rsx! {
+        input {
+            aria_label: "Echo message",
+            value: "{message}",
+            oninput: move |event| message.set(event.value()),
+        }
         button {
             onclick: move |_| {
                 let client = rpc_client.clone();
                 async move {
-                    let request = EchoRequest { message: "message sent!".to_string() };
+                    let request = EchoRequest { message: message() };
 
                     match echo_rpc_call(&client, request).await {
                         Ok(response) => {

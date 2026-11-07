@@ -50,6 +50,10 @@ impl PluginService {
     ) -> Result<AssetResponse, PluginServiceError> {
         let document = request.path.is_none();
         let path = request.path.unwrap_or("index.html");
+        if path == "_server" || path.starts_with("_server/") {
+            return Err(PluginServiceError::NotFound);
+        }
+
         let asset = self
             .plugins
             .asset(request.name, request.version, path)

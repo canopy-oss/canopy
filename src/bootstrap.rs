@@ -10,17 +10,9 @@ pub struct HostRequestBus;
 
 impl RpcOutboundConnection for HostRequestBus {
     async fn send_request(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
-        let data = serde_json::to_value(&request)?;
-
-        crate::routes::rpc::request(data)
+        crate::routes::rpc::request(request)
             .await
             .map_err(|error| RpcError::Transport(anyhow!(error.to_string())))
-            .and_then(|v| serde_json::from_value(v).map_err(Into::into))
-            .map(|value| RpcResponse {
-                request_id: request.request_id,
-                code: Some(200),
-                data: value,
-            })
     }
 }
 

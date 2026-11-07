@@ -52,16 +52,17 @@ interface storage {
 }
 
 interface server-plugin-runtime {
-    invoke: async func(name: string, args: string) -> result<string,plugin-error>; 
+    // Arguments and successful results are JSON. Request IDs stay in the host transport.
+    invoke: func(name: string, args: string) -> result<string, plugin-error>;
 
     variant plugin-error {
         invalid-name(string),
         incompatible-args(string),
-        runtime-error(string)
+        runtime-error(string),
     }
 }
 
 world canopy-server-plugin {
     export server-plugin-runtime;
-    import storage;
+    // Storage will be added when the runtime supplies tenant-scoped host bindings.
 }

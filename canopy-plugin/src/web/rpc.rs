@@ -34,6 +34,20 @@ struct PluginConnectionEstablish {
 
 type ActiveRequestCache = Arc<Mutex<HashMap<Uuid, oneshot::Sender<Result<RpcResponse, RpcError>>>>>;
 
+struct PendingRequest {
+    request_id: Uuid,
+    active_requests: ActiveRequestCache,
+}
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        self.active_requests
+            .lock()
+            .unwrap()
+            .remove(&self.request_id);
+    }
+}
+
 #[derive(Clone)]
 pub struct PluginUpstreamRpcConnection {
     upstream_connection: MessagePort,
@@ -160,14 +174,17 @@ impl PluginUpstreamRpcConnection {
 
 impl RpcOutboundConnection for PluginUpstreamRpcConnection {
     async fn send_request(&self, data: RpcRequest) -> Result<RpcResponse, RpcError> {
+        let request = serde_wasm_bindgen::to_value(&data)?;
         let (sender, receiver) = oneshot::channel();
 
         self.active_requests
             .lock()
             .unwrap()
             .insert(data.request_id, sender);
-
-        let request = serde_wasm_bindgen::to_value(&data)?;
+        let _pending = PendingRequest {
+            request_id: data.request_id,
+            active_requests: self.active_requests.clone(),
+        };
 
         self.upstream_connection.post_message(&request)?;
 

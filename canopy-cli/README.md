@@ -1,9 +1,9 @@
 # Canopy plugin tools
 
-Requires Rust, `wasm32-unknown-unknown`, and Dioxus CLI 0.7.x:
+Requires Rust, `wasm32-unknown-unknown` (plus `wasm32-wasip2` for server components), and Dioxus CLI 0.7.x:
 
 ```sh
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32-unknown-unknown wasm32-wasip2
 cargo install dioxus-cli --version 0.7.10 --locked
 cargo install --path canopy-cli
 ```
@@ -25,7 +25,11 @@ The manifest has artifact type `application/vnd.canopy.plugin.v1`, a config of
 type `application/vnd.canopy.plugin.config.v1+json`, and one deterministic
 `application/vnd.oci.image.layer.v1.tar+gzip` browser-asset layer. Config includes
 schema 1, Cargo name/version/description, runtime `canopy-dioxus-web-v1`,
-`asset_base_path`, and `entrypoint.module`/`entrypoint.wasm`.
+`asset_base_path`, and `entrypoint.module`/`entrypoint.wasm`. Every plugin also
+builds a `wasm32-wasip2` server component from the same binary target using its
+`server` feature, packaged at `_server/plugin.wasm` and identified by `server_component`. The
+server component shares the verified OCI layer but is excluded from public
+asset serving.
 
 The builder includes the complete generated public directory: `index.html`,
 JavaScript bootstrap and glue, Wasm, and other assets. Canopy serves the plugin's
@@ -46,7 +50,7 @@ packaging never publish a partial layout.
 `push` verifies the layout and extracted contract, uploads blobs, then publishes
 the manifest. It prints the digest reference. This milestone supports anonymous
 registries, including registries that issue anonymous bearer tokens. Private
-registry credentials and server Wasm are deferred. HTTPS is the default; the
+registry credentials are deferred. HTTPS is the default; the
 explicit `--plain-http` flag is for a development registry.
 
 ORAS can copy the same layout without Canopy:

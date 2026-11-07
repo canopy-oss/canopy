@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Metadata, MetadataCommand, Package, Target, TargetKind};
 
 use crate::BuildArgs;
-use canopy_plugin_package::{PluginConfig, layout};
+use canopy_plugin_package::{PluginConfig, SERVER_COMPONENT_PATH, layout};
 
 struct Project {
     name: String,
@@ -60,6 +60,9 @@ fn build_with_dx(args: &BuildArgs, dx: &Path) -> Result<PathBuf> {
             "--release",
             "--fullstack",
             "false",
+            "--no-default-features",
+            "--features",
+            "web",
             "--package",
         ])
         .arg(&project.name)
@@ -76,8 +79,9 @@ fn build_with_dx(args: &BuildArgs, dx: &Path) -> Result<PathBuf> {
         "dx build failed ({status}); no archive was written"
     );
 
-    println!("Packaging plugin...");
     let entrypoint = crate::package::resolve_entrypoint(&platform_dir, &project.bin)?;
+    let server_component = build_server_component(&project, &public)?;
+    println!("Packaging plugin...");
     let manifest = PluginConfig {
         schema: 1,
         name: project.name,
@@ -86,10 +90,49 @@ fn build_with_dx(args: &BuildArgs, dx: &Path) -> Result<PathBuf> {
         runtime: "canopy-dioxus-web-v1".into(),
         asset_base_path: base_path,
         entrypoint,
+        server_component,
     };
     let digest = layout::build(&public, &manifest, &output)?;
     println!("Manifest {digest}");
     Ok(output)
+}
+
+fn build_server_component(project: &Project, public: &Path) -> Result<String> {
+    println!("Building server component for {}...", project.name);
+    let status = Command::new("cargo")
+        .current_dir(&project.directory)
+        .args([
+            "build",
+            "--release",
+            "--target",
+            "wasm32-wasip2",
+            "--no-default-features",
+            "--features",
+            "server",
+            "--package",
+        ])
+        .arg(&project.name)
+        .arg("--bin")
+        .arg(&project.bin)
+        .arg("--target-dir")
+        .arg(&project.target_directory)
+        .status()
+        .context("build server component; install the wasm32-wasip2 Rust target")?;
+    ensure!(
+        status.success(),
+        "server component build failed ({status}); no archive was written"
+    );
+
+    let source = project
+        .target_directory
+        .join("wasm32-wasip2/release")
+        .join(format!("{}.wasm", project.bin));
+    let destination = public.join(SERVER_COMPONENT_PATH);
+    std::fs::create_dir_all(destination.parent().context("server component parent")?)?;
+    std::fs::copy(&source, &destination)
+        .with_context(|| format!("copy server component {}", source.display()))?;
+
+    Ok(SERVER_COMPONENT_PATH.into())
 }
 
 fn resolve_project(args: &BuildArgs) -> Result<Project> {
@@ -121,6 +164,10 @@ fn resolve_project(args: &BuildArgs) -> Result<Project> {
     let metadata = command.exec().context("read Cargo metadata")?;
     let package = select_package(&metadata, args.package.as_deref(), Some(&manifest))?;
     let target = select_bin(package, args.bin.as_deref())?;
+    ensure!(
+        package.features.contains_key("web") && package.features.contains_key("server"),
+        "plugins must define web and server features"
+    );
     ensure!(
         Path::new(&target.name).components().count() == 1 && !target.name.contains(['/', '\\']),
         "unsupported binary name"
@@ -284,6 +331,9 @@ name = "{name}"
 version.workspace = true
 description.workspace = true
 edition = "2024"
+[features]
+web = []
+server = []
 "#
                 ),
             )
@@ -453,9 +503,10 @@ edition = "2024"
         assert!(!files.contains_key("stale.js"));
         assert!(files.contains_key("index.html"));
         assert!(files.contains_key("assets/app-current.js"));
+        assert!(files.contains_key(SERVER_COMPONENT_PATH));
         assert_eq!(
             std::fs::read_to_string(arguments).unwrap(),
-            "build\n--web\n--release\n--fullstack\nfalse\n--package\nsingle\n--bin\nsingle\n--base-path\n/plugins/single/1.2.3/files\n"
+            "build\n--web\n--release\n--fullstack\nfalse\n--no-default-features\n--features\nweb\n--package\nsingle\n--bin\nsingle\n--base-path\n/plugins/single/1.2.3/files\n"
         );
     }
 

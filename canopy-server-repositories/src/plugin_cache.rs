@@ -108,9 +108,10 @@ fn load_bundle(directory: &Path, expected: &str) -> Result<Record> {
         );
     }
     ensure!(
-        record.files.contains_key("index.html")
-            && record.files.contains_key(&record.config.entrypoint.module)
-            && record.files.contains_key(&record.config.entrypoint.wasm),
+        record
+            .config
+            .required_files()
+            .all(|path| record.files.contains_key(path)),
         "cached entrypoint missing"
     );
     Ok(record)
@@ -331,6 +332,7 @@ impl CachedPluginRepository {
             version: record.config.version.clone(),
             digest: record.digest.clone(),
             asset_base_path: record.config.asset_base_path.clone(),
+            server_component: record.config.server_component.clone(),
         }
     }
 }

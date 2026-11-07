@@ -8,6 +8,7 @@ pub struct PluginMetadata {
     pub version: String,
     pub digest: String,
     pub asset_base_path: String,
+    pub server_component: String,
 }
 
 #[derive(Clone, Debug)]

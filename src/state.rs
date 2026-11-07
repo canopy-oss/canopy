@@ -10,6 +10,7 @@ use canopy_server_repositories::{
 use canopy_services::{
     auth::{AuthService, SessionTokenIssuer, SessionTokenVerifier},
     plugin::PluginService,
+    rpc::RpcService,
     runtime::RuntimeService,
     user::UserService,
 };
@@ -22,6 +23,7 @@ pub struct AppState {
     pub users: Arc<UserService>,
     pub plugins: Arc<PluginService>,
     pub runtime: Arc<RuntimeService>,
+    pub rpc: Arc<RpcService>,
 }
 
 impl AppState {
@@ -39,6 +41,8 @@ impl AppState {
             max_bytes: config.plugin_cache.max_bytes,
         })
         .await?;
+
+        let rpc = Arc::new(RpcService::new(&plugins).await?);
 
         let url =
             std::env::var("CANOPY_SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());
@@ -72,6 +76,7 @@ impl AppState {
             auth: Arc::new(auth),
             sessions,
             users: Arc::new(users),
+            rpc,
             plugins: Arc::new(PluginService::new(
                 Box::new(plugins.clone()),
                 config.public_origin.clone(),

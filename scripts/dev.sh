@@ -11,6 +11,10 @@ if ! rustup target list --installed | grep -qx 'wasm32-unknown-unknown'; then
     echo 'Install the browser target: rustup target add wasm32-unknown-unknown' >&2
     exit 1
 fi
+if ! rustup target list --installed | grep -qx 'wasm32-wasip2'; then
+    echo 'Install the server target: rustup target add wasm32-wasip2' >&2
+    exit 1
+fi
 
 # Job control gives each command its own process group. Forward shutdown to the
 # whole group, including Cargo's compiler and Dioxus subprocesses on macOS/Linux.

@@ -1,4 +1,4 @@
-# OCI browser plugins
+# OCI plugins
 
 Canopy builds a normal release Dioxus web bundle into an OCI artifact. The
 registry distributes it; Canopy downloads, validates, extracts, and serves it
@@ -16,7 +16,7 @@ Prerequisites: Rust, a running Docker daemon with Docker Compose v2 supporting
 `up --wait`, [just](https://just.systems) 1.54 or newer, Dioxus CLI 0.7.x, and the browser target:
 
 ```sh
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32-unknown-unknown wasm32-wasip2
 cargo install dioxus-cli --version 0.7.10 --locked
 ```
 
@@ -53,8 +53,8 @@ CANOPY_CONFIG=canopy.toml dx serve --web --fullstack true --package canopy --bin
 Stop the manual environment with `docker compose down --volumes`. Manual builds
 need a new output layout each time and must respect the cache's immutable-version
 policy described below. Plugin signaling is implemented by the Rust host and
-plugin code. The server does not inject an RPC bridge. Backend Wasm execution is
-not implemented.
+plugin code. The server does not inject an RPC bridge. The package also contains
+hello_world’s server component, executed by Wasmtime for named RPC requests.
 
 ## Configuration
 
@@ -203,28 +203,72 @@ but the portable runtime does not require containerd access or cluster features.
 
 ## RPC request flow
 
-`canopy-rpc` provides `RpcClient<B>` and the `RpcRequestBus` trait, with
-JSON-compatible payloads and typed request/response serialization. The crate has
-no browser or Dioxus dependency.
+`canopy-rpc` defines `RpcRequest { request_id, function, data }` and
+`RpcResponse { request_id, code, data }`. Payloads are JSON-compatible values;
+request IDs correlate concurrent calls. A successful application response has a
+2xx code, a plugin error has a 4xx/5xx code, and a transport failure has no code.
+The Dioxus HTTP endpoint returns this envelope; its HTTP status is independent of
+the application code. The typed client checks the response ID and code before
+deserializing the result.
 
-Plugins use `canopy_plugin::launch(App)` and obtain `SharedRpcClient` from Dioxus
-context. This is an `Rc<RpcClient<PluginRequestBus>>`. The plugin announces it is
-ready, and the host verifies the sender against the root iframe before
-transferring a dedicated `MessagePort`. Plugin requests carry IDs so concurrent
-responses can be matched to their callers; canceled futures release their pending
-entries.
+Plugins use `canopy_plugin::launch(App)` and obtain `PluginRpcClient` from Dioxus
+context. Calling `client.send_request("echo", request).await` sends the envelope
+through a dedicated MessagePort to the browser host. The host forwards it to
+`POST /api/rpc` and relays the response unchanged. Canceled plugin calls release
+their pending entries; transport failures return errors to their callers.
 
-The host forwards every registered plugin request through its shared
-`RpcClient<HostRequestBus>`. `HostRequestBus` invokes the Dioxus HTTP server
-function at `POST /api/rpc`; the backend currently ignores the request payload
-and returns `{"message":"request received"}`. The host sends either that response
-or a transport error back over the plugin's message channel. Host components can
-also obtain `SharedHostRpcClient` from context and call the same backend directly.
-Payloads must be JSON-compatible; browser objects are not supported across the
-HTTP boundary. Request deadlines and automatic reconnection are not implemented.
+The endpoint delegates to `RpcService`, which invokes the configured root plugin.
+The caller chooses a function, not an arbitrary plugin or filesystem path.
+At startup the service reads the server component from the verified plugin cache,
+checks its inventory digest, compiles it once, and retains the component and
+resolved imports for the process lifetime. The root is pinned by manifest digest;
+there is no registry access, disk read, or compilation on the request path.
 
-The Canopy host must run as the top-level window. Host HTML responses include
-`Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`.
-Plugin pages retain their existing framing and sandbox policies. Plugins connect directly to `window.top()` and do
-not install child request listeners. The host's persistent handshake listener
-creates a separate request callback for each accepted message port.
+Every call receives a fresh Wasmtime store and instance. Limits are 16 concurrent
+calls, 10 million fuel units, a five-second execution deadline, 64 MiB per linear
+memory (at most four memories), and 1 MiB JSON arguments/results. Fuel yields let
+the async executor enforce deadlines even during guest computation. WASI does not
+inherit host files, environment, stdio, or network access. Server components are
+limited to 64 MiB before compilation. Compilation and interface validation fail
+startup if a declared component is invalid.
+
+The WIT export is `invoke(name, args) -> result<string, plugin-error>`, with JSON
+arguments/results. Request IDs remain in the host transport. The component uses
+a synchronous WIT export and the host invokes it through Wasmtime's async API.
+The existing storage interface is reserved for future tenant-scoped bindings;
+the RPC world currently imports no application storage. RPC authorization and
+plugin selection beyond the configured root are also future work.
+
+## Building server components
+
+Every plugin defines `web` and `server` Cargo features. The CLI builds the same
+binary target twice: the browser with Dioxus, then the server with:
+
+```sh
+cargo build --bin hello_world --release --target wasm32-wasip2 --no-default-features --features server
+```
+
+Use `canopy-plugin/server` for WIT bindings and implement `CanopyServerPlugin`.
+Export the implementation with `canopy_plugin::canopy_server_plugin!(YourPlugin)`.
+The CLI places the component at `_server/plugin.wasm` in the OCI layer and sets
+`server_component` in the package config. This file participates in package and
+cache integrity validation but cannot be fetched through the public asset route.
+Both client and server entrypoints are required. Packages without a server
+component must be rebuilt.
+
+hello_world builds `src/main.rs` for both targets. Its `server` feature includes
+`src/server.rs`; the browser and server share the echo payload types. Enter a message and click
+**Test RPC Function**; the response
+starts with **Hello from server Wasm! You sent:** and includes the entered text.
+
+Run the backend integration check without Docker after building the component:
+
+```sh
+cargo build --manifest-path plugins/hello_world/Cargo.toml --bin hello_world --release --target wasm32-wasip2 --no-default-features --features server
+cargo test -p canopy --no-default-features --features server live_wasm_rpc_through_oci_cache_and_http -- --ignored
+```
+
+It packages the real component, pulls it through a local test registry, stops the
+registry, reopens the verified disk cache, then checks concurrent HTTP RPC calls,
+function/argument errors, and denial of public access to the server component.
+Use `just dev` for the complete browser, registry, authentication, and server flow.

@@ -1348,6 +1348,7 @@ dependencies = [
  "canopy-plugin",
  "dioxus",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
