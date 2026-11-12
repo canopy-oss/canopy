@@ -1,15 +1,17 @@
 use std::{
     collections::HashMap,
-    path::Path,
     sync::{Arc, Mutex},
 };
 
 use async_trait::async_trait;
-use canopy_plugin_registry::{PluginData, PluginIdentity, PluginSource};
+use canopy_plugin_registry::{PluginData, PluginFilePath, PluginIdentity, PluginSource};
 use futures::StreamExt;
 use tokio::sync::watch;
 
-use crate::{PluginCache, PluginCacheError, PluginStorage, WriteTransaction};
+use crate::{
+    PluginCache, PluginCacheError,
+    storage::{PluginStorage, WriteTransaction},
+};
 
 type FillResult = Result<(), Arc<PluginCacheError>>;
 type FillReceiver = watch::Receiver<Option<FillResult>>;
@@ -77,6 +79,7 @@ where
                 (receiver.clone(), None)
             } else {
                 let (sender, receiver) = watch::channel(None);
+
                 in_flight.insert(plugin.clone(), receiver.clone());
 
                 let completion = FillCompletion {
@@ -95,6 +98,7 @@ where
                 let result = completion.state.fill(&completion.plugin).await;
 
                 completion.result = Some(result.map_err(Arc::new));
+
                 drop(completion);
             });
         }
@@ -136,7 +140,7 @@ where
         let transaction = self.storage.start_write(identity).await?;
 
         while let Some(file) = files.next().await.transpose()? {
-            transaction.write(file.reader, file.path.as_path()).await?;
+            transaction.write(file.reader, &file.path).await?;
         }
 
         transaction.commit().await?;
@@ -156,9 +160,10 @@ where
     async fn open(
         &self,
         plugin: &PluginIdentity,
-        path: &Path,
+        path: &PluginFilePath,
     ) -> Result<Option<Self::Reader>, PluginCacheError> {
         self.ensure_cached(plugin).await?;
+
         Ok(self.inner.storage.open(plugin, path).await?)
     }
 }
