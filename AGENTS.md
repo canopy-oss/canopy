@@ -10,7 +10,12 @@ the result. In particular:
 
 - Separate a completed guard clause from the next operation.
 - Separate database calls and other side effects from the final return value.
-- Keep closely related assignments together, such as updates to one profile.
+- Separate every multiline statement from adjacent statements with a single
+  blank line, including assertions, assignments, chained calls, and struct or
+  collection initializations. Apply this consistently in production code and
+  tests, even when the statements are closely related.
+- Keep closely related single-line assignments together, such as updates to one
+  profile.
 - Keep comments attached to the code they explain; put the separating blank line
   before the comment.
 - Keep short forwarding methods compact. A one-expression body needs no padding.
@@ -30,6 +35,28 @@ Ok(repository
     .await?
     .ok_or(UserRepositoryError::NotFound)?)
 ```
+
+For multiline statements, use spacing like this:
+
+```rust
+let config = Config::new(
+    config_data,
+    CONFIG_MEDIA_TYPE.to_owned(),
+    None,
+);
+
+let manifest = build_manifest(&config);
+
+assert_eq!(
+    manifest.config.media_type,
+    CONFIG_MEDIA_TYPE,
+);
+
+assert_eq!(manifest.layers.len(), 1);
+```
+
+Do not add padding just inside blocks or between arguments of a single statement.
+Keep any leading comment attached to its statement.
 
 Use `rustfmt` for indentation and line wrapping, and preserve these intentional
 blank lines when editing. Format the files being changed rather than introducing

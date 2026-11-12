@@ -52,6 +52,6 @@ members = [
     "canopy-rpc",
     "canopy-services",
     "canopy-server-repositories"
-]
+, "canopy-plugin-cache", "canopy-plugin-registry"]
 
 exclude = ["plugins/hello_world"]

@@ -29,6 +29,28 @@ DEFINE INDEX IF NOT EXISTS object_pk_sk
     UNIQUE;
 
 --
+-- Plugin instance repository
+--
+
+DEFINE TABLE IF NOT EXISTS plugin_instance SCHEMALESS;
+DEFINE FIELD IF NOT EXISTS id ON plugin_instance TYPE uuid DEFAULT rand::uuid::v4();
+DEFINE FIELD IF NOT EXISTS image ON plugin_instance TYPE string;
+DEFINE FIELD IF NOT EXISTS parent ON plugin_instance TYPE option<record<plugin_instance>>;
+DEFINE FIELD IF NOT EXISTS config ON plugin_instance TYPE any;
+DEFINE FIELD IF NOT EXISTS created_at ON plugin_instance
+    TYPE datetime DEFAULT time::now() READONLY;
+DEFINE FIELD IF NOT EXISTS updated_at ON plugin_instance
+    TYPE datetime VALUE time::now();
+
+DEFINE INDEX IF NOT EXISTS plugin_instance_parent ON plugin_instance FIELDS parent;
+
+-- Each child deletion triggers the same event, removing descendants in the
+-- parent's deletion transaction, including deletes issued outside the repository.
+DEFINE EVENT IF NOT EXISTS plugin_instance_delete_children ON plugin_instance
+    WHEN $event = "DELETE"
+    THEN (DELETE plugin_instance WHERE parent = $before.id);
+
+--
 -- User repository
 --
 

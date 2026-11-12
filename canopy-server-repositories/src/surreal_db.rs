@@ -16,6 +16,7 @@ use surrealdb::{
 
 pub mod object_store;
 pub mod pending_login;
+pub mod plugin_instance;
 pub mod tenant;
 pub mod user;
 
@@ -59,6 +60,7 @@ macro_rules! impl_record_id {
 impl_record_id!(crate::users::UserId, "user");
 impl_record_id!(crate::users::UserIdentityId, "user_identity");
 impl_record_id!(crate::tenant::TenantId, "tenant");
+impl_record_id!(crate::plugin_instance::PluginInstanceId, "plugin_instance");
 
 impl SurrealValue for crate::tenant::TenantSlug {
     fn kind_of() -> Kind {
