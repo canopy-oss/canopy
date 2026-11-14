@@ -1,0 +1,36 @@
+:root { font-family: ui-sans-serif, system-ui, sans-serif; color: #253b38; background: #f5f4ef; font-synthesis: none; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 850px; margin: 0 auto; padding: 54px 24px; }
+.eyebrow { font-size: 12px; letter-spacing: .18em; color: #58746c; font-weight: 700; }
+h1 { font-family: Georgia, serif; font-size: clamp(30px, 5vw, 46px); font-weight: 400; max-width: 600px; margin: 16px 0; line-height: 1.13; }
+.intro { color: #68766f; max-width: 560px; line-height: 1.65; }
+.composer { display: flex; gap: 10px; margin: 32px 0; }
+.composer input { min-width: 0; flex: 1; background: white; padding: 15px; border: 1px solid #cbd3cc; border-radius: 8px; font: inherit; }
+button, select { font: inherit; border-radius: 7px; cursor: pointer; }
+button { border: 0; background: #315f4f; color: white; padding: 11px 16px; font-weight: 600; }
+button:disabled { opacity: .45; cursor: default; }
+button:hover:enabled { filter: brightness(.93); }
+input:focus-visible, button:focus-visible, select:focus-visible { outline: 3px solid #afc5b6; outline-offset: 3px; }
+.tasks, .details { background: #fff; border: 1px solid #dde1d9; border-radius: 12px; padding: 22px; }
+h2 { font-size: 16px; margin: 0; }
+.toolbar, .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.toolbar { justify-content: space-between; }
+.controls label, .count { font-size: 12px; color: #748079; }
+select { border: 1px solid #dce2dc; background: #fff; padding: 8px; font-size: 12px; color: inherit; }
+.secondary { background: #edf2ec; color: #315f4f; font-size: 12px; padding: 8px 11px; }
+.delete { background: none; color: #955644; font-size: 12px; padding: 8px 5px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { display: flex; align-items: center; gap: 13px; padding: 17px 0; border-top: 1px solid #eef0ea; }
+li input { width: 19px; height: 19px; accent-color: #315f4f; flex-shrink: 0; }
+.task-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.task-text small { display: block; font-size: 11px; color: #8a938a; margin-top: 5px; }
+.done { text-decoration: line-through; color: #8a938a; }
+.empty { text-align: center; padding: 32px 10px; color: #78867c; font-size: 14px; }
+.empty h3 { font-family: Georgia, serif; font-size: 25px; font-weight: 400; color: #506d5d; }
+.error { background: #fcefe9; color: #914b39; padding: 13px; border-radius: 7px; font-size: 14px; overflow-wrap: anywhere; }
+.details { margin-top: 16px; font-size: 13px; }
+dl { display: grid; grid-template-columns: 80px 1fr; gap: 8px; color: #6c7a70; }
+dd { margin: 0; overflow-wrap: anywhere; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 520px) { main { padding: 28px 15px; } .tasks { padding: 16px; } .controls { gap: 6px; } li { gap: 8px; } button { padding: 11px; } }

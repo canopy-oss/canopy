@@ -5,12 +5,13 @@ use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Metadata, MetadataCommand, Package, Target, TargetKind};
 
 use crate::BuildArgs;
-use canopy_plugin_package::{PluginConfig, SERVER_COMPONENT_PATH, layout};
+use crate::publish::BuildManifest;
+use canopy_plugin_registry::{PluginFilePath, PluginName};
 
 struct Project {
     name: String,
     version: String,
-    description: Option<String>,
+    server: String,
     bin: String,
     directory: PathBuf,
     target_directory: PathBuf,
@@ -24,16 +25,24 @@ fn build_with_dx(args: &BuildArgs, dx: &Path) -> Result<PathBuf> {
     let invocation_dir = std::env::current_dir().context("resolve working directory")?;
     let project = resolve_project(args)?;
     check_dx(dx)?;
-    let base_path = PluginConfig::base_path(&project.name, &project.version);
+    let name = PluginName::new(&args.name)?;
+    let base_path = format!("/plugins/{}/{}/files", name, project.version);
     let output = args.output.as_ref().map_or_else(
         || {
             project
                 .target_directory
-                .join(format!("{}-{}.oci", project.name, project.version))
+                .join(format!("{}-{}.plugin", project.name, project.version))
         },
         |path| invocation_dir.join(path),
     );
+
     let output = crate::paths::normalize(&output)?;
+    ensure!(
+        !output.exists() && !output.is_symlink(),
+        "output directory already exists: {}",
+        output.display()
+    );
+
     // These paths are the Dioxus CLI 0.7 release-web layout. Use Cargo's resolved
     // target directory so CARGO_TARGET_DIR and workspace configuration are honored.
     let platform_dir = project
@@ -44,14 +53,16 @@ fn build_with_dx(args: &BuildArgs, dx: &Path) -> Result<PathBuf> {
     let public = platform_dir.join("public");
     ensure!(
         !output.starts_with(crate::paths::normalize(&public)?),
-        "output archive must be outside the Dioxus public directory"
+        "plugin output must be outside the Dioxus public directory"
     );
+
     clean_public(&project.target_directory, &public)?;
 
     println!(
         "Building {}@{} with Dioxus...",
         project.name, project.version
     );
+
     let status = Command::new(dx)
         .current_dir(&project.directory)
         .args([
@@ -76,63 +87,108 @@ fn build_with_dx(args: &BuildArgs, dx: &Path) -> Result<PathBuf> {
         )?;
     ensure!(
         status.success(),
-        "dx build failed ({status}); no archive was written"
+        "dx build failed ({status}); no plugin directory was written"
     );
 
     let entrypoint = crate::package::resolve_entrypoint(&platform_dir, &project.bin)?;
-    let server_component = build_server_component(&project, &public)?;
-    println!("Packaging plugin...");
-    let manifest = PluginConfig {
-        schema: 1,
-        name: project.name,
+    ensure!(
+        public.join("index.html").is_file(),
+        "browser build is missing index.html"
+    );
+
+    ensure!(
+        public.join(&entrypoint.module).is_file() && public.join(&entrypoint.wasm).is_file(),
+        "browser build is missing its entrypoints"
+    );
+
+    build_server_component(&project, &public)?;
+
+    let manifest = BuildManifest {
+        name: name.to_string(),
         version: project.version,
-        description: project.description,
-        runtime: "canopy-dioxus-web-v1".into(),
-        asset_base_path: base_path,
-        entrypoint,
-        server_component,
     };
-    let digest = layout::build(&public, &manifest, &output)?;
-    println!("Manifest {digest}");
+
+    write_output(&public, &manifest, &output)?;
+
     Ok(output)
 }
 
-fn build_server_component(project: &Project, public: &Path) -> Result<String> {
+fn write_output(public: &Path, manifest: &BuildManifest, output: &Path) -> Result<()> {
+    ensure!(
+        !output.exists() && !output.is_symlink(),
+        "output directory already exists"
+    );
+
+    let parent = output.parent().context("output directory parent")?;
+    std::fs::create_dir_all(parent)?;
+
+    let staging = tempfile::tempdir_in(parent)?;
+    let destination = staging.path().join("files");
+    std::fs::create_dir_all(&destination)?;
+
+    for (path, source) in crate::publish::files(public)? {
+        let target = destination.join(path.as_path());
+        std::fs::create_dir_all(target.parent().context("plugin file parent")?)?;
+        std::fs::copy(source, target)?;
+    }
+
+    std::fs::write(
+        staging.path().join("plugin.json"),
+        serde_json::to_vec_pretty(manifest)?,
+    )?;
+    std::fs::rename(staging.path(), output).context("publish completed plugin directory")?;
+
+    Ok(())
+}
+
+fn build_server_component(project: &Project, public: &Path) -> Result<()> {
     println!("Building server component for {}...", project.name);
+
     let status = Command::new("cargo")
         .current_dir(&project.directory)
         .args([
             "build",
+            "--lib",
             "--release",
             "--target",
-            "wasm32-wasip2",
+            "wasm32-unknown-unknown",
             "--no-default-features",
             "--features",
             "server",
             "--package",
         ])
         .arg(&project.name)
-        .arg("--bin")
-        .arg(&project.bin)
         .arg("--target-dir")
         .arg(&project.target_directory)
         .status()
-        .context("build server component; install the wasm32-wasip2 Rust target")?;
+        .context("build server library; install the wasm32-unknown-unknown Rust target")?;
+
     ensure!(
         status.success(),
-        "server component build failed ({status}); no archive was written"
+        "server build failed ({status}); no plugin directory was written"
     );
 
     let source = project
         .target_directory
-        .join("wasm32-wasip2/release")
-        .join(format!("{}.wasm", project.bin));
-    let destination = public.join(SERVER_COMPONENT_PATH);
-    std::fs::create_dir_all(destination.parent().context("server component parent")?)?;
-    std::fs::copy(&source, &destination)
-        .with_context(|| format!("copy server component {}", source.display()))?;
+        .join("wasm32-unknown-unknown/release")
+        .join(format!("{}.wasm", project.server.replace('-', "_")));
 
-    Ok(SERVER_COMPONENT_PATH.into())
+    let status = Command::new("wasm-tools")
+        .args(["component", "new"])
+        .arg(&source)
+        .arg("-o")
+        .arg(public.join(PluginFilePath::server_module()))
+        .status()
+        .context(
+            "create server component; install wasm-tools with `cargo install wasm-tools --locked`",
+        )?;
+
+    ensure!(
+        status.success(),
+        "server component creation failed ({status})"
+    );
+
+    Ok(())
 }
 
 fn resolve_project(args: &BuildArgs) -> Result<Project> {
@@ -157,6 +213,7 @@ fn resolve_project(args: &BuildArgs) -> Result<Project> {
             )
         }
     };
+
     let manifest = manifest
         .canonicalize()
         .with_context(|| format!("resolve manifest {}", manifest.display()))?;
@@ -168,14 +225,22 @@ fn resolve_project(args: &BuildArgs) -> Result<Project> {
         package.features.contains_key("web") && package.features.contains_key("server"),
         "plugins must define web and server features"
     );
+
     ensure!(
         Path::new(&target.name).components().count() == 1 && !target.name.contains(['/', '\\']),
         "unsupported binary name"
     );
+
+    let server = package
+        .targets
+        .iter()
+        .find(|target| target.kind.contains(&TargetKind::CDyLib))
+        .context("plugins must define a cdylib library target for server code")?;
+
     Ok(Project {
         name: package.name.clone(),
         version: package.version.to_string(),
-        description: package.description.clone(),
+        server: server.name.clone(),
         bin: target.name.clone(),
         directory: package
             .manifest_path
@@ -260,6 +325,7 @@ fn check_dx(dx: &Path) -> Result<()> {
     let output = Command::new(dx).arg("--version").output().context(
         "find dx; install Dioxus CLI with `cargo install dioxus-cli --version 0.7.10 --locked`",
     )?;
+
     ensure!(output.status.success(), "dx --version failed");
     let version = String::from_utf8_lossy(&output.stdout);
     ensure!(
@@ -270,6 +336,7 @@ fn check_dx(dx: &Path) -> Result<()> {
         "unsupported Dioxus CLI version '{}'; canopy requires 0.7.x",
         version.trim()
     );
+
     Ok(())
 }
 
@@ -319,6 +386,7 @@ description = "Inherited plugin description"
 "#,
         )
         .unwrap();
+
         for name in ["single", "multiple"] {
             let directory = temp.path().join(name);
             std::fs::create_dir_all(directory.join("src")).unwrap();
@@ -331,6 +399,8 @@ name = "{name}"
 version.workspace = true
 description.workspace = true
 edition = "2024"
+[lib]
+crate-type = ["cdylib"]
 [features]
 web = []
 server = []
@@ -339,6 +409,7 @@ server = []
             )
             .unwrap();
             std::fs::write(directory.join("src/main.rs"), "fn main() {}\n").unwrap();
+            std::fs::write(directory.join("src/lib.rs"), "pub fn server() {}\n").unwrap();
         }
         std::fs::create_dir_all(temp.path().join("multiple/src/bin")).unwrap();
         std::fs::write(
@@ -346,6 +417,7 @@ server = []
             "fn main() {}\n",
         )
         .unwrap();
+
         let metadata = MetadataCommand::new()
             .manifest_path(temp.path().join("Cargo.toml"))
             .no_deps()
@@ -365,23 +437,25 @@ server = []
             .join("single/Cargo.toml")
             .canonicalize()
             .unwrap();
+
         let single = select_package(&metadata, None, Some(&single_manifest)).unwrap();
+
         assert_eq!(single.name, "single");
         assert_eq!(select_bin(single, None).unwrap().name, "single");
         assert!(select_bin(single, Some("missing")).is_err());
         let multiple = select_package(&metadata, Some("multiple"), None).unwrap();
+
         assert!(select_bin(multiple, None).is_err());
         assert_eq!(select_bin(multiple, Some("other")).unwrap().name, "other");
         let project = resolve_project(&BuildArgs {
+            name: "test/single".into(),
             manifest_path: Some(single_manifest),
             ..Default::default()
         })
         .unwrap();
+
         assert_eq!(project.version, "1.2.3");
-        assert_eq!(
-            project.description.as_deref(),
-            Some("Inherited plugin description")
-        );
+        assert_eq!(project.server.as_str(), "single");
         assert_eq!(
             project.target_directory,
             crate::paths::normalize(metadata.target_directory.as_std_path()).unwrap()
@@ -402,24 +476,26 @@ server = []
 
     #[cfg(unix)]
     #[test]
-    fn failed_compiler_does_not_publish_archive() {
+    fn failed_compiler_does_not_publish_directory() {
         let (temp, _) = workspace();
         let dx = temp.path().join("dx");
         fake_dx(&dx, "exit 42");
-        let output = temp.path().join("existing.oci");
-        std::fs::write(&output, "previous").unwrap();
+        let output = temp.path().join("failed.plugin");
         let args = BuildArgs {
+            name: "test/single".into(),
             manifest_path: Some(temp.path().join("single/Cargo.toml")),
             output: Some(output.clone()),
             ..Default::default()
         };
+
         assert!(
             build_with_dx(&args, &dx)
                 .unwrap_err()
                 .to_string()
                 .contains("dx build failed")
         );
-        assert_eq!(std::fs::read(&output).unwrap(), b"previous");
+
+        assert!(!output.exists());
     }
 
     #[cfg(unix)]
@@ -433,8 +509,10 @@ server = []
         let public = platform.join("public");
         std::fs::create_dir_all(&public).unwrap();
         std::fs::write(public.join("stale.js"), "old").unwrap();
+
         let fixture = temp.path().join("fixture");
         std::fs::create_dir_all(fixture.join("assets")).unwrap();
+
         for name in ["app-current.js", "app_bg-current.wasm"] {
             std::fs::write(fixture.join("assets").join(name), "current").unwrap();
         }
@@ -443,6 +521,7 @@ server = []
             "<html><body>Plugin</body></html>",
         )
         .unwrap();
+
         let manifest = serde_json::json!({
             "cli_version": "0.7.10",
             "assets": {
@@ -452,6 +531,7 @@ server = []
         });
         let manifest_source = temp.path().join("build-manifest.json");
         std::fs::write(&manifest_source, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
         let arguments = temp.path().join("arguments.txt");
         let dx = temp.path().join("dx");
         fake_dx(
@@ -465,48 +545,40 @@ server = []
                 shell_quote(&platform.join(".manifest.json"))
             ),
         );
+
         let args = BuildArgs {
+            name: "test/single".into(),
             manifest_path: Some(temp.path().join("single/Cargo.toml")),
             ..Default::default()
         };
+
         let output = build_with_dx(&args, &dx).unwrap();
+
         assert_eq!(
             output,
             crate::paths::normalize(
                 &metadata
                     .target_directory
                     .as_std_path()
-                    .join("single-1.2.3.oci")
+                    .join("single-1.2.3.plugin")
             )
             .unwrap()
         );
-        let (_, manifest) = layout::read(&output).unwrap();
-        let layer = output
-            .join("blobs/sha256")
-            .join(canopy_plugin_package::digest_hex(&manifest.layers[0].digest).unwrap());
-        let config: PluginConfig = serde_json::from_slice(
-            &layout::read_blob(
-                &output,
-                &manifest.config,
-                canopy_plugin_package::MAX_METADATA_BYTES,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let files = canopy_plugin_package::archive::extract(
-            &layer,
-            &temp.path().join("extracted"),
-            &config,
-            canopy_plugin_package::MAX_EXTRACTED_BYTES,
-        )
-        .unwrap();
-        assert!(!files.contains_key("stale.js"));
-        assert!(files.contains_key("index.html"));
-        assert!(files.contains_key("assets/app-current.js"));
-        assert!(files.contains_key(SERVER_COMPONENT_PATH));
+
+        assert!(!output.join("files/stale.js").exists());
+        assert!(output.join("files/index.html").is_file());
+        assert!(output.join("files/assets/app-current.js").is_file());
+        assert!(output.join("files/server.wasm").is_file());
+
+        let manifest: BuildManifest =
+            serde_json::from_slice(&std::fs::read(output.join("plugin.json")).unwrap()).unwrap();
+
+        assert_eq!(manifest.name, "test/single");
+        assert_eq!(manifest.version, "1.2.3");
+
         assert_eq!(
             std::fs::read_to_string(arguments).unwrap(),
-            "build\n--web\n--release\n--fullstack\nfalse\n--no-default-features\n--features\nweb\n--package\nsingle\n--bin\nsingle\n--base-path\n/plugins/single/1.2.3/files\n"
+            "build\n--web\n--release\n--fullstack\nfalse\n--no-default-features\n--features\nweb\n--package\nsingle\n--bin\nsingle\n--base-path\n/plugins/test/single/1.2.3/files\n"
         );
     }
 
@@ -514,12 +586,14 @@ server = []
     #[test]
     fn cleaning_refuses_symlinked_build_output() {
         let temp = tempfile::tempdir().unwrap();
+
         let target = temp.path().join("target");
         let outside = temp.path().join("source");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("keep"), "source").unwrap();
         std::os::unix::fs::symlink(&outside, target.join("dx")).unwrap();
+
         assert!(clean_public(&target, &target.join("dx/app/release/web/public")).is_err());
         assert!(outside.join("keep").exists());
     }

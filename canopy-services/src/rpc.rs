@@ -1,143 +1,238 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use anyhow::{Context, ensure};
-use canopy_server_repositories::plugin_store::PluginRepository;
-use serde_json::Value;
+use canopy_plugin_cache::{
+    PluginCache, PluginCacheError, PluginFilePath, PluginIdentity, PluginName, PluginVersion,
+};
+use canopy_rpc::{RpcRequest, RpcResponse};
+use canopy_server_repositories::{
+    object_store::ObjectRepository,
+    plugin_instance::{PluginInstanceRepository, PluginInstanceRepositoryError},
+    tenant::TenantId,
+};
 use tokio::{io::AsyncReadExt, sync::Semaphore};
-use wasmtime::component::{Component, Linker, ResourceTable};
+use wasmtime::{
+    Cache, Inlining, OptLevel,
+    component::{Component, Linker, ResourceTable},
+};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
-use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
+use wasmtime_wasi::{
+    clocks::{WasiClocks, WasiClocksCtx, WasiClocksCtxView},
+    p2::bindings::{clocks, random},
+    random::{WasiRandom, WasiRandomCtx},
+};
+
+pub use canopy_server_repositories::plugin_instance::PluginInstanceId;
+
+pub use canopy_server_repositories::object_store::Key;
+
+mod storage;
 
 wasmtime::component::bindgen!({
     path: "../canopy-plugin/wit/canopy-server-plugin.wit",
     world: "canopy-server-plugin",
+    imports: { default: trappable },
     exports: { default: async },
+    with: { "canopy:server-plugin/storage.key": Key },
 });
 
 use exports::canopy::server_plugin::server_plugin_runtime::PluginError;
 
 const MAX_COMPONENT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
-const EXECUTION_FUEL: u64 = 10_000_000;
-
-/// The configured root is immutable for this process. Retain its compiled component
-/// and resolved imports so requests never download, read, or compile Wasm again.
-pub struct RpcService {
-    engine: Engine,
-    prepared: CanopyServerPluginPre<ExecutionState>,
-    permits: Semaphore,
-}
 
 #[derive(Debug, thiserror::Error)]
-pub enum RpcServiceError {
-    #[error("unknown plugin function: {0}")]
-    InvalidFunction(String),
-    #[error("invalid plugin arguments: {0}")]
-    InvalidArguments(String),
-    #[error("RPC payload exceeds the 1 MiB limit")]
-    PayloadTooLarge,
+pub enum PluginServiceError {
+    #[error("plugin instance not found")]
+    PluginInstanceNotFound,
+    #[error("plugin does not contain server module")]
+    MissingServerModule,
+    #[error("internal engine error: {0}")]
+    InternalEngineError(anyhow::Error),
+    #[error("plugin runtime error: {0}")]
+    PluginRuntimeError(anyhow::Error),
     #[error("plugin execution capacity is exhausted")]
     Busy,
     #[error("plugin execution timed out")]
     Timeout,
-    #[error("plugin execution failed: {0}")]
-    Execution(#[from] anyhow::Error),
 }
 
-impl From<wasmtime::Error> for RpcServiceError {
-    fn from(error: wasmtime::Error) -> Self {
-        Self::Execution(error.into())
+impl From<PluginInstanceRepositoryError> for PluginServiceError {
+    fn from(value: PluginInstanceRepositoryError) -> Self {
+        Self::InternalEngineError(value.into())
+    }
+}
+
+impl From<PluginCacheError> for PluginServiceError {
+    fn from(value: PluginCacheError) -> Self {
+        Self::InternalEngineError(value.into())
+    }
+}
+
+impl From<std::io::Error> for PluginServiceError {
+    fn from(value: std::io::Error) -> Self {
+        Self::InternalEngineError(value.into())
+    }
+}
+
+impl From<wasmtime::Error> for PluginServiceError {
+    fn from(value: wasmtime::Error) -> Self {
+        Self::PluginRuntimeError(value.into())
     }
 }
 
 struct ExecutionState {
-    wasi: WasiCtx,
+    tenant_id: String,
+    objects: Arc<dyn ObjectRepository + Send + Sync>,
     table: ResourceTable,
+    clocks: WasiClocksCtx,
+    random: WasiRandomCtx,
     limits: StoreLimits,
 }
 
-impl WasiView for ExecutionState {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView {
-            ctx: &mut self.wasi,
-            table: &mut self.table,
+fn create_linker(engine: &Engine) -> wasmtime::Result<Linker<ExecutionState>> {
+    let mut linker: Linker<ExecutionState> = Linker::new(engine);
+
+    canopy::server_plugin::storage::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
+        &mut linker,
+        |state| state,
+    )?;
+
+    clocks::wall_clock::add_to_linker::<_, WasiClocks>(&mut linker, |state| WasiClocksCtxView {
+        ctx: &mut state.clocks,
+        table: &mut state.table,
+    })?;
+
+    clocks::monotonic_clock::add_to_linker::<_, WasiClocks>(&mut linker, |state| {
+        WasiClocksCtxView {
+            ctx: &mut state.clocks,
+            table: &mut state.table,
         }
-    }
+    })?;
+
+    random::random::add_to_linker::<_, WasiRandom>(&mut linker, |state| &mut state.random)?;
+    random::insecure::add_to_linker::<_, WasiRandom>(&mut linker, |state| &mut state.random)?;
+    random::insecure_seed::add_to_linker::<_, WasiRandom>(&mut linker, |state| &mut state.random)?;
+
+    Ok(linker)
 }
 
-impl RpcService {
-    pub async fn new(plugins: &dyn PluginRepository) -> anyhow::Result<Self> {
+pub struct PluginService {
+    instances: Arc<dyn PluginInstanceRepository>,
+    data: Arc<dyn PluginCache>,
+    objects: Arc<dyn ObjectRepository + Send + Sync>,
+    engine: Engine,
+    linker: Linker<ExecutionState>,
+    permits: Semaphore,
+}
+
+impl PluginService {
+    pub fn new(
+        instances: Arc<dyn PluginInstanceRepository>,
+        data: Arc<dyn PluginCache>,
+        objects: Arc<dyn ObjectRepository + Send + Sync>,
+    ) -> Result<Self, PluginServiceError> {
         let mut config = Config::new();
-        config.consume_fuel(true);
+
+        config
+            .cache(Some(Cache::from_file(None)?))
+            .wasm_component_model(true)
+            .wasm_component_model_async(true)
+            .concurrency_support(true)
+            .parallel_compilation(true)
+            .cranelift_opt_level(OptLevel::Speed)
+            .compiler_inlining(Inlining::Yes)
+            .strategy(wasmtime::Strategy::Cranelift)
+            .consume_fuel(true);
+
         let engine = Engine::new(&config)?;
-        let mut linker = Linker::new(&engine);
-        wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
-        let root = plugins.root().await?;
-
-        let prepared = {
-            let path = &root.server_component;
-            let asset = plugins
-                .asset(&root.name, &root.version, path)
-                .await?
-                .context("server component missing from the verified inventory")?;
-            ensure!(
-                asset.size <= MAX_COMPONENT_BYTES,
-                "server component exceeds 64 MiB"
-            );
-            let reader = plugins
-                .open(&root.name, &root.version, path)
-                .await?
-                .context("server component missing from the plugin cache")?;
-            let mut bytes = Vec::new();
-            reader
-                .take(MAX_COMPONENT_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .await?;
-            ensure!(
-                bytes.len() as u64 == asset.size
-                    && canopy_plugin_package::digest(&bytes) == asset.digest,
-                "cached server component failed integrity verification"
-            );
-
-            let compile_engine = engine.clone();
-            let component =
-                tokio::task::spawn_blocking(move || Component::new(&compile_engine, bytes))
-                    .await??;
-            let prepared = CanopyServerPluginPre::new(linker.instantiate_pre(&component)?)?;
-            tracing::info!(plugin = %root.name, digest = %root.digest, "compiled server plugin");
-
-            prepared
-        };
+        let linker = create_linker(&engine)?;
 
         Ok(Self {
+            instances,
+            data,
+            objects,
             engine,
-            prepared,
+            linker,
             permits: Semaphore::new(16),
         })
     }
 
-    pub async fn invoke(&self, function: &str, data: Value) -> Result<Value, RpcServiceError> {
-        if function.is_empty() || function.len() > 128 {
-            return Err(RpcServiceError::InvalidFunction(function.to_owned()));
-        }
+    async fn resolve_plugin(
+        &self,
+        tenant_id: TenantId,
+        instance_id: PluginInstanceId,
+    ) -> Result<PluginIdentity, PluginServiceError> {
+        let instance = self
+            .instances
+            .get(tenant_id, instance_id)
+            .await?
+            .ok_or(PluginServiceError::PluginInstanceNotFound)?;
 
-        let prepared = &self.prepared;
-        let args = serde_json::to_string(&data).map_err(anyhow::Error::from)?;
+        let (name, version) = instance
+            .image
+            .rsplit_once(':')
+            .unwrap_or((&instance.image, "1.0"));
+
+        Ok(PluginIdentity {
+            name: PluginName::new(name)
+                .map_err(|error| PluginServiceError::InternalEngineError(error.into()))?,
+            version: PluginVersion::new(version)
+                .map_err(|error| PluginServiceError::InternalEngineError(error.into()))?,
+        })
+    }
+
+    pub async fn execute_rpc(
+        &self,
+        tenant_id: TenantId,
+        instance_id: PluginInstanceId,
+        request: RpcRequest,
+    ) -> Result<RpcResponse, PluginServiceError> {
+        let args = request.data.to_string();
+
         if args.len() > MAX_PAYLOAD_BYTES {
-            return Err(RpcServiceError::PayloadTooLarge);
+            return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+                "RPC payload exceeds 1 MiB"
+            )));
         }
 
         let _permit = self
             .permits
             .try_acquire()
-            .map_err(|_| RpcServiceError::Busy)?;
+            .map_err(|_| PluginServiceError::Busy)?;
+
+        let plugin = self.resolve_plugin(tenant_id, instance_id).await?;
+
+        let data = self
+            .data
+            .open(&plugin, &PluginFilePath::server_module())
+            .await?
+            .ok_or(PluginServiceError::MissingServerModule)?;
+
+        let mut data_buffer = Vec::new();
+
+        data.take(MAX_COMPONENT_BYTES + 1)
+            .read_to_end(&mut data_buffer)
+            .await?;
+
+        if data_buffer.len() as u64 > MAX_COMPONENT_BYTES {
+            return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+                "server component exceeds 64 MiB"
+            )));
+        }
+
+        let engine = self.engine.clone();
+
+        let component =
+            tokio::task::spawn_blocking(move || Component::from_binary(&engine, &data_buffer))
+                .await
+                .map_err(|error| PluginServiceError::InternalEngineError(error.into()))??;
+
         let state = ExecutionState {
-            wasi: WasiCtx::builder()
-                .allow_tcp(false)
-                .allow_udp(false)
-                .allow_ip_name_lookup(false)
-                .build(),
+            tenant_id: tenant_id.to_string(),
+            objects: self.objects.clone(),
             table: ResourceTable::new(),
+            clocks: WasiClocksCtx::default(),
+            random: WasiRandomCtx::default(),
             limits: StoreLimitsBuilder::new()
                 .memory_size(64 * 1024 * 1024)
                 .table_elements(10_000)
@@ -147,35 +242,59 @@ impl RpcService {
                 .trap_on_grow_failure(true)
                 .build(),
         };
+
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);
-        store.set_fuel(EXECUTION_FUEL)?;
+        store.set_fuel(10_000_000)?;
         store.fuel_async_yield_interval(Some(10_000))?;
 
         let result = tokio::time::timeout(Duration::from_secs(5), async {
-            let instance = prepared.instantiate_async(&mut store).await?;
-            instance
-                .canopy_server_plugin_server_plugin_runtime()
-                .call_invoke(&mut store, function, &args)
-                .await
+            let plugin =
+                CanopyServerPlugin::instantiate_async(&mut store, &component, &self.linker).await?;
+
+            store
+                .run_concurrent(async |accessor| {
+                    plugin
+                        .canopy_server_plugin_server_plugin_runtime()
+                        .call_invoke(accessor, request.function, args)
+                        .await
+                })
+                .await?
         })
         .await
-        .map_err(|_| RpcServiceError::Timeout)??;
-        let output = result.map_err(|error| match error {
-            PluginError::InvalidName(name) => RpcServiceError::InvalidFunction(name),
-            PluginError::IncompatibleArgs(message) => RpcServiceError::InvalidArguments(message),
-            PluginError::RuntimeError(message) => {
-                RpcServiceError::Execution(anyhow::anyhow!(message))
-            }
-        })?;
-        if output.len() > MAX_PAYLOAD_BYTES {
-            return Err(RpcServiceError::Execution(anyhow::anyhow!(
-                "plugin response exceeds 1 MiB"
-            )));
-        }
+        .map_err(|_| PluginServiceError::Timeout)??;
 
-        serde_json::from_str(&output)
-            .context("plugin returned invalid JSON")
-            .map_err(Into::into)
+        let (code, data) = match result {
+            Ok(output) => {
+                if output.len() > MAX_PAYLOAD_BYTES {
+                    return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+                        "plugin response exceeds 1 MiB"
+                    )));
+                }
+
+                let data = serde_json::from_str(&output)
+                    .map_err(|error| PluginServiceError::PluginRuntimeError(error.into()))?;
+
+                (200, data)
+            }
+            Err(error) => {
+                let (code, message) = match error {
+                    PluginError::InvalidName(name) => (404, name),
+                    PluginError::IncompatibleArgs(message) => (400, message),
+                    PluginError::RuntimeError(message) => (500, message),
+                };
+
+                (code, serde_json::json!({ "error": message }))
+            }
+        };
+
+        Ok(RpcResponse {
+            request_id: request.request_id,
+            code: Some(code),
+            data,
+        })
     }
 }
+
+#[cfg(test)]
+mod tests;

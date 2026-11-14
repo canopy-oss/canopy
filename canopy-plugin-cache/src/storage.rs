@@ -33,11 +33,10 @@ pub trait WriteTransaction: Send + Sync {
 
 #[cfg_attr(
     feature = "mock",
-    mockall::automock(type Reader = std::io::Cursor<Vec<u8>>; type Writer = MockWriteTransaction;)
+    mockall::automock(type Writer = MockWriteTransaction;)
 )]
 #[async_trait]
 pub trait PluginStorage: Send + Sync {
-    type Reader: AsyncRead;
     type Writer: WriteTransaction;
 
     async fn start_write(
@@ -52,7 +51,7 @@ pub trait PluginStorage: Send + Sync {
         &self,
         plugin: &PluginIdentity,
         path: &PluginFilePath,
-    ) -> Result<Option<Self::Reader>, PluginCacheStorageError>;
+    ) -> Result<Option<Box<dyn AsyncRead + Send + Unpin>>, PluginCacheStorageError>;
 
     async fn delete(&self, plugin: &PluginIdentity) -> Result<(), PluginCacheStorageError>;
 }

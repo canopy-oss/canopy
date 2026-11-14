@@ -1,29 +1,32 @@
-use crate::config::Config;
-use canopy_server_repositories::{
-    plugin_cache::{CachedPluginRepository, PluginCacheConfig},
-    surreal_db::{
-        Config as SurrealConfig, SurrealClientPool, object_store::SurrealObjectRepository,
-        pending_login::SurrealPendingLoginRepository, tenant::SurrealTenantRepository,
-        user::SurrealUserRepository,
-    },
+use crate::{config::Config, routes::auth::cookies::AuthCookies};
+use canopy_plugin_cache::{
+    PluginCache, ReadThroughCache, storage::disk_lru::DiskBackedPluginStorage,
+};
+use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
+use canopy_server_repositories::surreal_db::{
+    Config as SurrealConfig, SurrealClientPool, object_store::SurrealObjectRepository,
+    pending_login::SurrealPendingLoginRepository, plugin_instance::SurrealPluginInstanceRepository,
+    tenant::SurrealTenantRepository, user::SurrealUserRepository,
 };
 use canopy_services::{
     auth::{AuthService, SessionTokenIssuer, SessionTokenVerifier},
     plugin::PluginService,
-    rpc::RpcService,
+    rpc::PluginService as PluginRpcService,
     runtime::RuntimeService,
     user::UserService,
 };
+use oci_client::secrets::RegistryAuth;
 use std::{sync::Arc, time::Duration};
 
 #[derive(Clone)]
 pub struct AppState {
+    pub auth_cookies: AuthCookies,
     pub auth: Arc<AuthService>,
     pub sessions: Arc<SessionTokenVerifier>,
     pub users: Arc<UserService>,
     pub plugins: Arc<PluginService>,
     pub runtime: Arc<RuntimeService>,
-    pub rpc: Arc<RpcService>,
+    pub rpc: Arc<PluginRpcService>,
 }
 
 impl AppState {
@@ -34,15 +37,34 @@ impl AppState {
             SessionTokenIssuer::new(config.session.token_config(), &private_key, &public_key)?;
         let sessions = Arc::new(session_tokens.verifier());
 
-        let plugins = CachedPluginRepository::connect(&PluginCacheConfig {
-            root_plugin: config.root_plugin.clone(),
-            http_hosts: config.http_hosts(),
-            directory: config.plugin_cache.directory.clone(),
-            max_bytes: config.plugin_cache.max_bytes,
-        })
-        .await?;
+        let registries = config
+            .registries
+            .iter()
+            .map(|registry| OciRegistry::new(&registry.host, RegistryAuth::Anonymous))
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let rpc = Arc::new(RpcService::new(&plugins).await?);
+        let write_registry = registries
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("at least one plugin registry is required"))?;
+
+        let write_registry = OciRegistry::new(write_registry.address(), RegistryAuth::Anonymous)?;
+
+        let source = OciRegistryPluginSource::new(
+            registries,
+            write_registry,
+            oci_client::Client::new(oci_client::client::ClientConfig {
+                protocol: oci_client::client::ClientProtocol::HttpsExcept(config.http_hosts()),
+                connect_timeout: Some(Duration::from_secs(10)),
+                read_timeout: Some(Duration::from_secs(30)),
+                platform_resolver: None,
+                ..Default::default()
+            }),
+        );
+
+        let plugins: Arc<dyn PluginCache> = Arc::new(ReadThroughCache::new(
+            source,
+            DiskBackedPluginStorage::new(config.plugin_cache.directory.clone()),
+        ));
 
         let url =
             std::env::var("CANOPY_SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());
@@ -68,20 +90,31 @@ impl AppState {
         if config.allow_insecure_loopback_auth {
             auth = auth.with_insecure_loopback_for_development();
         }
-        let objects = SurrealObjectRepository::new(client);
+
+        let objects = Arc::new(SurrealObjectRepository::new(client.clone()));
+
+        let rpc = Arc::new(PluginRpcService::new(
+            Arc::new(SurrealPluginInstanceRepository::new(client)),
+            plugins.clone(),
+            objects,
+        )?);
 
         tracing::info!("connected to object repository at {url}");
 
         Ok(Self {
+            auth_cookies: AuthCookies::for_origin(
+                config.public_origin.as_deref(),
+                config.allow_insecure_loopback_auth,
+            ),
             auth: Arc::new(auth),
             sessions,
             users: Arc::new(users),
             rpc,
-            plugins: Arc::new(PluginService::new(
-                Box::new(plugins.clone()),
-                config.public_origin.clone(),
-            )),
-            runtime: Arc::new(RuntimeService::new(Box::new(plugins), Box::new(objects))),
+            plugins: Arc::new(PluginService::new(plugins, config.public_origin.clone())),
+            runtime: Arc::new(
+                RuntimeService::new(config.root_identity()?)
+                    .with_root_instance(config.root_instance_id.map(|id| id.to_string())),
+            ),
         })
     }
 }

@@ -30,8 +30,16 @@ impl PluginFilePath {
         Ok(Self(path))
     }
 
+    pub fn new_unchecked(value: impl Into<PathBuf>) -> Self {
+        Self(value.into())
+    }
+
     pub fn as_path(&self) -> &Path {
         &self.0
+    }
+
+    pub fn server_module() -> Self {
+        Self::new_unchecked("server.wasm")
     }
 }
 

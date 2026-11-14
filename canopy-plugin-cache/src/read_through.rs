@@ -6,7 +6,7 @@ use std::{
 use async_trait::async_trait;
 use canopy_plugin_registry::{PluginData, PluginFilePath, PluginIdentity, PluginSource};
 use futures::StreamExt;
-use tokio::sync::watch;
+use tokio::{io::AsyncRead, sync::watch};
 
 use crate::{
     PluginCache, PluginCacheError,
@@ -155,13 +155,11 @@ where
     Source: PluginSource + 'static,
     Store: PluginStorage + 'static,
 {
-    type Reader = Store::Reader;
-
     async fn open(
         &self,
         plugin: &PluginIdentity,
         path: &PluginFilePath,
-    ) -> Result<Option<Self::Reader>, PluginCacheError> {
+    ) -> Result<Option<Box<dyn AsyncRead + Send + Unpin>>, PluginCacheError> {
         self.ensure_cached(plugin).await?;
 
         Ok(self.inner.storage.open(plugin, path).await?)

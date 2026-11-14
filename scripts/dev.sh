@@ -3,16 +3,12 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-for tool in docker cargo rustup dx surreal openssl python3; do
+for tool in docker cargo rustup dx wasm-tools surreal openssl python3; do
     command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 1; }
 done
 docker compose version >/dev/null
 if ! rustup target list --installed | grep -qx 'wasm32-unknown-unknown'; then
     echo 'Install the browser target: rustup target add wasm32-unknown-unknown' >&2
-    exit 1
-fi
-if ! rustup target list --installed | grep -qx 'wasm32-wasip2'; then
-    echo 'Install the server target: rustup target add wasm32-wasip2' >&2
     exit 1
 fi
 
@@ -82,14 +78,15 @@ PY
 fi
 
 cat > "$dev_dir/canopy.toml" <<'CONFIG'
-root_plugin = "localhost:5000/canopy/hello-world:0.1.0"
+root_plugin = "localhost:5000/canopy/todo:1.0.0"
+root_instance_id = "00000000-0000-0000-0000-000000000100"
 public_origin = "http://localhost:3000"
 allow_insecure_loopback_auth = true
 [[registries]]
 host = "localhost:5000"
 plain_http = true
 [plugin_cache]
-directory = "cache/plugins"
+directory = "target/plugin-cache"
 [session]
 issuer = "http://localhost:3000"
 audience = "canopy-web"
@@ -135,15 +132,16 @@ PY
 bootstrap_sql sys_admin tenants canopy-server-repositories/src/surreal_db/init_tenants.surql
 bootstrap_sql sys_admin tenants dev/tenant.surql
 bootstrap_sql 00000000-0000-0000-0000-000000000001 app canopy-server-repositories/src/surreal_db/init.surql
+bootstrap_sql 00000000-0000-0000-0000-000000000001 app dev/todo.surql
 run cargo run --locked -p canopy-cli -- plugin build \
-    --manifest-path plugins/hello_world/Cargo.toml --output "$dev_dir/hello-world.oci"
+    --manifest-path plugins/todo/Cargo.toml --name canopy/todo --output "$dev_dir/todo.plugin"
 run cargo run --locked -p canopy-cli -- plugin push \
-    "$dev_dir/hello-world.oci" localhost:5000/canopy/hello-world:0.1.0 --plain-http
+    "$dev_dir/todo.plugin" localhost:5000/canopy/todo:1.0.0 --plain-http
 
 # Dioxus builds both targets and manages the native server and hot reload.
 export CANOPY_CONFIG="$dev_dir/canopy.toml"
 export CANOPY_SURREAL_URL=ws://127.0.0.1:8000
-echo 'Starting Canopy at http://localhost:3000/ (Ctrl-C to stop).'
+echo 'Starting Canopy Todo at http://localhost:3000/ (Ctrl-C to stop).'
 echo 'Sign in with tenant acme, Keycloak user alice, password alice-dev-password.'
 run dx serve --web --fullstack true --package canopy --bin canopy \
     --addr 127.0.0.1 --port 3000 --open false --interactive false "$@"

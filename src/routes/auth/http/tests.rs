@@ -19,7 +19,7 @@ fn login() -> TenantLogin {
 
 #[test]
 fn login_conversion_exposes_only_public_json_and_protects_the_binding_cookie() {
-    let response = LoginHttpResponse::try_from(login()).unwrap();
+    let response = LoginHttpResponse::try_from((login(), AuthCookies::Secure)).unwrap();
     let body = serde_json::to_value(&response.body).unwrap();
 
     assert_eq!(
@@ -54,7 +54,7 @@ fn invalid_cookie_headers_fail_with_a_safe_internal_error() {
     let mut login = login();
     login.browser_binding = serde_json::from_value(json!("private\r\nbinding")).unwrap();
 
-    let Err(error) = LoginHttpResponse::try_from(login) else {
+    let Err(error) = LoginHttpResponse::try_from((login, AuthCookies::Secure)) else {
         panic!("expected invalid cookie header to fail");
     };
     let error = HttpError::from(error);
@@ -203,7 +203,7 @@ fn callback_input_uses_the_tenant_query_and_only_the_cookie_for_its_state() {
             format!("__Host-canopy_login_{}", "X".repeat(43)),
             "wrong-cookie",
         ));
-    let input = CallbackHttpRequest::try_from((query, cookies)).unwrap();
+    let input = CallbackHttpRequest::try_from((query, cookies, AuthCookies::Secure)).unwrap();
 
     assert_eq!(
         input.tenant_id.to_string(),
@@ -227,7 +227,9 @@ fn callback_output_redirects_locally_and_sets_and_clears_the_correct_cookies() {
         state: state.clone(),
         return_path: "/".into(),
     };
-    let response = CallbackHttpResponse::try_from(session).unwrap().0;
+    let response = CallbackHttpResponse::try_from((session, AuthCookies::Secure))
+        .unwrap()
+        .0;
 
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/");
@@ -267,6 +269,70 @@ fn callback_output_rejects_open_redirects_and_invalid_cookie_headers() {
             return_path: path.into(),
         };
 
-        assert!(CallbackHttpResponse::try_from(session).is_err());
+        assert!(CallbackHttpResponse::try_from((session, AuthCookies::Secure)).is_err());
+    }
+}
+
+#[test]
+fn loopback_login_cookie_survives_the_callback_and_uses_matching_session_policy() {
+    let policy = AuthCookies::for_origin(Some("http://localhost:3000"), true);
+    let state = "S".repeat(43);
+    let binding = "B".repeat(43);
+    let mut login = login();
+    login.state = serde_json::from_value(json!(state)).unwrap();
+    login.browser_binding = serde_json::from_value(json!(binding)).unwrap();
+
+    let response = LoginHttpResponse::try_from((login, policy)).unwrap();
+    let cookie = Cookie::parse(response.cookie.to_str().unwrap().to_owned()).unwrap();
+
+    assert_eq!(cookie.name(), format!("canopy_dev_login_{state}"));
+    assert_eq!(cookie.secure(), None);
+    assert_eq!(cookie.http_only(), Some(true));
+    assert_eq!(cookie.same_site(), Some(SameSite::Lax));
+    assert_eq!(cookie.path(), Some("/"));
+    assert_eq!(cookie.domain(), None);
+
+    let query = CallbackQuery {
+        tenant_id: uuid::Uuid::from_u128(1).to_string(),
+        state: state.clone(),
+        code: Some("code".into()),
+        iss: Some("https://idp.example".into()),
+        error: None,
+    };
+
+    let input =
+        CallbackHttpRequest::try_from((query, CookieJar::new().add(cookie), policy)).unwrap();
+
+    assert_eq!(input.callback.browser_binding, Some(binding));
+
+    let session = LoginSession {
+        token: "private-app-jwt".into(),
+        expires_at: "2026-10-30T12:10:00Z".parse().unwrap(),
+        state: state.clone(),
+        return_path: "/".into(),
+    };
+
+    let response = CallbackHttpResponse::try_from((session, policy)).unwrap().0;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    let cookies: Vec<_> = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| Cookie::parse(value.to_str().unwrap()).unwrap())
+        .collect();
+
+    assert_eq!(cookies.len(), 2);
+    assert_eq!(cookies[0].name(), "canopy_dev_session");
+    assert_eq!(cookies[1].name(), format!("canopy_dev_login_{state}"));
+    assert_eq!(cookies[1].max_age(), Some(time::Duration::ZERO));
+
+    for cookie in cookies {
+        assert_eq!(cookie.secure(), None);
+        assert_eq!(cookie.http_only(), Some(true));
+        assert_eq!(cookie.same_site(), Some(SameSite::Lax));
+        assert_eq!(cookie.path(), Some("/"));
+        assert_eq!(cookie.domain(), None);
     }
 }

@@ -11,7 +11,7 @@ use canopy_services::auth::{
 use dioxus::prelude::HttpError;
 use time::OffsetDateTime;
 
-use super::LoginResponse;
+use super::{LoginResponse, cookies::AuthCookies};
 
 #[cfg(test)]
 mod tests;
@@ -30,10 +30,12 @@ pub(super) struct CallbackHttpRequest {
     pub callback: LoginCallback,
 }
 
-impl TryFrom<(CallbackQuery, CookieJar)> for CallbackHttpRequest {
+impl TryFrom<(CallbackQuery, CookieJar, AuthCookies)> for CallbackHttpRequest {
     type Error = AuthHttpError;
 
-    fn try_from((query, cookies): (CallbackQuery, CookieJar)) -> Result<Self, Self::Error> {
+    fn try_from(
+        (query, cookies, policy): (CallbackQuery, CookieJar, AuthCookies),
+    ) -> Result<Self, Self::Error> {
         let tenant_id = query.tenant_id.parse().map_err(AuthHttpError::from)?;
 
         if !valid_login_secret(&query.state) {
@@ -41,7 +43,7 @@ impl TryFrom<(CallbackQuery, CookieJar)> for CallbackHttpRequest {
         }
 
         let browser_binding = cookies
-            .get(&format!("__Host-canopy_login_{}", query.state))
+            .get(&policy.login_name(&query.state))
             .map(|cookie| cookie.value().to_owned());
 
         Ok(Self {
@@ -59,31 +61,34 @@ impl TryFrom<(CallbackQuery, CookieJar)> for CallbackHttpRequest {
 
 pub(super) struct CallbackHttpResponse(pub Response);
 
-impl TryFrom<LoginSession> for CallbackHttpResponse {
+impl TryFrom<(LoginSession, AuthCookies)> for CallbackHttpResponse {
     type Error = AuthHttpError;
 
-    fn try_from(session: LoginSession) -> Result<Self, Self::Error> {
+    fn try_from((session, policy): (LoginSession, AuthCookies)) -> Result<Self, Self::Error> {
         if !valid_login_secret(&session.state) || !valid_return_path(&session.return_path) {
             return Err(AuthHttpError::unavailable());
         }
 
         let expiry = OffsetDateTime::from_unix_timestamp(session.expires_at.timestamp())
             .map_err(|_| AuthHttpError::unavailable())?;
-        let session_cookie = Cookie::build(("__Host-canopy_session", session.token))
+
+        let session_cookie = Cookie::build((policy.session_name(), session.token))
             .http_only(true)
-            .secure(true)
+            .secure(policy.secure())
             .same_site(SameSite::Lax)
             .path("/")
             .expires(expiry)
             .build();
-        let clear_cookie = Cookie::build((format!("__Host-canopy_login_{}", session.state), ""))
+
+        let clear_cookie = Cookie::build((policy.login_name(&session.state), ""))
             .http_only(true)
-            .secure(true)
+            .secure(policy.secure())
             .same_site(SameSite::Lax)
             .path("/")
             .expires(OffsetDateTime::UNIX_EPOCH)
             .max_age(time::Duration::ZERO)
             .build();
+
         let mut response = Redirect::to(&session.return_path).into_response();
 
         for cookie in [session_cookie, clear_cookie] {
@@ -102,24 +107,25 @@ pub(super) struct LoginHttpResponse {
     pub cookie: HeaderValue,
 }
 
-impl TryFrom<TenantLogin> for LoginHttpResponse {
+impl TryFrom<(TenantLogin, AuthCookies)> for LoginHttpResponse {
     type Error = AuthHttpError;
 
-    fn try_from(login: TenantLogin) -> Result<Self, Self::Error> {
+    fn try_from((login, policy): (TenantLogin, AuthCookies)) -> Result<Self, Self::Error> {
         let expiry = OffsetDateTime::from_unix_timestamp(login.expires_at.timestamp())
             .map_err(|_| AuthHttpError::unavailable())?;
 
-        // __Host- cookies require Secure, Path=/, and no Domain attribute.
+        // HTTP loopback development uses separate names: __Host- cookies require Secure.
         let cookie = Cookie::build((
-            format!("__Host-canopy_login_{}", login.state.secret()),
+            policy.login_name(login.state.secret()),
             login.browser_binding.secret().clone(),
         ))
         .http_only(true)
-        .secure(true)
+        .secure(policy.secure())
         .same_site(SameSite::Lax)
         .path("/")
         .expires(expiry)
         .build();
+
         let cookie =
             HeaderValue::from_str(&cookie.to_string()).map_err(|_| AuthHttpError::unavailable())?;
 

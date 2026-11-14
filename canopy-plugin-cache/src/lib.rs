@@ -2,7 +2,10 @@ use async_trait::async_trait;
 use canopy_plugin_registry::PluginSourceError;
 use tokio::io::AsyncRead;
 
-pub use canopy_plugin_registry::{PluginFilePath, PluginIdentity};
+pub use canopy_plugin_registry::{
+    InvalidFilePath, InvalidName, InvalidPluginFile, InvalidVersion, PluginFilePath,
+    PluginIdentity, PluginName, PluginVersion,
+};
 
 mod read_through;
 
@@ -35,17 +38,12 @@ impl From<PluginSourceError> for PluginCacheError {
     }
 }
 
-#[cfg_attr(
-    feature = "mock",
-    mockall::automock(type Reader = std::io::Cursor<Vec<u8>>;)
-)]
+#[cfg_attr(feature = "mock", mockall::automock)]
 #[async_trait]
 pub trait PluginCache: Send + Sync {
-    type Reader: AsyncRead;
-
     async fn open(
         &self,
         plugin: &PluginIdentity,
         path: &PluginFilePath,
-    ) -> Result<Option<Self::Reader>, PluginCacheError>;
+    ) -> Result<Option<Box<dyn AsyncRead + Send + Unpin>>, PluginCacheError>;
 }

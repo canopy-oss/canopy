@@ -20,12 +20,12 @@ DEFINE FIELD IF NOT EXISTS updated_at ON object
 
 DEFINE FIELD IF NOT EXISTS revision ON object
     TYPE int
-    DEFAULT 1;
+    VALUE ($before ?? 0) + 1;
 
 -- Unique object identity
 DEFINE INDEX IF NOT EXISTS object_pk_sk
     ON object
-    FIELDS pk, sk
+    FIELDS collection_key, range_key
     UNIQUE;
 
 --

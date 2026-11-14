@@ -5,6 +5,7 @@ use canopy_plugin_registry::{
     PluginSourceError,
 };
 use futures::{StreamExt, stream};
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::{
     PluginCache, PluginCacheError, PluginCacheStorageError, ReadThroughCache,
@@ -92,7 +93,9 @@ fn storage(misses: usize, transactions: Vec<MockWriteTransaction>) -> MockPlugin
         Ok(PLUGIN_FILES
             .iter()
             .find(|(name, _)| path(name) == *requested)
-            .map(|(_, contents)| Cursor::new(contents.to_vec())))
+            .map(|(_, contents)| {
+                Box::new(Cursor::new(contents.to_vec())) as Box<dyn AsyncRead + Send + Unpin>
+            }))
     });
 
     for transaction in transactions {
@@ -104,6 +107,14 @@ fn storage(misses: usize, transactions: Vec<MockWriteTransaction>) -> MockPlugin
     }
 
     storage
+}
+
+async fn contents(mut reader: Box<dyn AsyncRead + Send + Unpin>) -> Vec<u8> {
+    let mut contents = Vec::new();
+
+    reader.read_to_end(&mut contents).await.unwrap();
+
+    contents
 }
 
 async fn bounded<F: Future>(future: F) -> F::Output {
@@ -122,7 +133,7 @@ async fn open_returns_cached_files_without_fetching() {
         .expect("open should succeed")
         .expect("the file should exist");
 
-    assert_eq!(reader.into_inner().as_slice(), CONTENT_A);
+    assert_eq!(contents(reader).await.as_slice(), CONTENT_A);
 
     assert!(
         bounded(cache.open(&plugin, &path("missing.html")))
@@ -149,7 +160,7 @@ async fn open_fetches_writes_and_commits_a_missing_plugin() {
         .expect("open should succeed")
         .expect("the file should exist");
 
-    assert_eq!(reader.into_inner().as_slice(), CONTENT_A);
+    assert_eq!(contents(reader).await.as_slice(), CONTENT_A);
 
     // A later open is served from the cache without refetching.
     let reader = bounded(cache.open(&plugin, &path(FILE_B)))
@@ -157,7 +168,7 @@ async fn open_fetches_writes_and_commits_a_missing_plugin() {
         .expect("open should succeed")
         .expect("the file should exist");
 
-    assert_eq!(reader.into_inner().as_slice(), CONTENT_B);
+    assert_eq!(contents(reader).await.as_slice(), CONTENT_B);
 }
 
 #[tokio::test]
@@ -191,8 +202,8 @@ async fn concurrent_opens_share_a_single_fill() {
         .expect("open should succeed")
         .expect("the file should exist");
 
-    assert_eq!(first.into_inner().as_slice(), CONTENT_A);
-    assert_eq!(second.into_inner().as_slice(), CONTENT_B);
+    assert_eq!(contents(first).await.as_slice(), CONTENT_A);
+    assert_eq!(contents(second).await.as_slice(), CONTENT_B);
 }
 
 #[tokio::test]
@@ -228,7 +239,7 @@ async fn dropping_an_open_does_not_cancel_its_fill() {
     // Keep the fill blocked while cancelling its original caller.
     bounded(async {
         tokio::select! {
-            result = &mut open => panic!("open completed before release: {result:?}"),
+            _ = &mut open => panic!("open completed before release"),
             result = fetch_started => result.unwrap(),
         }
     })
@@ -247,7 +258,7 @@ async fn dropping_an_open_does_not_cancel_its_fill() {
     .expect("open should succeed")
     .expect("the file should exist");
 
-    assert_eq!(reader.into_inner().as_slice(), CONTENT_A);
+    assert_eq!(contents(reader).await.as_slice(), CONTENT_A);
 }
 
 #[tokio::test]
@@ -260,7 +271,7 @@ async fn the_fill_rechecks_storage_before_fetching() {
 
     storage
         .expect_open()
-        .returning(|_, _| Ok(Some(Cursor::new(CONTENT_A.to_vec()))));
+        .returning(|_, _| Ok(Some(Box::new(Cursor::new(CONTENT_A.to_vec())))));
 
     let cache = ReadThroughCache::new(MockPluginSource::new(), storage);
 
@@ -269,7 +280,7 @@ async fn the_fill_rechecks_storage_before_fetching() {
         .expect("open should succeed")
         .expect("the file should exist");
 
-    assert_eq!(reader.into_inner().as_slice(), CONTENT_A);
+    assert_eq!(contents(reader).await.as_slice(), CONTENT_A);
 }
 
 #[tokio::test]
@@ -307,7 +318,7 @@ async fn a_source_error_is_shared_and_a_later_open_retries() {
         .expect("open should succeed")
         .expect("the file should exist");
 
-    assert_eq!(reader.into_inner().as_slice(), CONTENT_A);
+    assert_eq!(contents(reader).await.as_slice(), CONTENT_A);
 }
 
 #[tokio::test]
@@ -331,7 +342,8 @@ async fn a_write_failure_fails_the_fill_and_a_later_open_retries() {
 
     let error = bounded(cache.open(&plugin, &path(FILE_A)))
         .await
-        .expect_err("open should fail");
+        .err()
+        .expect("open should fail");
 
     assert!(error.to_string().contains("test write failure"));
 
@@ -340,7 +352,7 @@ async fn a_write_failure_fails_the_fill_and_a_later_open_retries() {
         .expect("open should succeed")
         .expect("the file should exist");
 
-    assert_eq!(reader.into_inner().as_slice(), CONTENT_A);
+    assert_eq!(contents(reader).await.as_slice(), CONTENT_A);
 }
 
 #[tokio::test]
@@ -364,7 +376,8 @@ async fn a_commit_failure_fails_the_fill_and_a_later_open_retries() {
 
     let error = bounded(cache.open(&plugin, &path(FILE_A)))
         .await
-        .expect_err("open should fail");
+        .err()
+        .expect("open should fail");
 
     assert!(error.to_string().contains("test commit failure"));
 
@@ -373,7 +386,7 @@ async fn a_commit_failure_fails_the_fill_and_a_later_open_retries() {
         .expect("open should succeed")
         .expect("the file should exist");
 
-    assert_eq!(reader.into_inner().as_slice(), CONTENT_A);
+    assert_eq!(contents(reader).await.as_slice(), CONTENT_A);
 }
 
 #[tokio::test]
@@ -400,7 +413,8 @@ async fn a_file_stream_error_fails_the_fill_before_commit() {
 
     let error = bounded(cache.open(&identity(), &path(FILE_A)))
         .await
-        .expect_err("open should fail");
+        .err()
+        .expect("open should fail");
 
     assert!(error.to_string().contains("invalid package contents"));
 }
@@ -423,7 +437,8 @@ async fn a_fill_panic_wakes_waiters_and_a_later_open_retries() {
 
     let error = bounded(cache.open(&plugin, &path(FILE_A)))
         .await
-        .expect_err("open should fail");
+        .err()
+        .expect("open should fail");
 
     assert!(error.to_string().contains("worker stopped"));
 
@@ -432,5 +447,5 @@ async fn a_fill_panic_wakes_waiters_and_a_later_open_retries() {
         .expect("open should succeed")
         .expect("the file should exist");
 
-    assert_eq!(reader.into_inner().as_slice(), CONTENT_A);
+    assert_eq!(contents(reader).await.as_slice(), CONTENT_A);
 }

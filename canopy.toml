@@ -1,4 +1,4 @@
-root_plugin = "localhost:5000/canopy/hello-world:0.1.0"
+root_plugin = "localhost:5000/canopy/hello_world:0.1.0"
 public_origin = "http://localhost:3000"
 
 [[registries]]
@@ -9,7 +9,7 @@ plain_http = true
 host = "ghcr.io"
 
 [plugin_cache]
-directory = "./cache/plugins"
+directory = "./target/plugin-cache"
 max_bytes = 1073741824
 
 [session]

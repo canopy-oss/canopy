@@ -3,42 +3,66 @@ use dioxus::prelude::*;
 
 #[cfg(feature = "server")]
 use {
+    super::session::AuthenticatedSession,
     axum::Extension,
-    canopy_services::rpc::{RpcService, RpcServiceError},
+    canopy_services::rpc::{PluginService, PluginServiceError},
     std::sync::Arc,
 };
 
-/// Invoke a named function on the configured root plugin's server component.
-#[post("/api/rpc", service: Extension<Arc<RpcService>>)]
-pub async fn request(data: RpcRequest) -> Result<RpcResponse> {
+/// Invoke a named function on a plugin instance within the authenticated tenant.
+#[post("/api/rpc", session: AuthenticatedSession, service: Extension<Arc<PluginService>>)]
+pub async fn request(instance_id: String, data: RpcRequest) -> Result<RpcResponse, HttpError> {
+    if let Some(context) = FullstackContext::current() {
+        context.add_response_header(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+    }
+
+    let instance_id = instance_id.parse().map_err(|_| {
+        HttpError::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Invalid plugin instance ID",
+        )
+    })?;
+
     let request_id = data.request_id;
-    let (code, data) = match service.invoke(&data.function, data.data).await {
-        Ok(value) => (200, value),
+
+    match service
+        .execute_rpc(session.tenant_id(), instance_id, data)
+        .await
+    {
+        Ok(response) => Ok(response),
         Err(error) => {
-            let code = match &error {
-                RpcServiceError::InvalidFunction(_) => 404,
-                RpcServiceError::InvalidArguments(_) => 400,
-                RpcServiceError::PayloadTooLarge => 413,
-                RpcServiceError::Busy => 503,
-                RpcServiceError::Timeout => 504,
-                RpcServiceError::Execution(_) => 500,
-            };
-            let message = if matches!(error, RpcServiceError::Execution(_)) {
-                tracing::error!(%error, "server plugin RPC failed");
-                "plugin execution failed".to_owned()
-            } else {
-                error.to_string()
-            };
+            let (code, message) = rpc_error(error);
 
-            (code, serde_json::json!({ "error": message }))
+            Ok(RpcResponse {
+                request_id,
+                code: Some(code),
+                data: serde_json::json!({ "error": message }),
+            })
         }
-    };
+    }
+}
 
-    Ok(RpcResponse {
-        request_id,
-        code: Some(code),
-        data,
-    })
+#[cfg(feature = "server")]
+fn rpc_error(error: PluginServiceError) -> (u16, &'static str) {
+    match error {
+        PluginServiceError::PluginInstanceNotFound => (404, "Plugin instance not found"),
+        PluginServiceError::MissingServerModule => (404, "Plugin has no server module"),
+        PluginServiceError::Busy => (503, "Plugin execution capacity is exhausted"),
+        PluginServiceError::Timeout => (504, "Plugin execution timed out"),
+        PluginServiceError::InternalEngineError(error) => {
+            tracing::error!(%error, "failed to load plugin RPC");
+
+            (500, "Plugin execution failed")
+        }
+        PluginServiceError::PluginRuntimeError(error) => {
+            tracing::error!(%error, "plugin RPC execution failed");
+
+            (500, "Plugin execution failed")
+        }
+    }
 }
 
 #[cfg(all(test, feature = "server"))]

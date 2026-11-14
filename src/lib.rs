@@ -46,6 +46,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
         ))
         .merge(routes::plugin::router(state.plugins))
         .merge(routes::runtime::router())
+        .layer(axum::Extension(state.auth_cookies))
         .layer(axum::Extension(state.auth))
         .layer(axum::Extension(state.sessions))
         .layer(axum::Extension(state.users))

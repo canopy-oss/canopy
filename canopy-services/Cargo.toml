@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+canopy-rpc = { path = "../canopy-rpc" }
+canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 mime_guess = "2"
 thiserror = "2"
@@ -17,12 +19,14 @@ sha2 = "0.10"
 subtle = "2"
 jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
 anyhow = "1"
-canopy-plugin-package = { path = "../canopy-plugin-package" }
-wasmtime = { version = "50", default-features = false, features = ["anyhow", "async", "component-model", "cranelift", "runtime", "std"] }
+wasmtime = { version = "50", default-features = false, features = ["cache", "parallel-compilation", "anyhow", "async", "component-model", "component-model-async", "cranelift", "runtime", "std"] }
 wasmtime-wasi = { version = "50", default-features = false, features = ["p2"] }
 tokio = { version = "1", features = ["rt", "sync", "io-util", "time"] }
 
 [dev-dependencies]
+async-trait = "0.1"
+canopy-plugin-cache = { path = "../canopy-plugin-cache", features = ["mock"] }
+wasmtime = { version = "50", default-features = false, features = ["wat"] }
 canopy-server-repositories = { path = "../canopy-server-repositories", features = ["mock"] }
 mockall = "0.15"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

@@ -1,0 +1,177 @@
+use canopy_plugin::canopy::server_plugin::storage::{
+    self, CompositeKey, Direction, Key, Object, Put, Query,
+};
+use canopy_plugin::{CanopyServerPlugin, PluginError};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::protocol::{Complete, Create, Identify, List, Todo};
+
+struct TodoPlugin;
+
+#[derive(Serialize, Deserialize)]
+struct Value {
+    id: String,
+    title: String,
+    completed: bool,
+}
+
+fn collection() -> Key {
+    let key = Key::new("canopy");
+    key.push("todo");
+
+    key
+}
+
+fn key(id: &str) -> Result<CompositeKey, PluginError> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(PluginError::IncompatibleArgs("Invalid task ID".into()));
+    }
+
+    Ok(CompositeKey {
+        collection_key: collection(),
+        range_key: Some(Key::new(id)),
+    })
+}
+
+fn decode<T: DeserializeOwned>(args: &str) -> Result<T, PluginError> {
+    serde_json::from_str(args).map_err(|error| PluginError::IncompatibleArgs(error.to_string()))
+}
+
+fn encode<T: Serialize>(value: T) -> Result<String, PluginError> {
+    serde_json::to_string(&value).map_err(|error| PluginError::RuntimeError(error.to_string()))
+}
+
+fn storage_error(error: storage::ObjectRepositoryError) -> PluginError {
+    PluginError::RuntimeError(format!("Storage operation failed: {error:?}"))
+}
+
+fn task(object: Object) -> Result<Todo, PluginError> {
+    let value: Value = serde_json::from_str(&object.value)
+        .map_err(|error| PluginError::RuntimeError(error.to_string()))?;
+
+    Ok(Todo {
+        id: value.id,
+        title: value.title,
+        completed: value.completed,
+        revision: object.revision,
+        created_at: object.created_at,
+        updated_at: object.updated_at,
+    })
+}
+
+async fn put(value: Value) -> Result<Todo, PluginError> {
+    let object = Put {
+        key: key(&value.id)?,
+        value: encode(&value)?,
+    };
+
+    let object = storage::put_object(object).await.map_err(storage_error)?;
+
+    task(object)
+}
+
+impl CanopyServerPlugin for TodoPlugin {
+    async fn invoke(name: String, args: String) -> Result<String, PluginError> {
+        match name.as_str() {
+            "create" => {
+                let request: Create = decode(&args)?;
+                let title = request.title.trim();
+
+                if title.is_empty() || title.chars().count() > 200 {
+                    return Err(PluginError::IncompatibleArgs(
+                        "Use a task title between 1 and 200 characters".into(),
+                    ));
+                }
+
+                let existing = storage::get_object(key(&request.id)?)
+                    .await
+                    .map_err(storage_error)?;
+
+                if existing.is_some() {
+                    return Err(PluginError::IncompatibleArgs("Task already exists".into()));
+                }
+
+                let todo = put(Value {
+                    id: request.id,
+                    title: title.into(),
+                    completed: false,
+                })
+                .await?;
+
+                encode(todo)
+            }
+            "get" => {
+                let request: Identify = decode(&args)?;
+
+                let object = storage::get_object(key(&request.id)?)
+                    .await
+                    .map_err(storage_error)?;
+
+                encode(object.map(task).transpose()?)
+            }
+            "list" => {
+                let request: List = decode(&args)?;
+
+                if request.limit == 0 || request.limit > 200 {
+                    return Err(PluginError::IncompatibleArgs(
+                        "List limit must be between 1 and 200".into(),
+                    ));
+                }
+
+                let query = Query {
+                    collection_key: collection(),
+                    range: None,
+                    limit: request.limit,
+                    direction: if request.descending {
+                        Direction::Desc
+                    } else {
+                        Direction::Asc
+                    },
+                };
+
+                let objects = storage::query_objects(query).await.map_err(storage_error)?;
+
+                let todos = objects
+                    .into_iter()
+                    .map(task)
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                encode(todos)
+            }
+            "complete" => {
+                let request: Complete = decode(&args)?;
+
+                let object = storage::get_object(key(&request.id)?)
+                    .await
+                    .map_err(storage_error)?
+                    .ok_or_else(|| PluginError::IncompatibleArgs("Task no longer exists".into()))?;
+
+                let mut value: Value = serde_json::from_str(&object.value)
+                    .map_err(|error| PluginError::RuntimeError(error.to_string()))?;
+
+                value.completed = request.completed;
+
+                let todo = put(value).await?;
+
+                encode(todo)
+            }
+            "delete" => {
+                let request: Identify = decode(&args)?;
+
+                let object = storage::delete(key(&request.id)?)
+                    .await
+                    .map_err(storage_error)?;
+
+                encode(object.map(task).transpose()?)
+            }
+            _ => Err(PluginError::InvalidName(name)),
+        }
+    }
+}
+
+canopy_plugin::canopy_server_plugin!(TodoPlugin);

@@ -8,7 +8,10 @@ use crate::{
 use async_trait::async_trait;
 use canopy_plugin_registry::PluginFilePath;
 use tempfile::{TempDir, tempdir};
-use tokio::{fs::File, io::AsyncWriteExt};
+use tokio::{
+    fs::File,
+    io::{AsyncRead, AsyncWriteExt},
+};
 use tracing::warn;
 
 impl From<std::io::Error> for PluginCacheStorageError {
@@ -74,7 +77,6 @@ impl DiskBackedPluginStorage {
 
 #[async_trait]
 impl PluginStorage for DiskBackedPluginStorage {
-    type Reader = File;
     type Writer = TempFileTransactionWriter;
 
     async fn start_write(
@@ -100,8 +102,10 @@ impl PluginStorage for DiskBackedPluginStorage {
         &self,
         plugin: &PluginIdentity,
         path: &PluginFilePath,
-    ) -> Result<Option<Self::Reader>, PluginCacheStorageError> {
-        Ok(File::open(self.file_path(plugin, path)).await.ok())
+    ) -> Result<Option<Box<dyn AsyncRead + Send + Unpin>>, PluginCacheStorageError> {
+        let file = File::open(self.file_path(plugin, path)).await.ok();
+
+        Ok(file.map(|file| Box::new(file) as Box<dyn AsyncRead + Send + Unpin>))
     }
 
     async fn delete(&self, plugin: &PluginIdentity) -> Result<(), PluginCacheStorageError> {

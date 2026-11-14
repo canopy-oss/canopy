@@ -1,6 +1,7 @@
 mod build;
 mod package;
 mod paths;
+mod publish;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
@@ -21,9 +22,9 @@ pub enum Command {
 }
 #[derive(Debug, Subcommand)]
 pub enum PluginCommand {
-    /// Build a release Dioxus browser app into an OCI Image Layout directory.
+    /// Build browser assets and an async server component into a plugin directory.
     Build(BuildArgs),
-    /// Publish an OCI plugin layout to a registry.
+    /// Publish a built plugin directory to an OCI registry.
     Push(PushArgs),
 }
 #[derive(Debug, Default, Args)]
@@ -34,13 +35,16 @@ pub struct BuildArgs {
     pub package: Option<String>,
     #[arg(long, value_name = "NAME")]
     pub bin: Option<String>,
-    /// New layout directory (default: <target>/<name>-<version>.oci).
+    /// Plugin identity, such as canopy/hello_world.
+    #[arg(long)]
+    pub name: String,
+    /// New output directory (default: <target>/<package>-<version>.plugin).
     #[arg(short, long, value_name = "DIRECTORY")]
     pub output: Option<PathBuf>,
 }
 #[derive(Debug, Args)]
 pub struct PushArgs {
-    pub layout: PathBuf,
+    pub directory: PathBuf,
     pub reference: String,
     /// Use HTTP for an explicitly selected development registry.
     #[arg(long)]
@@ -57,12 +61,9 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Plugin {
             command: PluginCommand::Push(args),
         } => {
-            let reference = canopy_plugin_package::registry::push(
-                &args.layout,
-                &args.reference,
-                args.plain_http,
-            )
-            .await?;
+            publish::push(&args.directory, &args.reference, args.plain_http).await?;
+
+            let reference = &args.reference;
             println!("Published {reference}");
         }
     }
@@ -76,20 +77,32 @@ mod tests {
         assert!(
             Cli::try_parse_from(["canopy", "plugin", "build", "--base-path", "/custom"]).is_err()
         );
+
         assert!(
             Cli::try_parse_from([
                 "canopy",
                 "plugin",
                 "push",
-                "demo.oci",
-                "localhost:5000/demo:1.0",
+                "demo.plugin",
+                "localhost:5000/test/demo:1.0",
                 "--plain-http"
             ])
             .is_ok()
         );
+
         assert!(
-            Cli::try_parse_from(["canopy", "plugin", "build", "-p", "demo", "-o", "demo.oci"])
-                .is_ok()
+            Cli::try_parse_from([
+                "canopy",
+                "plugin",
+                "build",
+                "--name",
+                "test/demo",
+                "-p",
+                "demo",
+                "-o",
+                "demo.plugin"
+            ])
+            .is_ok()
         );
     }
 }

@@ -5,7 +5,7 @@ use crate::protocol::{EchoRequest, EchoResponse};
 struct HelloWorld;
 
 impl CanopyServerPlugin for HelloWorld {
-    fn invoke(name: String, args: String) -> Result<String, PluginError> {
+    async fn invoke(name: String, args: String) -> Result<String, PluginError> {
         match name.as_str() {
             "echo" => {
                 let request: EchoRequest = serde_json::from_str(&args)

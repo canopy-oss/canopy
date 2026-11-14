@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::auth::http::AuthHttpError;
+use super::auth::{cookies::AuthCookies, http::AuthHttpError};
 use axum::{
     Extension,
     extract::FromRequestParts,
@@ -40,6 +40,13 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
                         "Authentication is unavailable",
                     ))
                 })?;
+
+        let policy = parts
+            .extensions
+            .get::<AuthCookies>()
+            .copied()
+            .unwrap_or_default();
+
         let cookies = CookieJar::from_headers(&parts.headers);
         // Explicit Bearer credentials take precedence. Invalid headers never fall back to a cookie.
         let token = if parts.headers.contains_key(header::AUTHORIZATION) {
@@ -65,7 +72,7 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
             token
         } else {
             cookies
-                .get("__Host-canopy_session")
+                .get(policy.session_name())
                 .map(|cookie| cookie.value())
                 .ok_or_else(unauthorized)?
         };

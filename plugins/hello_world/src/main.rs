@@ -5,9 +5,6 @@ use dioxus::prelude::*;
 
 mod protocol;
 
-#[cfg(feature = "server")]
-mod server;
-
 #[cfg(feature = "web")]
 use protocol::{EchoRequest, EchoResponse};
 

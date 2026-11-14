@@ -1,9 +1,15 @@
 use anyhow::{Context, Result, ensure};
-use canopy_plugin_package::{Entrypoint, validate_path as validate_archive_path};
+use canopy_plugin_registry::PluginFilePath;
+
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
+
+pub(crate) struct Entrypoint {
+    pub module: String,
+    pub wasm: String,
+}
 
 #[derive(Deserialize)]
 struct DioxusManifest {
@@ -30,6 +36,7 @@ pub(crate) fn resolve_entrypoint(platform_dir: &Path, bin: &str) -> Result<Entry
         manifest.cli_version.starts_with("0.7."),
         "unsupported Dioxus build manifest version"
     );
+
     let public = platform_dir.join("public");
     let source = public.join("wasm");
     let resolve = |source_path: &Path| -> Result<String> {
@@ -47,6 +54,7 @@ pub(crate) fn resolve_entrypoint(platform_dir: &Path, bin: &str) -> Result<Entry
             "ambiguous Dioxus source artifact {}",
             source_path.display()
         );
+
         let entries = matches.first().copied().with_context(|| {
             format!(
                 "Dioxus manifest has no main artifact {}",
@@ -58,14 +66,16 @@ pub(crate) fn resolve_entrypoint(platform_dir: &Path, bin: &str) -> Result<Entry
             "ambiguous Dioxus entrypoint {}",
             source_path.display()
         );
-        validate_archive_path(&entries[0].bundled_path)?;
+        PluginFilePath::new(&entries[0].bundled_path)?;
         let path = format!("assets/{}", entries[0].bundled_path);
         ensure!(
             public.join(&path).is_file(),
             "Dioxus entrypoint is missing: {path}"
         );
+
         Ok(path)
     };
+
     Ok(Entrypoint {
         module: resolve(&source.join(bin).with_extension("js"))?,
         wasm: resolve(&source.join(format!("{bin}_bg")).with_extension("wasm"))?,

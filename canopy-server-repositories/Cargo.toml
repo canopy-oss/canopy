@@ -18,7 +18,6 @@ thiserror = "2.0.20"
 tokio = { version = "1.53.1", features = ["fs", "io-util"] }
 uuid = { version = "1.26.1", features = ["v4", "v7", "serde"] }
 
-canopy-plugin-package = { path = "../canopy-plugin-package" }
 tempfile = "3"
 fs2 = "0.4"
 walkdir = "2"

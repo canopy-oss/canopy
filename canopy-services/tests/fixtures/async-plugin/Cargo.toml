@@ -1,0 +1,13 @@
+[package]
+name = "async-plugin-fixture"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+canopy-plugin = { path = "../../../../canopy-plugin", features = ["server"] }
+futures = { version = "0.3", default-features = false, features = ["async-await"] }

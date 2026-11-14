@@ -27,6 +27,10 @@ impl PluginVersion {
         Ok(Self(value))
     }
 
+    pub fn new_unchecked(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

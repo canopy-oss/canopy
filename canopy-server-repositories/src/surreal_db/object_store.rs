@@ -127,8 +127,8 @@ impl SurrealObjectRepository {
             .db
             .client(tenant_id, "app")
             .await?
-            .create(RecordId::from(object.key))
-            .content(put)
+            .upsert(RecordId::from(object.key))
+            .merge(put)
             .await?
         else {
             return Err(ObjectRepositoryError::EngineError(anyhow!(
@@ -160,9 +160,30 @@ impl SurrealObjectRepository {
     ) -> Result<Vec<Object>, ObjectRepositoryError> {
         let db_client = self.db.client(tenant_id, "app").await?;
 
-        let builder = db_client.select("object").range(range_value(&query));
+        let statement = match query.direction {
+            crate::object_store::Direction::Asc => {
+                "SELECT * FROM object WHERE collection_key = $collection AND ($start = NONE OR range_key >= $start) AND ($end = NONE OR range_key < $end) ORDER BY range_key ASC LIMIT $limit"
+            }
+            crate::object_store::Direction::Desc => {
+                "SELECT * FROM object WHERE collection_key = $collection AND ($start = NONE OR range_key >= $start) AND ($end = NONE OR range_key < $end) ORDER BY range_key DESC LIMIT $limit"
+            }
+        };
 
-        let records: Vec<SurrealObject> = builder.await?;
+        let (start, end) = query
+            .range
+            .map(|range| (range.start, range.end))
+            .unwrap_or_default();
+
+        let mut response = db_client
+            .query(statement)
+            .bind(("collection", query.collection_key.to_string()))
+            .bind(("start", start.map(|key| key.to_string())))
+            .bind(("end", end.map(|key| key.to_string())))
+            .bind(("limit", query.limit))
+            .await?
+            .check()?;
+
+        let records: Vec<SurrealObject> = response.take(0)?;
 
         Ok(records.into_iter().map(Into::into).collect())
     }

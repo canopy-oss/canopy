@@ -144,3 +144,34 @@ async fn missing_verifier_is_a_server_configuration_error() {
     let error = HttpError::from(error);
     assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+#[tokio::test]
+async fn development_session_cookie_is_accepted_only_with_loopback_cookie_policy() {
+    let token = token(claims());
+
+    for development in [false, true] {
+        let (mut parts, _) = Request::new(()).into_parts();
+        parts.extensions.insert(verifier());
+
+        if development {
+            parts
+                .extensions
+                .insert(AuthCookies::for_origin(Some("http://localhost:3000"), true));
+        }
+
+        parts.headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("canopy_dev_session={token}")).unwrap(),
+        );
+
+        let result = AuthenticatedSession::from_request_parts(&mut parts, &()).await;
+
+        if development {
+            assert!(result.is_ok());
+        } else {
+            let error = HttpError::from(result.err().expect("development cookie must be rejected"));
+
+            assert_eq!(error.status, StatusCode::UNAUTHORIZED);
+        }
+    }
+}

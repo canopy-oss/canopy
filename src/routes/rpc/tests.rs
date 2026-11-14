@@ -1,174 +1,322 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, process::Command, sync::Arc, sync::OnceLock};
 
+use async_trait::async_trait;
 use axum::{
     Extension, Router,
     body::Body,
-    extract::State,
     http::{Request, StatusCode, header},
-    response::Response,
 };
-use canopy_plugin_package::{Entrypoint, PluginConfig, RUNTIME, SERVER_COMPONENT_PATH, layout};
-use canopy_rpc::{RpcRequest, RpcResponse};
-use canopy_server_repositories::plugin_cache::{CachedPluginRepository, PluginCacheConfig};
-use canopy_services::{plugin::PluginService, rpc::RpcService};
+use canopy_plugin_cache::MockPluginCache;
+use canopy_server_repositories::{
+    object_store::{
+        CompositeKey, Object, ObjectRepository, ObjectRepositoryError, Put, Query, Subscription,
+    },
+    plugin_instance::MockPluginInstanceRepository,
+};
+use canopy_services::auth::{SessionTokenConfig, SessionTokenIssuer};
 use dioxus::server::{DioxusRouterExt, FullstackState};
 use http_body_util::BodyExt;
+use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use serde_json::{Value, json};
 use tower::ServiceExt;
+use uuid::Uuid;
 
-async fn registry(State(layout): State<PathBuf>, request: Request<Body>) -> Response {
-    let path = request.uri().path();
-    if path == "/v2/" || path == "/v2" {
-        return Response::new(Body::empty());
+use super::*;
+
+const PRIVATE_KEY: &[u8] =
+    include_bytes!("../../../canopy-services/src/auth/testdata/session_private.pem");
+const PUBLIC_KEY: &[u8] =
+    include_bytes!("../../../canopy-services/src/auth/testdata/session_public.pem");
+
+struct UnusedObjects;
+
+#[async_trait]
+impl ObjectRepository for UnusedObjects {
+    async fn put(&self, _: &str, _: Put) -> Result<Object, ObjectRepositoryError> {
+        unreachable!()
     }
-
-    if path.contains("/manifests/") {
-        let (bytes, _) = layout::read(&layout).unwrap();
-        return Response::builder()
-            .header(
-                header::CONTENT_TYPE,
-                "application/vnd.oci.image.manifest.v1+json",
-            )
-            .header(
-                "Docker-Content-Digest",
-                canopy_plugin_package::digest(&bytes),
-            )
-            .body(Body::from(bytes))
-            .unwrap();
+    async fn get(&self, _: &str, _: CompositeKey) -> Result<Option<Object>, ObjectRepositoryError> {
+        unreachable!()
     }
-
-    if let Some((_, digest)) = path.split_once("/blobs/")
-        && let Ok(hex) = canopy_plugin_package::digest_hex(digest)
-        && let Ok(bytes) = std::fs::read(layout.join("blobs/sha256").join(hex))
-    {
-        return Response::new(Body::from(bytes));
+    async fn query(&self, _: &str, _: Query) -> Result<Vec<Object>, ObjectRepositoryError> {
+        unreachable!()
     }
-
-    Response::builder().status(404).body(Body::empty()).unwrap()
+    async fn live_query(
+        &self,
+        _: &str,
+        _: Query,
+    ) -> Result<Subscription<'_>, ObjectRepositoryError> {
+        unreachable!()
+    }
+    async fn delete(
+        &self,
+        _: &str,
+        _: CompositeKey,
+    ) -> Result<Option<Object>, ObjectRepositoryError> {
+        unreachable!()
+    }
 }
 
-async fn call(app: Router, function: &str, data: serde_json::Value) -> RpcResponse {
-    let request_id = uuid::Uuid::new_v4();
+fn component() -> &'static Vec<u8> {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+
+    BYTES.get_or_init(|| {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("canopy-services/tests/fixtures/async-plugin/Cargo.toml");
+
+        let target = std::env::temp_dir().join("canopy-async-plugin-fixture");
+
+        let output = Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "--offline",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--manifest-path",
+            ])
+            .arg(manifest)
+            .arg("--target-dir")
+            .arg(&target)
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let path = target.join("async-plugin.wasm");
+
+        let output = Command::new("wasm-tools")
+            .args(["component", "new"])
+            .arg(target.join("wasm32-unknown-unknown/debug/async_plugin_fixture.wasm"))
+            .arg("-o")
+            .arg(&path)
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        std::fs::read(path).unwrap()
+    })
+}
+
+fn app(instances: MockPluginInstanceRepository, cache: MockPluginCache) -> Router {
+    let issuer = SessionTokenIssuer::new(
+        SessionTokenConfig {
+            issuer: "https://canopy.example".into(),
+            audience: "canopy-web".into(),
+            key_id: "test".into(),
+            lifetime_seconds: 3600,
+        },
+        PRIVATE_KEY,
+        PUBLIC_KEY,
+    )
+    .unwrap();
+
+    let rpc = PluginService::new(
+        Arc::new(instances),
+        Arc::new(cache),
+        Arc::new(UnusedObjects),
+    )
+    .unwrap();
+
+    Router::new()
+        .register_server_functions()
+        .with_state(FullstackState::headless())
+        .layer(Extension(Arc::new(issuer.verifier())))
+        .layer(Extension(Arc::new(rpc)))
+}
+
+fn token() -> String {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut header = Header::new(Algorithm::EdDSA);
+    header.typ = Some("canopy-session+jwt".into());
+    header.kid = Some("test".into());
+
+    encode(
+        &header,
+        &json!({
+            "iss": "https://canopy.example", "aud": "canopy-web",
+            "sub": "user:00000000-0000-0000-0000-000000000002",
+            "iat": now, "exp": now + 3600, "jti": Uuid::new_v4(),
+            "tenant_id": "00000000-0000-0000-0000-000000000001",
+            "identity_provider_issuer": "https://idp.example", "auth_time": now,
+        }),
+        &EncodingKey::from_ed_pem(PRIVATE_KEY).unwrap(),
+    )
+    .unwrap()
+}
+
+async fn call(
+    app: Router,
+    auth: Option<&str>,
+    instance: &str,
+    function: &str,
+) -> (StatusCode, Value) {
     let envelope = RpcRequest {
-        request_id,
+        request_id: Uuid::from_u128(3),
         function: function.into(),
-        data,
+        data: json!({"message": "hello"}),
     };
+
+    let mut request = Request::post("/api/rpc").header(header::CONTENT_TYPE, "application/json");
+
+    if let Some(auth) = auth {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {auth}"));
+    }
+
     let response = app
         .oneshot(
-            Request::post("/api/rpc")
-                .header(header::CONTENT_TYPE, "application/json")
+            request
                 .body(Body::from(
-                    serde_json::to_vec(&serde_json::json!({ "data": envelope })).unwrap(),
+                    serde_json::to_vec(&json!({ "instance_id": instance, "data": envelope }))
+                        .unwrap(),
                 ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let response: RpcResponse = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(response.request_id, request_id);
 
-    response
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+
+    (status, serde_json::from_slice(&body).unwrap())
 }
 
-/// Uses the actual Rust component, OCI distribution, verified cache, Wasmtime,
-/// and Dioxus HTTP serialization. No registry or database daemon is required.
-#[tokio::test]
-#[ignore = "build hello_world with --bin hello_world --release --target wasm32-wasip2 --no-default-features --features server first"]
-async fn live_wasm_rpc_through_oci_cache_and_http() {
-    let component = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins/hello_world/target/wasm32-wasip2/release/hello_world.wasm");
-    assert!(
-        component.is_file(),
-        "build the hello_world server component first"
-    );
-    let temp = tempfile::tempdir().unwrap();
-    let public = temp.path().join("public");
-    std::fs::create_dir_all(public.join("_server")).unwrap();
-    std::fs::write(public.join("index.html"), "<html></html>").unwrap();
-    std::fs::write(public.join("app.js"), "").unwrap();
-    std::fs::write(public.join("app.wasm"), "browser placeholder").unwrap();
-    std::fs::copy(component, public.join(SERVER_COMPONENT_PATH)).unwrap();
-    let config = PluginConfig {
-        schema: 1,
-        name: "hello_world".into(),
-        version: "0.1.0".into(),
-        description: None,
-        runtime: RUNTIME.into(),
-        asset_base_path: PluginConfig::base_path("hello_world", "0.1.0"),
-        entrypoint: Entrypoint {
-            module: "app.js".into(),
-            wasm: "app.wasm".into(),
-        },
-        server_component: SERVER_COMPONENT_PATH.into(),
-    };
-    let layout_path = temp.path().join("layout");
-    layout::build(&public, &config, &layout_path).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let registry_task = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            Router::new().fallback(registry).with_state(layout_path),
-        )
-        .await
-        .unwrap();
-    });
-    let cache = PluginCacheConfig {
-        root_plugin: format!("{address}/canopy/hello-world:0.1.0"),
-        http_hosts: vec![address.to_string()],
-        directory: temp.path().join("cache"),
-        max_bytes: 32 * 1024 * 1024,
-    };
-    let repository = CachedPluginRepository::connect(&cache).await.unwrap();
-    drop(repository);
-    registry_task.abort();
-    let _ = registry_task.await;
+fn instances() -> MockPluginInstanceRepository {
+    let mut instances = MockPluginInstanceRepository::new();
 
-    // A restart with the registry offline must use the complete verified bundle.
-    let repository = CachedPluginRepository::connect(&cache).await.unwrap();
-    let service = Arc::new(RpcService::new(&repository).await.unwrap());
-    let files = Arc::new(PluginService::new(Box::new(repository), None));
-    let app = Router::new()
-        .register_server_functions()
-        .with_state(FullstackState::headless())
-        .merge(crate::routes::plugin::router(files))
-        .layer(Extension(service));
-    let (first, second) = tokio::join!(
-        call(
+    instances.expect_get().returning(|tenant, id| {
+        assert_eq!(tenant, Uuid::from_u128(1).into());
+        assert_eq!(id, Uuid::from_u128(2).into());
+
+        Ok(Some(
+            serde_json::from_value(json!({
+                "id": id, "image": "canopy/hello_world", "parent": null, "config": {},
+                "created_at": "2026-11-13T00:00:00Z", "updated_at": "2026-11-13T00:00:00Z",
+            }))
+            .unwrap(),
+        ))
+    });
+
+    instances
+}
+
+#[tokio::test]
+async fn requires_authentication_and_valid_instance_before_repository_access() {
+    let app = app(MockPluginInstanceRepository::new(), MockPluginCache::new());
+
+    let (status, _) = call(app.clone(), None, &Uuid::from_u128(2).to_string(), "echo").await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = call(
+        app.clone(),
+        Some("invalid"),
+        &Uuid::from_u128(2).to_string(),
+        "echo",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = call(app, Some(&token()), "invalid", "echo").await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn authenticated_rpc_executes_the_selected_instance_and_preserves_the_envelope() {
+    let mut cache = MockPluginCache::new();
+
+    cache.expect_open().returning(|identity, path| {
+        assert_eq!(identity.name.as_str(), "canopy/hello_world");
+        assert_eq!(path, &canopy_plugin_cache::PluginFilePath::server_module());
+
+        Ok(Some(Box::new(std::io::Cursor::new(component().clone()))))
+    });
+
+    let app = app(instances(), cache);
+
+    for (function, code) in [("echo", 200), ("missing", 404), ("invalid-args", 400)] {
+        let (status, body) = call(
             app.clone(),
-            "echo",
-            serde_json::json!({"message": "live α"})
-        ),
-        call(
-            app.clone(),
-            "echo",
-            serde_json::json!({"message": "second request"})
-        ),
-    );
-    assert_eq!(first.code, Some(200));
-    assert_eq!(
-        first.data,
-        serde_json::json!({"message": "Hello from server Wasm! You sent: live α"})
-    );
-    assert_eq!(second.code, Some(200));
-    assert_eq!(
-        second.data,
-        serde_json::json!({"message": "Hello from server Wasm! You sent: second request"})
-    );
-    let unknown = call(app.clone(), "missing", serde_json::json!({})).await;
-    assert_eq!(unknown.code, Some(404));
-    assert!(unknown.data["error"].as_str().unwrap().contains("missing"));
-    let invalid = call(app.clone(), "echo", serde_json::json!({"message": 42})).await;
-    assert_eq!(invalid.code, Some(400));
-    let response = app
-        .oneshot(
-            Request::get("/plugins/hello_world/0.1.0/files/_server/plugin.wasm")
-                .body(Body::empty())
-                .unwrap(),
+            Some(&token()),
+            &Uuid::from_u128(2).to_string(),
+            function,
         )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+
+        let response: RpcResponse = serde_json::from_value(body).unwrap();
+
+        assert_eq!(response.request_id, Uuid::from_u128(3));
+        assert_eq!(response.code, Some(code));
+
+        if code == 200 {
+            assert_eq!(response.data, json!({"message": "hello"}));
+        }
+    }
+}
+
+#[tokio::test]
+async fn unknown_instances_and_private_engine_errors_are_mapped_to_rpc_responses() {
+    let mut missing = MockPluginInstanceRepository::new();
+
+    missing.expect_get().returning(|_, _| Ok(None));
+
+    let (status, body) = call(
+        app(missing, MockPluginCache::new()),
+        Some(&token()),
+        &Uuid::from_u128(2).to_string(),
+        "echo",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["code"], 404);
+
+    let mut cache = MockPluginCache::new();
+
+    cache.expect_open().returning(|_, _| {
+        Err(canopy_plugin_cache::PluginCacheError::ProviderError(
+            anyhow::anyhow!("private credentials"),
+        ))
+    });
+
+    let (_, body) = call(
+        app(instances(), cache),
+        Some(&token()),
+        &Uuid::from_u128(2).to_string(),
+        "echo",
+    )
+    .await;
+
+    assert_eq!(body["code"], 500);
+    assert!(!body.to_string().contains("private credentials"));
+}
+
+#[test]
+fn service_errors_map_to_transport_codes() {
+    for (error, code) in [
+        (PluginServiceError::Busy, 503),
+        (PluginServiceError::Timeout, 504),
+        (PluginServiceError::MissingServerModule, 404),
+        (
+            PluginServiceError::PluginRuntimeError(anyhow::anyhow!("secret")),
+            500,
+        ),
+    ] {
+        let (actual, message) = rpc_error(error);
+
+        assert_eq!(actual, code);
+        assert!(!message.contains("secret"));
+    }
 }

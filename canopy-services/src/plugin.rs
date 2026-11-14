@@ -1,9 +1,12 @@
-use canopy_server_repositories::plugin_store::{
-    AssetReader, PluginRepository, PluginRepositoryError,
+use std::sync::Arc;
+
+use canopy_plugin_cache::{
+    PluginCache, PluginCacheError, PluginFilePath, PluginIdentity, PluginName, PluginVersion,
 };
+use tokio::io::AsyncRead;
 
 pub struct PluginService {
-    plugins: Box<dyn PluginRepository>,
+    plugins: Arc<dyn PluginCache>,
     public_origin: Option<String>,
 }
 
@@ -12,15 +15,11 @@ pub struct AssetRequest<'a> {
     pub version: &'a str,
     pub path: Option<&'a str>,
     pub host: Option<&'a str>,
-    pub if_none_match: Option<&'a str>,
 }
 
 pub struct AssetResponse {
-    /// None means the client's cached representation is current.
-    pub body: Option<AssetReader>,
+    pub body: Box<dyn AsyncRead + Send + Unpin>,
     pub content_type: String,
-    pub size: u64,
-    pub etag: String,
     pub cache_control: &'static str,
     pub content_security_policy: String,
     pub document: bool,
@@ -33,11 +32,11 @@ pub enum PluginServiceError {
     #[error("invalid host")]
     InvalidHost,
     #[error(transparent)]
-    Repository(#[from] PluginRepositoryError),
+    Repository(#[from] PluginCacheError),
 }
 
 impl PluginService {
-    pub fn new(plugins: Box<dyn PluginRepository>, public_origin: Option<String>) -> Self {
+    pub fn new(plugins: Arc<dyn PluginCache>, public_origin: Option<String>) -> Self {
         Self {
             plugins,
             public_origin,
@@ -50,43 +49,41 @@ impl PluginService {
     ) -> Result<AssetResponse, PluginServiceError> {
         let document = request.path.is_none();
         let path = request.path.unwrap_or("index.html");
-        if path == "_server" || path.starts_with("_server/") {
+        let path = PluginFilePath::new(path).map_err(|_| PluginServiceError::NotFound)?;
+
+        if path == PluginFilePath::server_module() || path.as_path().starts_with("_server") {
             return Err(PluginServiceError::NotFound);
         }
 
-        let asset = self
-            .plugins
-            .asset(request.name, request.version, path)
-            .await?
-            .ok_or(PluginServiceError::NotFound)?;
+        let plugin = PluginIdentity {
+            name: PluginName::new(request.name).map_err(|_| PluginServiceError::NotFound)?,
+            version: PluginVersion::new(request.version)
+                .map_err(|_| PluginServiceError::NotFound)?,
+        };
+
+        let prefix = format!("/plugins/{}/{}/files", plugin.name, plugin.version);
+
         let policy = if document {
-            self.document_policy(&asset.plugin.asset_base_path, request.host)?
+            self.document_policy(&prefix, request.host)?
         } else {
             "sandbox; default-src 'none'".into()
         };
-        let etag = format!("\"{}\"", asset.digest);
-        let matches = request.if_none_match.is_some_and(|value| {
-            value
-                .split(',')
-                .any(|value| value.trim().trim_start_matches("W/") == etag || value.trim() == "*")
-        });
-        let body = if matches {
-            None
-        } else {
-            Some(
-                self.plugins
-                    .open(request.name, request.version, path)
-                    .await?
-                    .ok_or(PluginServiceError::NotFound)?,
-            )
-        };
+
+        let body = self
+            .plugins
+            .open(&plugin, &path)
+            .await
+            .map_err(|error| match error {
+                PluginCacheError::PluginUnavailable => PluginServiceError::NotFound,
+                error => PluginServiceError::Repository(error),
+            })?
+            .ok_or(PluginServiceError::NotFound)?;
+
         Ok(AssetResponse {
             body,
-            content_type: mime_guess::from_path(path)
+            content_type: mime_guess::from_path(path.as_path())
                 .first_or_octet_stream()
                 .to_string(),
-            size: asset.size,
-            etag,
             cache_control: if document {
                 "no-store"
             } else {
@@ -115,6 +112,7 @@ impl PluginService {
                 .ok_or(PluginServiceError::InvalidHost)?;
             format!("http://{host}{prefix}/ https://{host}{prefix}/")
         };
+
         Ok(format!(
             "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' {asset_source} 'wasm-unsafe-eval'; connect-src {asset_source}; style-src {asset_source} 'unsafe-inline'; img-src {asset_source} data: blob:; font-src {asset_source} data:; media-src {asset_source}; frame-src 'none'; worker-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
         ))

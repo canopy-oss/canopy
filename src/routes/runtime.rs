@@ -11,8 +11,8 @@ use {
 pub struct RootPluginResponse {
     pub name: String,
     pub version: String,
-    pub digest: String,
     pub entrypoint: String,
+    pub instance_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -27,7 +27,7 @@ impl From<canopy_services::runtime::RootPlugin> for RootPluginResponse {
             entrypoint: format!("/plugins/{}/{}/", plugin.name, plugin.version),
             name: plugin.name,
             version: plugin.version,
-            digest: plugin.digest,
+            instance_id: plugin.instance_id,
         }
     }
 }
@@ -49,7 +49,7 @@ pub async fn root() -> Result<RootPluginResponse> {
             axum::http::HeaderValue::from_static("no-cache"),
         );
     }
-    Ok(runtime.root_plugin().await?.into())
+    Ok(runtime.root_plugin().into())
 }
 
 #[cfg(feature = "server")]
