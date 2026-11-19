@@ -24,7 +24,7 @@ async fn streams_namespaced_assets_and_keeps_the_document_sandboxed() {
         ))))
     });
 
-    let app = router(Arc::new(PluginService::new(
+    let app = router(Arc::new(PluginAssetService::new(
         Arc::new(cache),
         Some("https://canopy.example".into()),
     )));
@@ -77,7 +77,7 @@ async fn streams_namespaced_assets_and_keeps_the_document_sandboxed() {
 
 #[tokio::test]
 async fn server_modules_and_invalid_plugin_identifiers_never_reach_the_cache() {
-    let app = router(Arc::new(PluginService::new(
+    let app = router(Arc::new(PluginAssetService::new(
         Arc::new(MockPluginCache::new()),
         None,
     )));

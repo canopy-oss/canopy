@@ -5,7 +5,7 @@ use canopy_plugin_cache::{
 };
 use tokio::io::AsyncRead;
 
-pub struct PluginService {
+pub struct PluginAssetService {
     plugins: Arc<dyn PluginCache>,
     public_origin: Option<String>,
 }
@@ -26,7 +26,7 @@ pub struct AssetResponse {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum PluginServiceError {
+pub enum PluginAssetsServiceError {
     #[error("plugin asset not found")]
     NotFound,
     #[error("invalid host")]
@@ -35,7 +35,7 @@ pub enum PluginServiceError {
     Repository(#[from] PluginCacheError),
 }
 
-impl PluginService {
+impl PluginAssetService {
     pub fn new(plugins: Arc<dyn PluginCache>, public_origin: Option<String>) -> Self {
         Self {
             plugins,
@@ -46,19 +46,19 @@ impl PluginService {
     pub async fn file(
         &self,
         request: AssetRequest<'_>,
-    ) -> Result<AssetResponse, PluginServiceError> {
+    ) -> Result<AssetResponse, PluginAssetsServiceError> {
         let document = request.path.is_none();
         let path = request.path.unwrap_or("index.html");
-        let path = PluginFilePath::new(path).map_err(|_| PluginServiceError::NotFound)?;
+        let path = PluginFilePath::new(path).map_err(|_| PluginAssetsServiceError::NotFound)?;
 
         if path == PluginFilePath::server_module() || path.as_path().starts_with("_server") {
-            return Err(PluginServiceError::NotFound);
+            return Err(PluginAssetsServiceError::NotFound);
         }
 
         let plugin = PluginIdentity {
-            name: PluginName::new(request.name).map_err(|_| PluginServiceError::NotFound)?,
+            name: PluginName::new(request.name).map_err(|_| PluginAssetsServiceError::NotFound)?,
             version: PluginVersion::new(request.version)
-                .map_err(|_| PluginServiceError::NotFound)?,
+                .map_err(|_| PluginAssetsServiceError::NotFound)?,
         };
 
         let prefix = format!("/plugins/{}/{}/files", plugin.name, plugin.version);
@@ -74,10 +74,10 @@ impl PluginService {
             .open(&plugin, &path)
             .await
             .map_err(|error| match error {
-                PluginCacheError::PluginUnavailable => PluginServiceError::NotFound,
-                error => PluginServiceError::Repository(error),
+                PluginCacheError::PluginUnavailable => PluginAssetsServiceError::NotFound,
+                error => PluginAssetsServiceError::Repository(error),
             })?
-            .ok_or(PluginServiceError::NotFound)?;
+            .ok_or(PluginAssetsServiceError::NotFound)?;
 
         Ok(AssetResponse {
             body,
@@ -98,7 +98,7 @@ impl PluginService {
         &self,
         prefix: &str,
         host: Option<&str>,
-    ) -> Result<String, PluginServiceError> {
+    ) -> Result<String, PluginAssetsServiceError> {
         let asset_source = if let Some(origin) = &self.public_origin {
             format!("{origin}{prefix}/")
         } else {
@@ -109,7 +109,7 @@ impl PluginService {
                             .bytes()
                             .all(|byte| byte.is_ascii_alphanumeric() || b".:-[]".contains(&byte))
                 })
-                .ok_or(PluginServiceError::InvalidHost)?;
+                .ok_or(PluginAssetsServiceError::InvalidHost)?;
             format!("http://{host}{prefix}/ https://{host}{prefix}/")
         };
 

@@ -16,14 +16,14 @@ use axum::{
     routing::get,
 };
 #[cfg(feature = "server")]
-use canopy_services::plugin::{AssetRequest, PluginService, PluginServiceError};
+use canopy_services::plugin_assets::{AssetRequest, PluginAssetService, PluginAssetsServiceError};
 #[cfg(feature = "server")]
 use std::sync::Arc;
 #[cfg(feature = "server")]
 use tokio_util::io::ReaderStream;
 
 #[cfg(feature = "server")]
-pub fn router(service: Arc<PluginService>) -> Router {
+pub fn router(service: Arc<PluginAssetService>) -> Router {
     Router::new()
         .route("/plugins/{namespace}/{name}/{version}/", get(file))
         .route(
@@ -35,7 +35,7 @@ pub fn router(service: Arc<PluginService>) -> Router {
 
 #[cfg(feature = "server")]
 async fn file(
-    State(service): State<Arc<PluginService>>,
+    State(service): State<Arc<PluginAssetService>>,
     Path(path): Path<PluginPath>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
@@ -50,9 +50,9 @@ async fn file(
         })
         .await
         .map_err(|error| match error {
-            PluginServiceError::NotFound => StatusCode::NOT_FOUND,
-            PluginServiceError::InvalidHost => StatusCode::BAD_REQUEST,
-            PluginServiceError::Repository(error) => {
+            PluginAssetsServiceError::NotFound => StatusCode::NOT_FOUND,
+            PluginAssetsServiceError::InvalidHost => StatusCode::BAD_REQUEST,
+            PluginAssetsServiceError::Repository(error) => {
                 tracing::error!(%error, "failed to read plugin asset");
                 StatusCode::INTERNAL_SERVER_ERROR
             }
