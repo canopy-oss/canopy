@@ -228,6 +228,7 @@ fn service(
                 id,
                 slug: "acme".parse().unwrap(),
                 auth: configs.pop_front().unwrap(),
+                root_plugin_instance: None,
             }))
         });
     let mut users = MockUserRepository::new();

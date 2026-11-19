@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use surrealdb::types::{RecordId, SurrealValue};
 
 use crate::{
+    plugin_instance::PluginInstanceId,
     surreal_db::SurrealClientPool,
     tenant::{
         AuthConfig, NewTenant, Tenant, TenantId, TenantOidcConfig, TenantRepository,
@@ -28,6 +29,7 @@ pub struct SurrealTenant {
     pub id: TenantId,
     pub slug: TenantSlug,
     pub auth: SurrealAuthConfig,
+    pub root_plugin_instance: Option<PluginInstanceId>,
 }
 
 #[derive(Debug, Clone, SurrealValue)]
@@ -81,6 +83,7 @@ impl From<SurrealTenant> for Tenant {
             id: value.id,
             slug: value.slug,
             auth: value.auth.into(),
+            root_plugin_instance: value.root_plugin_instance,
         }
     }
 }
@@ -94,6 +97,11 @@ pub struct SurrealNewTenant {
 #[derive(Debug, Clone, SurrealValue)]
 struct SurrealAuthUpdate {
     auth: SurrealAuthConfig,
+}
+
+#[derive(Debug, SurrealValue)]
+struct SurrealRootPluginInstanceUpdate {
+    root_plugin_instance: Option<PluginInstanceId>,
 }
 
 pub struct SurrealTenantRepository {
@@ -161,6 +169,29 @@ impl SurrealTenantRepository {
         Ok(tenant.into())
     }
 
+    async fn set_root_plugin_instance(
+        &self,
+        id: TenantId,
+        root_plugin_instance: Option<PluginInstanceId>,
+    ) -> Result<Tenant, TenantRepositoryError> {
+        let Some(tenant): Option<SurrealTenant> = self
+            .db
+            .client("sys_admin", "tenants")
+            .await?
+            .update(RecordId::from(id))
+            .merge(SurrealRootPluginInstanceUpdate {
+                root_plugin_instance,
+            })
+            .await?
+        else {
+            return Err(TenantRepositoryError::EngineError(anyhow!(
+                "expected updated object, received None"
+            )));
+        };
+
+        Ok(tenant.into())
+    }
+
     async fn delete(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError> {
         Ok(self
             .db
@@ -212,6 +243,15 @@ impl TenantRepository for SurrealTenantRepository {
         auth: AuthConfig,
     ) -> Result<Tenant, TenantRepositoryError> {
         self.update_auth_config(id, auth).await
+    }
+
+    async fn set_root_plugin_instance(
+        &self,
+        id: TenantId,
+        root_plugin_instance: Option<PluginInstanceId>,
+    ) -> Result<Tenant, TenantRepositoryError> {
+        self.set_root_plugin_instance(id, root_plugin_instance)
+            .await
     }
 
     async fn delete(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError> {

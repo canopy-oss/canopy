@@ -100,6 +100,7 @@ fn service(auth: Option<AuthConfig>, pending: MockPendingLoginRepository) -> Aut
                 id: tenant_id(),
                 slug: "acme".parse().unwrap(),
                 auth,
+                root_plugin_instance: None,
             }))
         });
 
@@ -144,6 +145,7 @@ async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
                     id: tenant_id(),
                     slug: "acme".parse().unwrap(),
                     auth: AuthConfig::Oidc(selected_config.clone()),
+                    root_plugin_instance: None,
                 }))
             });
         let service = AuthService::new(

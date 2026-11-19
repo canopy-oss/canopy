@@ -2,6 +2,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::plugin_instance::PluginInstanceId;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct TenantId(Uuid);
@@ -55,6 +57,7 @@ pub struct Tenant {
     pub id: TenantId,
     pub slug: TenantSlug,
     pub auth: AuthConfig,
+    pub root_plugin_instance: Option<PluginInstanceId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,6 +144,13 @@ pub trait TenantRepository: Send + Sync {
         &self,
         id: TenantId,
         auth: AuthConfig,
+    ) -> Result<Tenant, TenantRepositoryError>;
+
+    /// Sets the tenant's root plugin instance. Pass `None` to clear it.
+    async fn set_root_plugin_instance(
+        &self,
+        id: TenantId,
+        root_plugin_instance: Option<PluginInstanceId>,
     ) -> Result<Tenant, TenantRepositoryError>;
 
     async fn delete(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError>;

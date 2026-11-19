@@ -1287,6 +1287,7 @@ async fn schema_id_defaults_generate_uuid_record_keys_for_table_only_creates() {
 #[tokio::test]
 async fn tenant_repository_uses_typed_record_ids() {
     use canopy_server_repositories::{
+        plugin_instance::PluginInstanceId,
         surreal_db::tenant::SurrealTenantRepository,
         tenant::{AuthConfig, NewTenant, TenantOidcConfig, TenantRepository},
     };
@@ -1377,15 +1378,41 @@ async fn tenant_repository_uses_typed_record_ids() {
             .unwrap()
             .is_some()
     );
+
+    assert_eq!(tenant.root_plugin_instance, None);
+
+    let root_id = PluginInstanceId::from(Uuid::new_v4());
+
+    let updated = repository
+        .set_root_plugin_instance(tenant.id, Some(root_id))
+        .await
+        .unwrap();
+
+    assert_eq!(updated.root_plugin_instance, Some(root_id));
+
+    assert_eq!(
+        repository
+            .get_by_slug(&tenant.slug)
+            .await
+            .unwrap()
+            .unwrap()
+            .root_plugin_instance,
+        Some(root_id)
+    );
+
     let updated = repository
         .update_auth_config(tenant.id, auth("https://new.example"))
         .await
         .unwrap();
+
     assert_eq!(updated.id, tenant.id);
     assert_eq!(updated.slug.as_ref(), "acme");
+    assert_eq!(updated.root_plugin_instance, Some(root_id));
+
     let AuthConfig::Oidc(config) = updated.auth else {
         panic!("expected OIDC configuration");
     };
+
     assert_eq!(config.issuer_url, "https://new.example");
     assert_eq!(config.redirect_uri, "https://app.example/auth/callback");
     assert_eq!(config.max_age_seconds, Some(300));
@@ -1397,6 +1424,24 @@ async fn tenant_repository_uses_typed_record_ids() {
         repository.get(tenant.id).await.unwrap().unwrap().auth,
         AuthConfig::Disabled
     ));
+
+    let updated = repository
+        .set_root_plugin_instance(tenant.id, None)
+        .await
+        .unwrap();
+
+    assert_eq!(updated.root_plugin_instance, None);
+
+    assert_eq!(
+        repository
+            .get(tenant.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .root_plugin_instance,
+        None
+    );
+
     assert_eq!(
         repository.delete(tenant.id).await.unwrap().unwrap().id,
         tenant.id
