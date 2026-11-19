@@ -78,8 +78,6 @@ PY
 fi
 
 cat > "$dev_dir/canopy.toml" <<'CONFIG'
-root_plugin = "localhost:5000/canopy/todo:1.0.0"
-root_instance_id = "00000000-0000-0000-0000-000000000100"
 public_origin = "http://localhost:3000"
 allow_insecure_loopback_auth = true
 [[registries]]
@@ -105,16 +103,22 @@ run "${compose[@]}" up -d --wait --wait-timeout 180
 echo 'Applying SurrealDB schemas and creating the acme tenant...'
 bootstrap_sql() {
     local namespace="$1" database="$2" file="$3"
-    run surreal sql --endpoint http://127.0.0.1:8000 --namespace "$namespace" --database "$database" \
-        --hide-welcome --multi --json < "$file" > "$dev_dir/schema-result.json" 2> "$dev_dir/schema-error.txt"
+    # Keep Bash job notifications out of the SQL command's stderr log.
+    run bash -c '
+        exec surreal sql --endpoint http://127.0.0.1:8000 --namespace "$1" --database "$2" --hide-welcome --multi --json \
+            < "$3" > "$4/schema-result.json" 2> "$4/schema-error.txt"
+    ' _ "$namespace" "$database" "$file" "$dev_dir"
     if [[ -s "$dev_dir/schema-error.txt" ]]; then
         cat "$dev_dir/schema-error.txt" >&2
         return 1
     fi
     # The SQL shell can report per-statement errors while exiting successfully.
-    python3 - "$dev_dir/schema-result.json" <<'PY'
+    python3 - "$dev_dir/schema-result.json" "$namespace/$database> " <<'PY'
 import json, pathlib, sys
-text = pathlib.Path(sys.argv[1]).read_text().strip()
+prompt = sys.argv[2]
+lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+# The CLI can prefix its JSON output with the namespace/database prompt.
+text = "\n".join(line[len(prompt):] if line.startswith(prompt) else line for line in lines).strip()
 decoder = json.JSONDecoder()
 def check(value):
     if isinstance(value, list):

@@ -10,7 +10,7 @@ const PRIVATE_KEY: &[u8] =
 const PUBLIC_KEY: &[u8] =
     include_bytes!("../../../canopy-services/src/auth/testdata/session_public.pem");
 
-fn verifier() -> Arc<SessionTokenVerifier> {
+pub(in crate::routes) fn verifier() -> Arc<SessionTokenVerifier> {
     Arc::new(
         SessionTokenIssuer::new(
             SessionTokenConfig {
@@ -27,7 +27,7 @@ fn verifier() -> Arc<SessionTokenVerifier> {
     )
 }
 
-fn claims() -> Value {
+pub(in crate::routes) fn claims() -> Value {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
     json!({"iss":"https://canopy.example.com","aud":"canopy-web","sub":"user:00000000-0000-0000-0000-000000000002",
@@ -35,7 +35,7 @@ fn claims() -> Value {
         "identity_provider_issuer":"https://idp.example","auth_time":now-300})
 }
 
-fn token(claims: Value) -> String {
+pub(in crate::routes) fn token(claims: Value) -> String {
     let mut header = Header::new(Algorithm::EdDSA);
     header.typ = Some("canopy-session+jwt".into());
     header.kid = Some("session-test".into());

@@ -878,6 +878,7 @@ dependencies = [
  "canopy-rpc",
  "canopy-server-repositories",
  "chrono",
+ "futures",
  "jsonwebtoken 11.1.0",
  "mime_guess",
  "mockall",

@@ -11,8 +11,6 @@ pub struct Config {
     #[serde(default)]
     pub allow_insecure_loopback_auth: bool,
     pub session: Session,
-    pub root_plugin: String,
-    pub root_instance_id: Option<canopy_server_repositories::plugin_instance::PluginInstanceId>,
     /// Browser-facing origin when a reverse proxy changes the Host header.
     pub public_origin: Option<String>,
     pub registries: Vec<Registry>,
@@ -108,8 +106,13 @@ impl Config {
             !config.allow_insecure_loopback_auth || config.public_origin.is_some(),
             "insecure local auth requires an explicit loopback public_origin"
         );
-        let source = config.root_reference()?;
+        ensure!(
+            !config.registries.is_empty(),
+            "at least one plugin registry is required"
+        );
+
         let mut hosts = BTreeSet::new();
+
         for registry in &config.registries {
             ensure!(
                 !registry.host.is_empty()
@@ -119,10 +122,7 @@ impl Config {
             );
             ensure!(hosts.insert(&registry.host), "duplicate registry host");
         }
-        ensure!(
-            hosts.contains(&source.registry().to_string()),
-            "root plugin registry is not configured"
-        );
+
         ensure!(
             config.plugin_cache.max_bytes > 0,
             "cache budget must be positive"
@@ -133,41 +133,8 @@ impl Config {
                 .context("configuration directory")?
                 .join(&config.plugin_cache.directory);
         }
-        config.root_identity()?;
 
         Ok(config)
-    }
-    fn root_reference(&self) -> Result<oci_client::Reference> {
-        let host = self
-            .root_plugin
-            .split('/')
-            .next()
-            .context("missing registry")?;
-        ensure!(
-            self.root_plugin.contains('/')
-                && (host.contains('.') || host.contains(':') || host == "localhost"),
-            "root plugin requires a fully qualified OCI reference"
-        );
-
-        self.root_plugin
-            .parse()
-            .context("invalid root plugin reference")
-    }
-
-    pub fn root_identity(&self) -> Result<canopy_plugin_cache::PluginIdentity> {
-        let reference = self.root_reference()?;
-        ensure!(
-            reference.digest().is_none(),
-            "root plugin must use a version tag; digest references are not supported by the plugin cache"
-        );
-
-        Ok(canopy_plugin_cache::PluginIdentity {
-            name: reference.repository().parse()?,
-            version: reference
-                .tag()
-                .context("root plugin requires a version tag")?
-                .parse()?,
-        })
     }
 
     pub fn http_hosts(&self) -> Vec<String> {
@@ -186,14 +153,16 @@ mod tests {
     fn session_settings() -> &'static str {
         "\n[session]\nissuer = 'https://canopy.example.com'\naudience = 'canopy-web'\nkey_id = 'test'\nlifetime_seconds = 3600\nprivate_key_file = 'secrets/session.pem'\npublic_key_file = 'secrets/session-public.pem'\n"
     }
+
     #[test]
     fn defaults_relative_paths_and_registry_validation() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("canopy.toml");
-        let text = "root_plugin = 'localhost:5000/example/plugin:1.0.0'\n[[registries]]\nhost = 'localhost:5000'\nplain_http = true\n";
+        let text = "[[registries]]\nhost = 'localhost:5000'\nplain_http = true\n";
         let text = format!("{text}{}", session_settings());
         std::fs::write(&path, &text).unwrap();
         let config = Config::load(&path).unwrap();
+
         assert_eq!(
             config.plugin_cache.directory,
             directory
@@ -202,13 +171,17 @@ mod tests {
                 .unwrap()
                 .join("target/plugin-cache")
         );
+
         assert_eq!(config.http_hosts(), ["localhost:5000"]);
+
         std::fs::write(
             &path,
-            text.replace("host = 'localhost:5000'", "host = 'ghcr.io'"),
+            text.replace("host = 'localhost:5000'", "host = 'invalid/host'"),
         )
         .unwrap();
+
         assert!(Config::load(&path).is_err());
+
         std::fs::write(&path, format!("{text}\n[plugin_cache]\nmax_bytes = 0\n")).unwrap();
         assert!(Config::load(&path).is_err());
     }
@@ -217,7 +190,7 @@ mod tests {
     fn public_origin_is_validated_and_normalized() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("canopy.toml");
-        let text = "root_plugin = 'localhost:5000/example/plugin:1.0.0'\n[[registries]]\nhost = 'localhost:5000'\n";
+        let text = "[[registries]]\nhost = 'localhost:5000'\n";
         let text = format!("{text}{}", session_settings());
         for origin in [
             "http://localhost:3000",

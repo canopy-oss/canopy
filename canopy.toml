@@ -1,4 +1,3 @@
-root_plugin = "localhost:5000/canopy/hello_world:0.1.0"
 public_origin = "http://localhost:3000"
 
 [[registries]]

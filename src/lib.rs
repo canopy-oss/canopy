@@ -50,7 +50,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
         .layer(axum::Extension(state.auth))
         .layer(axum::Extension(state.sessions))
         .layer(axum::Extension(state.users))
-        .layer(axum::Extension(state.runtime))
+        .layer(axum::Extension(state.bootstrap))
         .layer(axum::Extension(state.rpc))
         .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(
             |request: &axum::http::Request<_>| {

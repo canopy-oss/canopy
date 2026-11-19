@@ -1,4 +1,6 @@
+use axum::http::StatusCode;
 use canopy_server_repositories::users::UserRepositoryError;
+use canopy_services::user::UserServiceError;
 use serde_json::json;
 
 use super::*;
@@ -40,7 +42,7 @@ fn user_errors_map_to_http_statuses_without_leaking_repository_errors() {
             "User profile is unavailable",
         ),
     ] {
-        let error = HttpError::from(UserHttpError::from(error));
+        let error = errors::convert_user_error(error);
 
         assert_eq!(error.status, status);
         assert_eq!(error.message.as_deref(), Some(message));

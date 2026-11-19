@@ -2,19 +2,31 @@ use std::sync::Arc;
 
 use canopy_server_repositories::{
     tenant::TenantId,
-    users::{UserId, UserRepository, UserRepositoryError, UserStatus},
+    users::{User, UserId, UserRepository, UserRepositoryError, UserStatus},
 };
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublicUserProfile {
     pub user_id: UserId,
     pub display_name: String,
     pub email: String,
     pub email_verified: bool,
     pub avatar_url: Option<String>,
+}
+
+impl From<User> for PublicUserProfile {
+    fn from(user: User) -> Self {
+        Self {
+            user_id: user.id,
+            display_name: user.profile.display_name,
+            email: user.profile.email,
+            email_verified: user.profile.email_verified,
+            avatar_url: user.profile.avatar_url,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -48,16 +60,11 @@ impl UserService {
             .await?
             .ok_or(UserServiceError::NotFound)?;
 
+        // TODO: Move this check up where we decide this at the API validation layer not here
         if user.status != UserStatus::Active {
             return Err(UserServiceError::InactiveUser);
         }
 
-        Ok(PublicUserProfile {
-            user_id: user.id,
-            display_name: user.profile.display_name,
-            email: user.profile.email,
-            email_verified: user.profile.email_verified,
-            avatar_url: user.profile.avatar_url,
-        })
+        Ok(user.into())
     }
 }

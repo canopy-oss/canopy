@@ -1,10 +1,12 @@
 use std::{sync::Arc, time::Duration};
 
-use canopy_plugin_cache::{PluginCache, PluginCacheError, PluginFilePath};
+use canopy_plugin_cache::{
+    PluginCache, PluginCacheError, PluginFilePath, PluginName, PluginVersion,
+};
 use canopy_rpc::{RpcRequest, RpcResponse};
 use canopy_server_repositories::{
     object_store::ObjectRepository,
-    plugin_instance::{PluginInstanceRepository, PluginInstanceRepositoryError},
+    plugin_instance::{PluginInstance, PluginInstanceRepository, PluginInstanceRepositoryError},
     tenant::TenantId,
 };
 use tokio::{io::AsyncReadExt, sync::Semaphore};
@@ -22,6 +24,23 @@ use wasmtime_wasi::{
 pub use canopy_server_repositories::plugin_instance::PluginInstanceId;
 
 pub use canopy_server_repositories::object_store::Key;
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct PublicPluginInstance {
+    pub instance_id: PluginInstanceId,
+    pub name: PluginName,
+    pub version: PluginVersion,
+}
+
+impl From<PluginInstance> for PublicPluginInstance {
+    fn from(value: canopy_server_repositories::plugin_instance::PluginInstance) -> Self {
+        Self {
+            instance_id: value.id,
+            name: value.identity.name,
+            version: value.identity.version,
+        }
+    }
+}
 
 mod storage;
 

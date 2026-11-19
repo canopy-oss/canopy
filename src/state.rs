@@ -10,10 +10,10 @@ use canopy_server_repositories::surreal_db::{
 };
 use canopy_services::{
     auth::{AuthService, SessionTokenIssuer, SessionTokenVerifier},
+    bootstrap::BootstrapService,
     health::HealthCheckService,
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
-    runtime::RuntimeService,
     user::UserService,
 };
 use oci_client::secrets::RegistryAuth;
@@ -27,7 +27,7 @@ pub struct AppState {
     pub users: Arc<UserService>,
     pub plugins: Arc<PluginAssetService>,
     pub health_check: Arc<HealthCheckService>,
-    pub runtime: Arc<RuntimeService>,
+    pub bootstrap: Arc<BootstrapService>,
     pub rpc: Arc<PluginRpcService>,
 }
 
@@ -81,10 +81,13 @@ impl AppState {
         .await?;
 
         let user_repository = Arc::new(SurrealUserRepository::new(client.clone()));
+        let tenant_repository = Arc::new(SurrealTenantRepository::new(client.clone()));
+        let plugin_instances = Arc::new(SurrealPluginInstanceRepository::new(client.clone()));
         let users = UserService::new(user_repository.clone());
+
         let mut auth = AuthService::new(
-            user_repository,
-            Arc::new(SurrealTenantRepository::new(client.clone())),
+            user_repository.clone(),
+            tenant_repository.clone(),
             Arc::new(SurrealPendingLoginRepository::new(client.clone())),
             Arc::new(session_tokens),
         );
@@ -93,13 +96,19 @@ impl AppState {
             auth = auth.with_insecure_loopback_for_development();
         }
 
-        let objects = Arc::new(SurrealObjectRepository::new(client.clone()));
+        let objects = Arc::new(SurrealObjectRepository::new(client));
 
         let rpc = Arc::new(PluginRpcService::new(
-            Arc::new(SurrealPluginInstanceRepository::new(client)),
+            plugin_instances.clone(),
             plugins.clone(),
             objects,
         )?);
+
+        let bootstrap = Arc::new(BootstrapService::new(
+            user_repository,
+            tenant_repository,
+            plugin_instances,
+        ));
 
         tracing::info!("connected to object repository at {url}");
 
@@ -117,10 +126,7 @@ impl AppState {
                 config.public_origin.clone(),
             )),
             health_check: Arc::new(HealthCheckService),
-            runtime: Arc::new(
-                RuntimeService::new(config.root_identity()?)
-                    .with_root_instance(config.root_instance_id.map(|id| id.to_string())),
-            ),
+            bootstrap,
         })
     }
 }

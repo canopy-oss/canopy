@@ -29,18 +29,17 @@ export is `invoke: async func(name, args) -> result<string, plugin-error>`.
 
 ## Server configuration and assets
 
-`canopy.toml` specifies an OCI root reference, registry hosts, session settings,
-and an optional cache directory. The root reference must have a valid plugin
-name and tag; digest-pinned references are not supported by the new cache.
-Registries are searched in configured order. HTTPS is the default, with explicit
-per-host HTTP exceptions for development.
+`canopy.toml` specifies registry hosts, session settings, and an optional cache
+directory. Registries are searched in configured order. HTTPS is the default,
+with explicit per-host HTTP exceptions for development.
 
-The runtime root route reports the configured name, version, and document URL.
-An optional `root_instance_id` supplies the default RPC target; it does not
-create that instance. `just dev` seeds and selects `canopy/todo` for the acme tenant. Runtime cache data defaults to
-`target/plugin-cache`, relative to the configuration file. The disk cache
-currently has no eviction policy; the retained `max_bytes` setting is not yet
-enforced by this storage implementation.
+The tenant record selects a root plugin instance. The authenticated
+`GET /api/client/bootstrap` response supplies the instance ID, plugin name, and
+version to the host. If the tenant has no root instance, the main page directs
+the user to their tenant admin. `just dev` seeds and selects `canopy/todo` for
+the acme tenant. Runtime cache data defaults to `target/plugin-cache`, relative
+to the configuration file. The disk cache currently has no eviction policy.
+The retained `max_bytes` setting is not yet enforced by this storage implementation.
 
 Asset routes use `/plugins/{namespace}/{name}/{version}/` for the document and
 `/plugins/{namespace}/{name}/{version}/files/{path}` for files. They stream from
@@ -49,8 +48,8 @@ with a restrictive Content Security Policy. `server.wasm` and the legacy
 `_server/` directory cannot be served through these routes.
 
 The cache has no per-file size or digest metadata. Asset responses therefore
-omit ETag and explicit Content-Length headers, and the root response has no
-manifest digest. Documents use `no-store`; versioned files use immutable caching.
+omit ETag and explicit Content-Length headers. Documents use `no-store`.
+Versioned files use immutable caching.
 
 ## RPC and storage
 
@@ -70,11 +69,9 @@ Dioxus server function at `POST /api/rpc` with this body:
 }
 ```
 
-The host page accepts the explicit target through `?instance_id=<uuid>`.
-This overrides the configured `root_instance_id`, which the host uses when no
-query parameter is supplied. Each instance stores a plugin name (`namespace/plugin`)
-and an explicit version. RPC uses both to load the server module. Root-instance
-discovery and selecting the displayed plugin from an instance remain future work.
+The host sends root plugin RPCs to the instance ID from bootstrap. Each instance
+stores a plugin name (`namespace/plugin`) and an explicit version. RPC uses both
+to load the server module.
 
 The endpoint requires a verified Canopy session and takes the tenant ID from
 that session. Instance lookup and every storage operation use that tenant.

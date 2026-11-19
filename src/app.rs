@@ -1,37 +1,47 @@
 use dioxus::prelude::*;
 
-use crate::routes::runtime::RootPluginResponse;
+use crate::routes::bootstrap::{RootPluginResponse, client_bootstrap};
 
-/// Fetch the root plugin through the shared fullstack route.
 #[component]
 pub fn App() -> Element {
-    let current_user = use_server_future(|| async {
-        match crate::routes::user::me().await {
-            Ok(user) => Ok(Some(user)),
+    let bootstrap = use_server_future(|| async {
+        match client_bootstrap().await {
+            Ok(bootstrap) => Ok(Some(bootstrap)),
             Err(error) if error.status == dioxus::fullstack::StatusCode::UNAUTHORIZED => Ok(None),
             Err(error) => Err(error.to_string()),
         }
     })?;
-    let root_plugin = use_server_future(|| async {
-        crate::routes::runtime::root()
-            .await
-            .map_err(|error| error.to_string())
-    })?;
 
-    match current_user.read().clone() {
-        Some(Ok(Some(user))) => rsx! {
-            div {
-                id: "logged-in-user",
-                style: "position:fixed;top:0;left:0;right:0;height:48px;display:flex;align-items:center;gap:12px;padding:0 20px;box-sizing:border-box;background:#f5f6f8;color:#172033;font:14px system-ui;z-index:1;border-bottom:1px solid #ddd;",
-                strong { "Canopy" }
-                span { "Signed in as {user.display_name}" }
-                span { style:"color:#657084;", "({user.email})" }
+    let bootstrap = bootstrap.read();
+
+    match bootstrap.as_ref() {
+        Some(Ok(Some(bootstrap))) => {
+            let user = &bootstrap.user_profile;
+            let tenant = &bootstrap.tenant_info;
+
+            rsx! {
+                header {
+                    id: "logged-in-user",
+                    style: "position:fixed;top:0;left:0;right:0;height:48px;display:flex;align-items:center;gap:12px;padding:0 20px;box-sizing:border-box;background:#f5f6f8;color:#172033;font:14px system-ui;z-index:1;border-bottom:1px solid #ddd;",
+                    strong { "Canopy" }
+                    span { "Tenant: {tenant.slug}" }
+                    span { "Signed in as {user.display_name}" }
+                    span { style: "color:#657084;", "({user.email})" }
+                }
+                if let Some(plugin) = &bootstrap.root_plugin {
+                    CanopyHost { plugin: plugin.clone() }
+                } else {
+                    main { style: "padding: 68px 20px 20px; font: 16px system-ui;",
+                        p { role: "alert",
+                            "This tenant isn't configured. Contact your tenant admin."
+                        }
+                    }
+                }
             }
-            CanopyHost { root_plugin: root_plugin.read().clone() }
-        },
+        }
         Some(Ok(None)) => rsx! { LoginForm {} },
         Some(Err(error)) => {
-            rsx! { div { role:"alert", "Unable to load your session: {error}" } LoginForm {} }
+            rsx! { div { role: "alert", "Unable to load your session: {error}" } LoginForm {} }
         }
         None => rsx! { div { "Loading..." } },
     }
@@ -83,39 +93,38 @@ fn LoginForm() -> Element {
 }
 
 #[component]
-fn CanopyHost(root_plugin: Option<Result<RootPluginResponse, String>>) -> Element {
-    // Wait for hydration so bootstrap has installed the host message listener
-    // before the iframe can announce that its plugin is ready.
+fn CanopyHost(plugin: RootPluginResponse) -> Element {
     let mut mounted = use_signal(|| false);
 
-    use_effect(move || mounted.set(true));
+    #[cfg(feature = "web")]
+    let instance_id = plugin.instance_id.clone();
+
+    // Install the RPC listener before the iframe can announce that it is ready.
+    use_effect(move || {
+        #[cfg(feature = "web")]
+        crate::bootstrap::start_host_rpc(instance_id.clone());
+
+        mounted.set(true);
+    });
 
     if !mounted() {
         return rsx! { div { "Loading..." } };
     }
 
-    match root_plugin {
-        Some(Ok(plugin)) => rsx! {
-            iframe {
-                id: "canopy-root-plugin",
-                src: "{plugin.entrypoint}",
-                title: "{plugin.name} {plugin.version}",
-                referrerpolicy: "no-referrer",
-                "sandbox": "allow-scripts",
-                style: "
-                    position: fixed;
-                    inset: 48px 0 0;
-                    width: 100vw;
-                    height: calc(100vh - 48px);
-                    border: none;
-                 ",
-            }
-        },
-        Some(Err(err)) => rsx! {
-            div { "Failed to load root plugin: {err}" }
-        },
-        None => rsx! {
-            div { "Loading..." }
-        },
+    rsx! {
+        iframe {
+            id: "canopy-root-plugin",
+            src: "/plugins/{plugin.name}/{plugin.version}/",
+            title: "{plugin.name} {plugin.version}",
+            referrerpolicy: "no-referrer",
+            "sandbox": "allow-scripts",
+            style: "
+                position: fixed;
+                inset: 48px 0 0;
+                width: 100vw;
+                height: calc(100vh - 48px);
+                border: none;
+             ",
+        }
     }
 }

@@ -12,7 +12,7 @@ use canopy_services::auth::{SessionTokenVerifier, VerifiedSession};
 use dioxus::prelude::HttpError;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// A verified Canopy session. Upstream ID tokens cannot satisfy this extractor.
 pub(crate) struct AuthenticatedSession(VerifiedSession);
