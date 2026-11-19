@@ -7,11 +7,6 @@ pub struct RootPlugin {
     pub instance_id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Health {
-    pub status: String,
-}
-
 pub struct RuntimeService {
     root: PluginIdentity,
     instance_id: Option<String>,
@@ -36,12 +31,6 @@ impl RuntimeService {
             name: self.root.name.to_string(),
             version: self.root.version.to_string(),
             instance_id: self.instance_id.clone(),
-        }
-    }
-
-    pub fn health(&self) -> Health {
-        Health {
-            status: "ok".into(),
         }
     }
 }
