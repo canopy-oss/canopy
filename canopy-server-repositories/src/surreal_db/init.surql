@@ -34,7 +34,8 @@ DEFINE INDEX IF NOT EXISTS object_pk_sk
 
 DEFINE TABLE IF NOT EXISTS plugin_instance SCHEMALESS;
 DEFINE FIELD IF NOT EXISTS id ON plugin_instance TYPE uuid DEFAULT rand::uuid::v4();
-DEFINE FIELD IF NOT EXISTS image ON plugin_instance TYPE string;
+DEFINE FIELD IF NOT EXISTS name ON plugin_instance TYPE string;
+DEFINE FIELD IF NOT EXISTS version ON plugin_instance TYPE string;
 DEFINE FIELD IF NOT EXISTS parent ON plugin_instance TYPE option<record<plugin_instance>>;
 DEFINE FIELD IF NOT EXISTS config ON plugin_instance TYPE any;
 DEFINE FIELD IF NOT EXISTS created_at ON plugin_instance

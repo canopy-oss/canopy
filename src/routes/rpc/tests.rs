@@ -198,8 +198,12 @@ fn instances() -> MockPluginInstanceRepository {
 
         Ok(Some(
             serde_json::from_value(json!({
-                "id": id, "image": "canopy/hello_world", "parent": null, "config": {},
-                "created_at": "2026-11-13T00:00:00Z", "updated_at": "2026-11-13T00:00:00Z",
+                "id": id,
+                "plugin": { "name": "canopy/hello_world", "version": "1.0" },
+                "parent": null,
+                "config": {},
+                "created_at": "2026-11-13T00:00:00Z",
+                "updated_at": "2026-11-13T00:00:00Z",
             }))
             .unwrap(),
         ))

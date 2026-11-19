@@ -1,10 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use crate::{
-    plugin_instance::{NewPluginInstance, PluginInstanceId, PluginInstanceRepository},
-    surreal_db::{Config, SurrealClientPool, plugin_instance::SurrealPluginInstanceRepository},
-    tenant::TenantId,
-};
+use canopy_plugin_registry::PluginIdentity;
 use surrealdb::{
     Surreal,
     engine::remote::ws::{Client, Ws},
@@ -14,6 +10,12 @@ use testcontainers::{
 };
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
+
+use crate::{
+    plugin_instance::{NewPluginInstance, PluginInstanceId, PluginInstanceRepository},
+    surreal_db::{Config, SurrealClientPool, plugin_instance::SurrealPluginInstanceRepository},
+    tenant::TenantId,
+};
 
 type RemoteDb = Surreal<Client>;
 
@@ -123,13 +125,21 @@ async fn crud_and_tenant_isolation() {
         .create(
             tenant,
             NewPluginInstance {
-                image: "registry.example/parent:v1".into(),
+                plugin: PluginIdentity {
+                    name: "example/parent".parse().unwrap(),
+                    version: "v1".parse().unwrap(),
+                },
                 parent: None,
                 config: serde_json::json!({}),
             },
         )
         .await
         .unwrap();
+
+    let plugin = PluginIdentity {
+        name: "example/plugin".parse().unwrap(),
+        version: "v1".parse().unwrap(),
+    };
 
     for config in [
         serde_json::json!({"nested": {"enabled": true}, "values": [1, null, "x"]}),
@@ -142,7 +152,7 @@ async fn crud_and_tenant_isolation() {
                 .create(
                     tenant,
                     NewPluginInstance {
-                        image: "registry.example/plugin:v1".into(),
+                        plugin: plugin.clone(),
                         parent,
                         config: config.clone(),
                     },
@@ -151,17 +161,20 @@ async fn crud_and_tenant_isolation() {
                 .unwrap();
 
             assert!(!Uuid::from(created.id).is_nil());
-            assert_eq!(created.image, "registry.example/plugin:v1");
+            assert_eq!(created.identity, plugin);
             assert_eq!(created.config, config);
             assert_eq!(created.parent, parent);
             assert!(created.updated_at >= created.created_at);
 
             let fetched = repo.get(tenant, created.id).await.unwrap().unwrap();
+
             assert_eq!(
                 serde_json::to_value(&fetched).unwrap(),
                 serde_json::to_value(&created).unwrap()
             );
+
             assert!(repo.get(other_tenant, created.id).await.unwrap().is_none());
+
             assert!(
                 repo.delete(other_tenant, created.id)
                     .await
@@ -170,10 +183,12 @@ async fn crud_and_tenant_isolation() {
             );
 
             let deleted = repo.delete(tenant, created.id).await.unwrap().unwrap();
+
             assert_eq!(
                 serde_json::to_value(&deleted).unwrap(),
                 serde_json::to_value(&created).unwrap()
             );
+
             assert!(repo.get(tenant, created.id).await.unwrap().is_none());
             assert!(repo.delete(tenant, created.id).await.unwrap().is_none());
         }
@@ -188,7 +203,10 @@ async fn create_instance(
     repo.create(
         tenant,
         NewPluginInstance {
-            image: "registry.example/plugin:v1".into(),
+            plugin: PluginIdentity {
+                name: "example/plugin".parse().unwrap(),
+                version: "v1".parse().unwrap(),
+            },
             parent,
             config: serde_json::json!({}),
         },

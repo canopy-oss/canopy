@@ -1,6 +1,7 @@
 use std::fmt::Display;
 
 use async_trait::async_trait;
+use canopy_plugin_registry::PluginIdentity;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -34,7 +35,7 @@ impl Display for OciArtifactRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginInstance {
     pub id: PluginInstanceId,
-    pub image: String,
+    pub identity: PluginIdentity,
     pub parent: Option<PluginInstanceId>,
     pub config: serde_json::Value,
     pub created_at: DateTime<Utc>,
@@ -43,7 +44,7 @@ pub struct PluginInstance {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewPluginInstance {
-    pub image: String,
+    pub plugin: PluginIdentity,
     pub parent: Option<PluginInstanceId>,
     pub config: serde_json::Value,
 }

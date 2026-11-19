@@ -2,7 +2,8 @@ use std::{fmt, str::FromStr};
 
 /// A `namespace/plugin` name of at most 255 bytes. Both components contain
 /// lowercase ASCII letters and digits, with single underscores between them.
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
 pub struct PluginName(String);
 
 impl PluginName {

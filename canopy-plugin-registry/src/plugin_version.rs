@@ -6,7 +6,8 @@ use std::{fmt, str::FromStr};
 ///
 /// Matches `[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}` from the
 /// [OCI Distribution Specification](https://github.com/opencontainers/distribution-spec/blob/main/spec.md#pulling-manifests).
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
 pub struct PluginVersion(String);
 
 impl PluginVersion {

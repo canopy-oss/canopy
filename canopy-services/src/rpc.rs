@@ -1,8 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use canopy_plugin_cache::{
-    PluginCache, PluginCacheError, PluginFilePath, PluginIdentity, PluginName, PluginVersion,
-};
+use canopy_plugin_cache::{PluginCache, PluginCacheError, PluginFilePath};
 use canopy_rpc::{RpcRequest, RpcResponse};
 use canopy_server_repositories::{
     object_store::ObjectRepository,
@@ -157,30 +155,6 @@ impl PluginService {
         })
     }
 
-    async fn resolve_plugin(
-        &self,
-        tenant_id: TenantId,
-        instance_id: PluginInstanceId,
-    ) -> Result<PluginIdentity, PluginServiceError> {
-        let instance = self
-            .instances
-            .get(tenant_id, instance_id)
-            .await?
-            .ok_or(PluginServiceError::PluginInstanceNotFound)?;
-
-        let (name, version) = instance
-            .image
-            .rsplit_once(':')
-            .unwrap_or((&instance.image, "1.0"));
-
-        Ok(PluginIdentity {
-            name: PluginName::new(name)
-                .map_err(|error| PluginServiceError::InternalEngineError(error.into()))?,
-            version: PluginVersion::new(version)
-                .map_err(|error| PluginServiceError::InternalEngineError(error.into()))?,
-        })
-    }
-
     pub async fn execute_rpc(
         &self,
         tenant_id: TenantId,
@@ -200,11 +174,15 @@ impl PluginService {
             .try_acquire()
             .map_err(|_| PluginServiceError::Busy)?;
 
-        let plugin = self.resolve_plugin(tenant_id, instance_id).await?;
+        let instance = self
+            .instances
+            .get(tenant_id, instance_id)
+            .await?
+            .ok_or(PluginServiceError::PluginInstanceNotFound)?;
 
         let data = self
             .data
-            .open(&plugin, &PluginFilePath::server_module())
+            .open(&instance.identity, &PluginFilePath::server_module())
             .await?
             .ok_or(PluginServiceError::MissingServerModule)?;
 

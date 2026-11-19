@@ -9,6 +9,7 @@ mock = ["dep:mockall"]
 [dependencies]
 anyhow = "1.0.104"
 async-trait = "0.1.92"
+canopy-plugin-registry = { path = "../canopy-plugin-registry", default-features = false }
 chrono = "0.4.45"
 futures = "0.3.34"
 serde = { version = "1.0.229", features = ["derive"] }

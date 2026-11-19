@@ -1,5 +1,6 @@
 use anyhow::anyhow;
 use async_trait::async_trait;
+use canopy_plugin_registry::{PluginIdentity, PluginName, PluginVersion};
 use chrono::{DateTime, Utc};
 use surrealdb::types::{RecordId, SurrealValue};
 
@@ -21,7 +22,8 @@ impl From<surrealdb::Error> for PluginInstanceRepositoryError {
 #[derive(Debug, Clone, SurrealValue)]
 pub struct SurrealPluginInstance {
     pub id: PluginInstanceId,
-    pub image: String,
+    pub name: String,
+    pub version: String,
     pub parent: Option<PluginInstanceId>,
     pub config: serde_json::Value,
     pub created_at: DateTime<Utc>,
@@ -32,7 +34,10 @@ impl From<SurrealPluginInstance> for PluginInstance {
     fn from(value: SurrealPluginInstance) -> Self {
         Self {
             id: value.id,
-            image: value.image,
+            identity: PluginIdentity {
+                name: PluginName::new_unchecked(value.name),
+                version: PluginVersion::new_unchecked(value.version),
+            },
             parent: value.parent,
             config: value.config,
             created_at: value.created_at,
@@ -43,7 +48,8 @@ impl From<SurrealPluginInstance> for PluginInstance {
 
 #[derive(Debug, Clone, SurrealValue)]
 struct SurrealNewPluginInstance {
-    image: String,
+    name: String,
+    version: String,
     parent: Option<PluginInstanceId>,
     config: serde_json::Value,
 }
@@ -63,7 +69,8 @@ impl SurrealPluginInstanceRepository {
         instance: NewPluginInstance,
     ) -> Result<PluginInstance, PluginInstanceRepositoryError> {
         let content = SurrealNewPluginInstance {
-            image: instance.image,
+            name: instance.plugin.name.to_string(),
+            version: instance.plugin.version.to_string(),
             parent: instance.parent,
             config: instance.config,
         };

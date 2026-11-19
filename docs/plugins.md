@@ -72,9 +72,9 @@ Dioxus server function at `POST /api/rpc` with this body:
 
 The host page accepts the explicit target through `?instance_id=<uuid>`.
 This overrides the configured `root_instance_id`, which the host uses when no
-query parameter is supplied. Instance images can specify `namespace/plugin:tag`;
-legacy untagged image names retain the existing `1.0` fallback. Root-instance
-discovery and selecting the displayed image from an instance remain future work.
+query parameter is supplied. Each instance stores a plugin name (`namespace/plugin`)
+and an explicit version. RPC uses both to load the server module. Root-instance
+discovery and selecting the displayed plugin from an instance remain future work.
 
 The endpoint requires a verified Canopy session and takes the tenant ID from
 that session. Instance lookup and every storage operation use that tenant.

@@ -15,7 +15,7 @@ pub use plugin_version::{InvalidVersion, PluginVersion};
 #[cfg(feature = "oci")]
 pub mod oci;
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginIdentity {
     pub name: PluginName,
     pub version: PluginVersion,

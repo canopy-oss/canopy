@@ -850,6 +850,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "canopy-plugin-registry",
  "chrono",
  "fs2",
  "futures",

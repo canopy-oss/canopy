@@ -1,7 +1,7 @@
 use std::{path::PathBuf, process::Command, sync::OnceLock};
 
 use async_trait::async_trait;
-use canopy_plugin_cache::MockPluginCache;
+use canopy_plugin_cache::{MockPluginCache, PluginIdentity};
 use canopy_server_repositories::{
     object_store::{CompositeKey, Object, ObjectRepositoryError, Put, Query, Subscription},
     plugin_instance::{MockPluginInstanceRepository, PluginInstance},
@@ -131,7 +131,10 @@ fn service() -> PluginService {
 
         Ok(Some(PluginInstance {
             id,
-            image: "example/plugin".into(),
+            identity: PluginIdentity {
+                name: "example/plugin".parse().unwrap(),
+                version: "1.0".parse().unwrap(),
+            },
             parent: None,
             config: serde_json::Value::Null,
             created_at: Utc::now(),
