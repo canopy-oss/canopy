@@ -99,8 +99,8 @@ impl PluginAssetService {
         prefix: &str,
         host: Option<&str>,
     ) -> Result<String, PluginAssetsServiceError> {
-        let asset_source = if let Some(origin) = &self.public_origin {
-            format!("{origin}{prefix}/")
+        let (asset_source, frame_source) = if let Some(origin) = &self.public_origin {
+            (format!("{origin}{prefix}/"), format!("{origin}/plugins/"))
         } else {
             let host = host
                 .filter(|host| {
@@ -110,11 +110,16 @@ impl PluginAssetService {
                             .all(|byte| byte.is_ascii_alphanumeric() || b".:-[]".contains(&byte))
                 })
                 .ok_or(PluginAssetsServiceError::InvalidHost)?;
-            format!("http://{host}{prefix}/ https://{host}{prefix}/")
+
+            (
+                format!("http://{host}{prefix}/ https://{host}{prefix}/"),
+                format!("http://{host}/plugins/ https://{host}/plugins/"),
+            )
         };
 
+        // Omit frame-ancestors so sandboxed plugin parents with opaque origins can embed children.
         Ok(format!(
-            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' {asset_source} 'wasm-unsafe-eval'; connect-src {asset_source}; style-src {asset_source} 'unsafe-inline'; img-src {asset_source} data: blob:; font-src {asset_source} data:; media-src {asset_source}; frame-src 'none'; worker-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' {asset_source} 'wasm-unsafe-eval'; connect-src {asset_source}; style-src {asset_source} 'unsafe-inline'; img-src {asset_source} data: blob:; font-src {asset_source} data:; media-src {asset_source}; frame-src {frame_source}; worker-src 'none'; base-uri 'none'; form-action 'none'"
         ))
     }
 }

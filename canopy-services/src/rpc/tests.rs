@@ -36,7 +36,8 @@ impl ObjectRepository for ConcurrentObjects {
 
         assert!(matches!(
             key.collection_key.to_string().as_str(),
-            "first" | "second"
+            "00000000-0000-0000-0000-000000000002:first"
+                | "00000000-0000-0000-0000-000000000002:second"
         ));
 
         assert!(key.range_key.is_none());

@@ -99,6 +99,7 @@ impl From<wasmtime::Error> for PluginServiceError {
 
 struct ExecutionState {
     tenant_id: String,
+    instance_id: String,
     objects: Arc<dyn ObjectRepository + Send + Sync>,
     table: ResourceTable,
     clocks: WasiClocksCtx,
@@ -226,6 +227,7 @@ impl PluginService {
 
         let state = ExecutionState {
             tenant_id: tenant_id.to_string(),
+            instance_id: instance.id.to_string(),
             objects: self.objects.clone(),
             table: ResourceTable::new(),
             clocks: WasiClocksCtx::default(),

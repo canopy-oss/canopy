@@ -4,11 +4,17 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 use super::{ExecutionState, Key, canopy::server_plugin::storage as bindings};
 
 impl ExecutionState {
+    fn take_collection_key(&mut self, key: Resource<Key>) -> wasmtime::Result<Key> {
+        let key = self.table.delete(key)?;
+
+        Ok(key.prepend(self.instance_id.clone()))
+    }
+
     fn take_key(
         &mut self,
         key: bindings::CompositeKey,
     ) -> wasmtime::Result<repository::CompositeKey> {
-        let collection_key = self.table.delete(key.collection_key)?;
+        let collection_key = self.take_collection_key(key.collection_key)?;
 
         let range_key = key
             .range_key
@@ -22,7 +28,15 @@ impl ExecutionState {
     }
 
     fn export_object(&mut self, object: repository::Object) -> wasmtime::Result<bindings::Object> {
-        let collection_key = self.table.push(object.key.collection_key)?;
+        let collection_key = object
+            .key
+            .collection_key
+            .strip_prefix(&self.instance_id)
+            .ok_or_else(|| {
+                wasmtime::Error::msg("storage returned a collection outside this instance")
+            })?;
+
+        let collection_key = self.table.push(collection_key)?;
 
         let range_key = object
             .key
@@ -124,7 +138,7 @@ impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
     ) -> wasmtime::Result<Result<Vec<bindings::Object>, bindings::ObjectRepositoryError>> {
         let (objects, tenant_id, query) = accessor.with(|mut access| {
             let state = access.get();
-            let collection_key = state.table.delete(query.collection_key)?;
+            let collection_key = state.take_collection_key(query.collection_key)?;
 
             let range = query
                 .range

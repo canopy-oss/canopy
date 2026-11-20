@@ -49,6 +49,8 @@ async fn streams_namespaced_assets_and_keeps_the_document_sandboxed() {
 
     assert!(policy.contains("sandbox allow-scripts"));
     assert!(policy.contains("https://canopy.example/plugins/canopy/hello_world/1.0.0/files/"));
+    assert!(policy.contains("frame-src https://canopy.example/plugins/;"));
+    assert!(!policy.contains("frame-ancestors"));
 
     let body = response.into_body().collect().await.unwrap().to_bytes();
 

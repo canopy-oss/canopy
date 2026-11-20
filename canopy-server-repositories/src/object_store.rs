@@ -22,6 +22,22 @@ impl Key {
         self.0.push(value);
         self
     }
+
+    pub fn prepend(mut self, value: String) -> Self {
+        self.0.insert(0, value);
+
+        self
+    }
+
+    pub fn strip_prefix(mut self, prefix: &str) -> Option<Self> {
+        if self.0.len() < 2 || self.0[0] != prefix {
+            return None;
+        }
+
+        self.0.remove(0);
+
+        Some(self)
+    }
 }
 
 impl Display for Key {

@@ -1,9 +1,9 @@
 use std::{sync::Arc, time::Duration};
 
-use canopy_plugin_cache::{MockPluginCache, PluginFilePath};
+use canopy_plugin_cache::{MockPluginCache, PluginFilePath, PluginIdentity};
 use canopy_rpc::RpcRequest;
 use canopy_server_repositories::{
-    plugin_instance::PluginInstanceId,
+    plugin_instance::{NewPluginInstance, PluginInstanceId, PluginInstanceRepository},
     surreal_db::{
         Config, SurrealClientPool, object_store::SurrealObjectRepository,
         plugin_instance::SurrealPluginInstanceRepository,
@@ -15,12 +15,22 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 async fn invoke(service: &PluginService, tenant: TenantId, function: &str, data: Value) -> Value {
+    invoke_for_instance(service, tenant, instance(), function, data).await
+}
+
+async fn invoke_for_instance(
+    service: &PluginService,
+    tenant: TenantId,
+    instance_id: PluginInstanceId,
+    function: &str,
+    data: Value,
+) -> Value {
     let request_id = Uuid::new_v4();
 
     let response = service
         .execute_rpc(
             tenant,
-            instance(),
+            instance_id,
             RpcRequest {
                 request_id,
                 function: function.into(),
@@ -90,8 +100,25 @@ async fn todo_component_exercises_real_tenant_storage() {
         Ok(Some(Box::new(std::io::Cursor::new(bytes.clone()))))
     });
 
+    let instances = Arc::new(SurrealPluginInstanceRepository::new(pool.clone()));
+
+    let child = instances
+        .create(
+            tenant,
+            NewPluginInstance {
+                plugin: PluginIdentity {
+                    name: "canopy/todo".parse().unwrap(),
+                    version: "1.0.0".parse().unwrap(),
+                },
+                parent: Some(instance()),
+                config: json!({}),
+            },
+        )
+        .await
+        .unwrap();
+
     let service = PluginService::new(
-        Arc::new(SurrealPluginInstanceRepository::new(pool.clone())),
+        instances,
         Arc::new(cache),
         Arc::new(SurrealObjectRepository::new(pool)),
     )
@@ -161,6 +188,37 @@ async fn todo_component_exercises_real_tenant_storage() {
     .await;
 
     assert_eq!(isolated, json!([]));
+
+    let same_tenant_child = invoke_for_instance(
+        &service,
+        tenant,
+        child.id,
+        "list",
+        json!({"limit": 100, "descending": false}),
+    )
+    .await;
+
+    assert_eq!(same_tenant_child, json!([]));
+
+    let child_todo = invoke_for_instance(
+        &service,
+        tenant,
+        child.id,
+        "create",
+        json!({"id": "a", "title": "Child instance task"}),
+    )
+    .await;
+
+    assert_eq!(child_todo["revision"], 1);
+
+    let deleted_child =
+        invoke_for_instance(&service, tenant, child.id, "delete", json!({"id": "a"})).await;
+
+    assert_eq!(deleted_child, child_todo);
+
+    let root_todo = invoke(&service, tenant, "get", json!({"id": "a"})).await;
+
+    assert_eq!(root_todo, updated);
 
     let deleted = invoke(&service, tenant, "delete", json!({"id": "b"})).await;
 

@@ -16,6 +16,12 @@ pub use exports::canopy::server_plugin::server_plugin_runtime::Guest as CanopySe
 pub use exports::canopy::server_plugin::server_plugin_runtime::PluginError;
 
 #[cfg(feature = "web")]
+mod plugin_instance;
+
+#[cfg(feature = "web")]
+pub use plugin_instance::PluginInstance;
+
+#[cfg(feature = "web")]
 pub mod web;
 
 #[cfg(feature = "web")]

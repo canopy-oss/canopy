@@ -66,12 +66,21 @@ pub struct RpcResponse {
 
 #[allow(async_fn_in_trait)]
 pub trait RpcOutboundConnection: 'static + Sync + Send {
-    async fn send_request(&self, data: RpcRequest) -> Result<RpcResponse, RpcError>;
+    async fn send_request(
+        &self,
+        connection_id: &str,
+        data: RpcRequest,
+    ) -> Result<RpcResponse, RpcError>;
+}
+
+pub struct InboundRpcRequest {
+    pub connection_id: String,
+    pub request: RpcRequest,
 }
 
 #[allow(async_fn_in_trait)]
 pub trait RpcInboundConnection: 'static + Sync + Send {
-    async fn next_request(&mut self) -> Option<(RpcRequest, oneshot::Sender<RpcResponse>)>;
+    async fn next_request(&mut self) -> Option<(InboundRpcRequest, oneshot::Sender<RpcResponse>)>;
 }
 
 #[cfg(feature = "web")]
@@ -125,7 +134,6 @@ where
 
     pub fn accept_connection<I: RpcInboundConnection>(
         &self,
-        id: String,
         mut connection: I,
     ) -> Result<(), String> {
         let handle = ConnectionLoopHandle::new();
@@ -134,13 +142,17 @@ where
         let outbound = self.outbound_connection.clone();
 
         let connections_clone = self.inbound_connections.clone();
+
         let mut connections = self.inbound_connections.lock().unwrap();
+
+        let id = Uuid::new_v4().to_string();
+
         connections.insert(id.clone(), handle);
 
         let connection_id = id.clone();
 
         wasm_bindgen_futures::spawn_local(async move {
-            while let Some((request, on_complete)) = connection.next_request().await {
+            while let Some((inbound_request, on_complete)) = connection.next_request().await {
                 if local_handle.is_aborted() {
                     return;
                 }
@@ -149,10 +161,10 @@ where
 
                 // Spawn the request async and send back the response to the response channel
                 wasm_bindgen_futures::spawn_local(async move {
-                    let request_id = request.request_id;
+                    let request_id = inbound_request.request.request_id;
 
                     let response = outbound
-                        .send_request(request)
+                        .send_request(&inbound_request.connection_id, inbound_request.request)
                         .await
                         .unwrap_or_else(|error| RpcResponse {
                             request_id,

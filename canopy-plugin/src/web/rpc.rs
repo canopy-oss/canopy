@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use canopy_rpc::RpcInboundConnection;
+use canopy_rpc::{InboundRpcRequest, RpcInboundConnection};
 
 pub use canopy_rpc::{RpcError, RpcRequest, RpcResponse};
 
@@ -55,9 +55,14 @@ pub struct PluginUpstreamRpcConnection {
 }
 
 impl PluginUpstreamRpcConnection {
-    /// Implements a handshake between a plugin sitting in an iFrame and the main host over a
-    /// message channel.
-    pub async fn connect(host_window: Window) -> Result<Self, RpcError> {
+    /// Connect to the main host using the instance ID in the plugin's URL fragment.
+    pub async fn connect(
+        instance_id: Uuid,
+        origin: String,
+        host_window: Window,
+    ) -> Result<Self, RpcError> {
+        let connection_id = instance_id;
+
         let channel = MessageChannel::new()?;
 
         let host_response_port = channel.port1();
@@ -68,8 +73,6 @@ impl PluginUpstreamRpcConnection {
         // know that it wishes to connect and provides a connection id.
         // Then the host responds back with an ack letting the plugin
         // know it is ready to process requests.
-
-        let connection_id = Uuid::new_v4();
 
         info!(?connection_id, "opening upstream rpc connection");
 
@@ -124,7 +127,7 @@ impl PluginUpstreamRpcConnection {
         // URL by the host.
         host_window.post_message_with_transfer(
             &serde_wasm_bindgen::to_value(&connection_request)?,
-            "*",
+            &origin,
             &transfer_array,
         )?;
 
@@ -226,8 +229,10 @@ impl PluginUpstreamRpcConnection {
 }
 
 pub struct PluginInboundRequestHandler {
-    request_receiver:
-        channel::mpsc::UnboundedReceiver<(RpcRequest, channel::oneshot::Sender<RpcResponse>)>,
+    request_receiver: channel::mpsc::UnboundedReceiver<(
+        InboundRpcRequest,
+        channel::oneshot::Sender<RpcResponse>,
+    )>,
 }
 
 impl PluginInboundRequestHandler {
@@ -267,7 +272,12 @@ impl PluginInboundRequestHandler {
                 let (response_sender, response_receiver) =
                     channel::oneshot::channel::<RpcResponse>();
 
-                if let Err(e) = sender.unbounded_send((request, response_sender)) {
+                let inbound_request = InboundRpcRequest {
+                    connection_id: request_open.connection_id.to_string(), // FIXME: Secure Handshake stuff
+                    request,
+                };
+
+                if let Err(e) = sender.unbounded_send((inbound_request, response_sender)) {
                     warn!(?e, "failed to send request to request handler");
                 }
 
@@ -325,7 +335,7 @@ impl PluginInboundRequestHandler {
 }
 
 impl RpcInboundConnection for PluginInboundRequestHandler {
-    async fn next_request(&mut self) -> Option<(RpcRequest, oneshot::Sender<RpcResponse>)> {
+    async fn next_request(&mut self) -> Option<(InboundRpcRequest, oneshot::Sender<RpcResponse>)> {
         self.request_receiver.next().await
     }
 }

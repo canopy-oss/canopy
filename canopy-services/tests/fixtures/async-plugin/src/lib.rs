@@ -29,15 +29,19 @@ impl CanopyServerPlugin for Plugin {
                 assert_eq!(first.as_ref().unwrap().revision, 1);
                 assert_eq!(second.as_ref().unwrap().revision, 1);
 
-                let output = if name == "tenant" {
-                    first.as_ref().unwrap().value.clone()
-                } else {
-                    "true".into()
-                };
+                if name == "tenant" {
+                    return Ok(first.unwrap().value);
+                }
 
-                drop((first, second));
+                let (first, second) = futures::join!(
+                    storage::get_object(first.unwrap().key),
+                    storage::get_object(second.unwrap().key),
+                );
 
-                Ok(output)
+                assert_eq!(first.unwrap().unwrap().revision, 1);
+                assert_eq!(second.unwrap().unwrap().revision, 1);
+
+                Ok("true".into())
             }
             "invalid-args" => Err(PluginError::IncompatibleArgs("bad arguments".into())),
             _ => Err(PluginError::InvalidName(name)),

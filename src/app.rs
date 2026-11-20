@@ -1,3 +1,5 @@
+#[cfg(feature = "web")]
+use canopy_plugin::PluginInstance;
 use dioxus::prelude::*;
 
 use crate::routes::bootstrap::{RootPluginResponse, client_bootstrap};
@@ -29,7 +31,7 @@ pub fn App() -> Element {
                     span { style: "color:#657084;", "({user.email})" }
                 }
                 if let Some(plugin) = &bootstrap.root_plugin {
-                    CanopyHost { plugin: plugin.clone() }
+                    CanopyHost { root_plugin: plugin.clone() }
                 } else {
                     main { style: "padding: 68px 20px 20px; font: 16px system-ui;",
                         p { role: "alert",
@@ -93,38 +95,39 @@ fn LoginForm() -> Element {
 }
 
 #[component]
-fn CanopyHost(plugin: RootPluginResponse) -> Element {
-    let mut mounted = use_signal(|| false);
-
+fn CanopyHost(root_plugin: RootPluginResponse) -> Element {
     #[cfg(feature = "web")]
-    let instance_id = plugin.instance_id.clone();
+    {
+        let mut mounted = use_signal(|| false);
 
-    // Install the RPC listener before the iframe can announce that it is ready.
-    use_effect(move || {
-        #[cfg(feature = "web")]
-        crate::bootstrap::start_host_rpc(instance_id.clone());
+        // Install the RPC listener before the iframe can announce that it is ready.
+        use_effect(move || {
+            crate::bootstrap::start_host_rpc();
 
-        mounted.set(true);
-    });
+            mounted.set(true);
+        });
 
-    if !mounted() {
-        return rsx! { div { "Loading..." } };
-    }
-
-    rsx! {
-        iframe {
-            id: "canopy-root-plugin",
-            src: "/plugins/{plugin.name}/{plugin.version}/",
-            title: "{plugin.name} {plugin.version}",
-            referrerpolicy: "no-referrer",
-            "sandbox": "allow-scripts",
-            style: "
-                position: fixed;
-                inset: 48px 0 0;
-                width: 100vw;
-                height: calc(100vh - 48px);
-                border: none;
-             ",
+        if mounted() {
+            return rsx! {
+                PluginInstance {
+                    instance_id: root_plugin.instance_id,
+                    name: root_plugin.name,
+                    version: root_plugin.version,
+                    id: "canopy-root-plugin",
+                    style: "
+                        position: fixed;
+                        inset: 48px 0 0;
+                        width: 100vw;
+                        height: calc(100vh - 48px);
+                        border: none;
+                    ",
+                }
+            };
         }
     }
+
+    #[cfg(not(feature = "web"))]
+    let _ = root_plugin;
+
+    rsx! { div { "Loading..." } }
 }
