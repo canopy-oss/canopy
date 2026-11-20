@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use canopy_rpc::{RpcInboundConnection, RpcOutboundConnection};
+use canopy_rpc::RpcInboundConnection;
 
 pub use canopy_rpc::{RpcError, RpcRequest, RpcResponse};
 
@@ -12,7 +12,7 @@ use futures::{
     StreamExt,
     channel::{self, oneshot},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 use web_sys::{
@@ -32,7 +32,7 @@ struct PluginConnectionEstablish {
     connected: bool,
 }
 
-type ActiveRequestCache = Arc<Mutex<HashMap<Uuid, oneshot::Sender<Result<RpcResponse, RpcError>>>>>;
+type ActiveRequestCache = Arc<Mutex<HashMap<Uuid, oneshot::Sender<RpcResponse>>>>;
 
 struct PendingRequest {
     request_id: Uuid,
@@ -150,14 +150,8 @@ impl PluginUpstreamRpcConnection {
                     return;
                 };
 
-                let res = if response.code.is_none() {
-                    Err(RpcError::Transport(anyhow!(response.data.to_string())))
-                } else {
-                    Ok(response)
-                };
-
                 let _ = request_completion
-                    .send(res)
+                    .send(response)
                     .inspect_err(|e| warn!(?e, "unable to complete request"));
             });
 
@@ -170,25 +164,64 @@ impl PluginUpstreamRpcConnection {
             active_requests,
         })
     }
-}
 
-impl RpcOutboundConnection for PluginUpstreamRpcConnection {
-    async fn send_request(&self, data: RpcRequest) -> Result<RpcResponse, RpcError> {
-        let request = serde_wasm_bindgen::to_value(&data)?;
+    /// Call a named function through the main host and decode its response.
+    pub async fn send_request<Req, Resp>(
+        &self,
+        function: &str,
+        request: Req,
+    ) -> Result<Resp, RpcError>
+    where
+        Req: Serialize,
+        Resp: DeserializeOwned,
+    {
+        let request = RpcRequest {
+            request_id: Uuid::new_v4(),
+            function: function.to_owned(),
+            data: serde_json::to_value(&request)?,
+        };
+
+        let request_id = request.request_id;
+        let response = self.send_envelope(request).await?;
+
+        Self::decode_response(request_id, response)
+    }
+
+    async fn send_envelope(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
+        let message = serde_wasm_bindgen::to_value(&request)?;
         let (sender, receiver) = oneshot::channel();
 
         self.active_requests
             .lock()
             .unwrap()
-            .insert(data.request_id, sender);
+            .insert(request.request_id, sender);
+
         let _pending = PendingRequest {
-            request_id: data.request_id,
+            request_id: request.request_id,
             active_requests: self.active_requests.clone(),
         };
 
-        self.upstream_connection.post_message(&request)?;
+        self.upstream_connection.post_message(&message)?;
 
-        receiver.await?
+        Ok(receiver.await?)
+    }
+
+    fn decode_response<Resp: DeserializeOwned>(
+        request_id: Uuid,
+        response: RpcResponse,
+    ) -> Result<Resp, RpcError> {
+        if response.request_id != request_id {
+            return Err(RpcError::Transport(anyhow!("RPC response ID mismatch")));
+        }
+
+        match response.code {
+            Some(200..=299) => Ok(serde_json::from_value(response.data)?),
+            Some(code) => Err(RpcError::Remote {
+                code,
+                message: response.data.to_string(),
+            }),
+            None => Err(RpcError::Transport(anyhow!(response.data.to_string()))),
+        }
     }
 }
 
@@ -294,5 +327,39 @@ impl PluginInboundRequestHandler {
 impl RpcInboundConnection for PluginInboundRequestHandler {
     async fn next_request(&mut self) -> Option<(RpcRequest, oneshot::Sender<RpcResponse>)> {
         self.request_receiver.next().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_typed_responses_and_rejects_failures() {
+        let request_id = Uuid::from_u128(1);
+
+        for (code, response_id) in [
+            (Some(200), request_id),
+            (Some(400), request_id),
+            (None, request_id),
+            (Some(200), Uuid::nil()),
+        ] {
+            let response = RpcResponse {
+                request_id: response_id,
+                code,
+                data: serde_json::json!("test"),
+            };
+
+            let result =
+                PluginUpstreamRpcConnection::decode_response::<String>(request_id, response);
+
+            match (code, response_id == request_id) {
+                (Some(200), true) => assert_eq!(result.unwrap(), "test"),
+                (Some(400), true) => {
+                    assert!(matches!(result, Err(RpcError::Remote { code: 400, .. })));
+                }
+                _ => assert!(matches!(result, Err(RpcError::Transport(_)))),
+            }
+        }
     }
 }

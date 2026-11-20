@@ -1,4 +1,3 @@
-use canopy_rpc::CanopyRpcHandler;
 use dioxus::prelude::*;
 
 pub mod rpc;
@@ -6,7 +5,7 @@ pub mod rpc;
 use rpc::PluginUpstreamRpcConnection;
 
 /// Shared client for requests sent directly to the main host.
-pub type PluginRpcClient = CanopyRpcHandler<PluginUpstreamRpcConnection>;
+pub type PluginRpcClient = PluginUpstreamRpcConnection;
 
 /// Launch a plugin after connecting to the top-level main host.
 ///
@@ -26,8 +25,8 @@ pub fn launch(app: fn() -> Element) {
             .await
             .expect("failed to connect plugin to main host");
 
-        let rpc_client = PluginRpcClient::new(upstream_connection);
-
-        LaunchBuilder::new().with_context(rpc_client).launch(app);
+        LaunchBuilder::new()
+            .with_context(upstream_connection)
+            .launch(app);
     });
 }
