@@ -28,6 +28,8 @@ const PRIVATE_KEY: &[u8] =
 const PUBLIC_KEY: &[u8] =
     include_bytes!("../../../canopy-services/src/auth/testdata/session_public.pem");
 
+const USER_ID: Uuid = Uuid::from_u128(4);
+
 struct UnusedObjects;
 
 #[async_trait]
@@ -133,7 +135,7 @@ fn app(instances: MockPluginInstanceRepository, cache: MockPluginCache) -> Route
         .layer(Extension(Arc::new(rpc)))
 }
 
-fn token() -> String {
+fn token(user_id: Uuid) -> String {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let mut header = Header::new(Algorithm::EdDSA);
     header.typ = Some("canopy-session+jwt".into());
@@ -143,7 +145,7 @@ fn token() -> String {
         &header,
         &json!({
             "iss": "https://canopy.example", "aud": "canopy-web",
-            "sub": "user:00000000-0000-0000-0000-000000000002",
+            "sub": format!("user:{user_id}"),
             "iat": now, "exp": now + 3600, "jti": Uuid::new_v4(),
             "tenant_id": "00000000-0000-0000-0000-000000000001",
             "identity_provider_issuer": "https://idp.example", "auth_time": now,
@@ -158,11 +160,12 @@ async fn call(
     auth: Option<&str>,
     instance: &str,
     function: &str,
+    data: Value,
 ) -> (StatusCode, Value) {
     let envelope = RpcRequest {
         request_id: Uuid::from_u128(3),
         function: function.into(),
-        data: json!({"message": "hello"}),
+        data,
     };
 
     let mut request = Request::post("/api/rpc").header(header::CONTENT_TYPE, "application/json");
@@ -216,7 +219,14 @@ fn instances() -> MockPluginInstanceRepository {
 async fn requires_authentication_and_valid_instance_before_repository_access() {
     let app = app(MockPluginInstanceRepository::new(), MockPluginCache::new());
 
-    let (status, _) = call(app.clone(), None, &Uuid::from_u128(2).to_string(), "echo").await;
+    let (status, _) = call(
+        app.clone(),
+        None,
+        &Uuid::from_u128(2).to_string(),
+        "echo",
+        Value::Null,
+    )
+    .await;
 
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
@@ -225,12 +235,13 @@ async fn requires_authentication_and_valid_instance_before_repository_access() {
         Some("invalid"),
         &Uuid::from_u128(2).to_string(),
         "echo",
+        Value::Null,
     )
     .await;
 
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let (status, _) = call(app, Some(&token()), "invalid", "echo").await;
+    let (status, _) = call(app, Some(&token(USER_ID)), "invalid", "echo", Value::Null).await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
@@ -247,13 +258,17 @@ async fn authenticated_rpc_executes_the_selected_instance_and_preserves_the_enve
     });
 
     let app = app(instances(), cache);
+    let instance_id = Uuid::from_u128(2).to_string();
 
     for (function, code) in [("echo", 200), ("missing", 404), ("invalid-args", 400)] {
+        let data = json!({"message": "hello"});
+
         let (status, body) = call(
             app.clone(),
-            Some(&token()),
-            &Uuid::from_u128(2).to_string(),
+            Some(&token(USER_ID)),
+            &instance_id,
             function,
+            data.clone(),
         )
         .await;
 
@@ -265,8 +280,35 @@ async fn authenticated_rpc_executes_the_selected_instance_and_preserves_the_enve
         assert_eq!(response.code, Some(code));
 
         if code == 200 {
-            assert_eq!(response.data, json!({"message": "hello"}));
+            assert_eq!(response.data, data);
         }
+    }
+
+    for user_id in [USER_ID, Uuid::from_u128(5)] {
+        let (status, body) = call(
+            app.clone(),
+            Some(&token(user_id)),
+            &instance_id,
+            "request-context",
+            json!({
+                "tenant_id": Uuid::nil(),
+                "user_id": Uuid::nil(),
+                "instance_id": Uuid::nil(),
+            }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["code"], 200);
+
+        assert_eq!(
+            body["data"],
+            json!({
+                "tenant_id": Uuid::from_u128(1),
+                "user_id": user_id,
+                "instance_id": instance_id,
+            })
+        );
     }
 }
 
@@ -278,9 +320,10 @@ async fn unknown_instances_and_private_engine_errors_are_mapped_to_rpc_responses
 
     let (status, body) = call(
         app(missing, MockPluginCache::new()),
-        Some(&token()),
+        Some(&token(USER_ID)),
         &Uuid::from_u128(2).to_string(),
         "echo",
+        Value::Null,
     )
     .await;
 
@@ -297,9 +340,10 @@ async fn unknown_instances_and_private_engine_errors_are_mapped_to_rpc_responses
 
     let (_, body) = call(
         app(instances(), cache),
-        Some(&token()),
+        Some(&token(USER_ID)),
         &Uuid::from_u128(2).to_string(),
         "echo",
+        Value::Null,
     )
     .await;
 

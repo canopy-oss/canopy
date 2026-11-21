@@ -1,7 +1,7 @@
 use canopy_plugin::canopy::server_plugin::storage::{
     self, CompositeKey, Direction, Key, Object, Put, Query,
 };
-use canopy_plugin::{CanopyServerPlugin, PluginError};
+use canopy_plugin::{CanopyServerPlugin, PluginError, RequestContext};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::protocol::{Complete, Create, Identify, List, Todo};
@@ -76,7 +76,7 @@ async fn put(value: Value) -> Result<Todo, PluginError> {
 }
 
 impl CanopyServerPlugin for TodoPlugin {
-    async fn invoke(name: String, args: String) -> Result<String, PluginError> {
+    async fn invoke(_: RequestContext, name: String, args: String) -> Result<String, PluginError> {
         match name.as_str() {
             "create" => {
                 let request: Create = decode(&args)?;

@@ -30,6 +30,7 @@ async fn invoke_for_instance(
     let response = service
         .execute_rpc(
             tenant,
+            Uuid::from_u128(1).into(),
             instance_id,
             RpcRequest {
                 request_id,
@@ -247,6 +248,7 @@ async fn todo_component_exercises_real_tenant_storage() {
     let invalid = service
         .execute_rpc(
             tenant,
+            Uuid::from_u128(1).into(),
             instance(),
             RpcRequest {
                 request_id: Uuid::new_v4(),
@@ -262,6 +264,7 @@ async fn todo_component_exercises_real_tenant_storage() {
     let missing = service
         .execute_rpc(
             other_tenant,
+            Uuid::from_u128(1).into(),
             Uuid::new_v4().into(),
             RpcRequest {
                 request_id: Uuid::new_v4(),

@@ -29,7 +29,7 @@ pub async fn request(instance_id: String, data: RpcRequest) -> Result<RpcRespons
     let request_id = data.request_id;
 
     match service
-        .execute_rpc(session.tenant_id(), instance_id, data)
+        .execute_rpc(session.tenant_id(), session.user_id(), instance_id, data)
         .await
     {
         Ok(response) => Ok(response),

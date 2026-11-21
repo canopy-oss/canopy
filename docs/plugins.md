@@ -25,7 +25,8 @@ The package defines `web` and `server` Cargo features, a browser binary, and a
 `cdylib` server library. The CLI builds the library for `wasm32-unknown-unknown`
 and uses `wasm-tools component new` to produce `server.wasm`. This avoids the
 WASI CLI/I/O imports introduced by a `wasm32-wasip2` binary. The shared WIT
-export is `invoke: async func(name, args) -> result<string, plugin-error>`.
+export is `invoke(context, name, args)`. Rebuild server components built against
+WIT version `0.1.0` to use the `0.2.0` signature.
 
 ## Server configuration and assets
 
@@ -73,8 +74,8 @@ The host sends root plugin RPCs to the instance ID from bootstrap. Each instance
 stores a plugin name (`namespace/plugin`) and an explicit version. RPC uses both
 to load the server module.
 
-The endpoint requires a verified Canopy session and takes the tenant ID from
-that session. Instance lookup and every storage operation use that tenant.
+The endpoint requires a verified Canopy session. Instance lookup and every
+storage operation use the tenant ID from that session.
 Missing/invalid credentials produce HTTP 401; malformed instance IDs produce
 HTTP 400. Successful HTTP calls preserve the RPC envelope and request ID.
 Unknown instances/functions produce RPC 404, incompatible arguments produce
@@ -85,6 +86,11 @@ Internal failures are logged and return a generic RPC 500 message.
 compiles it off the async worker. The engine and linker are shared. Each request
 gets a fresh store, resource table, and component instance. Compiled-component
 caching remains future work.
+
+Server plugins receive a `canopy_plugin::RequestContext` with three UUID strings.
+`tenant_id` and `user_id` come from the verified session, and `instance_id` comes
+from the plugin instance resolved within that tenant. The host supplies the
+context separately from the JSON arguments to `invoke`.
 
 Storage imports use the component async ABI. Plugin authors can await individual
 put/get/query/delete operations or join independent operations concurrently. Host

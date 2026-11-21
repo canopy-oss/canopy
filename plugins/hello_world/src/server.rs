@@ -1,11 +1,11 @@
-use canopy_plugin::{CanopyServerPlugin, PluginError};
+use canopy_plugin::{CanopyServerPlugin, PluginError, RequestContext};
 
 use crate::protocol::{EchoRequest, EchoResponse};
 
 struct HelloWorld;
 
 impl CanopyServerPlugin for HelloWorld {
-    async fn invoke(name: String, args: String) -> Result<String, PluginError> {
+    async fn invoke(_: RequestContext, name: String, args: String) -> Result<String, PluginError> {
         match name.as_str() {
             "echo" => {
                 let request: EchoRequest = serde_json::from_str(&args)

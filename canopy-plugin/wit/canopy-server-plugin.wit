@@ -1,4 +1,4 @@
-package canopy:server-plugin@0.1.0;
+package canopy:server-plugin@0.2.0;
 
 interface storage {
     resource key {
@@ -52,8 +52,15 @@ interface storage {
 }
 
 interface server-plugin-runtime {
+    /// Host-supplied UUIDs for the authenticated caller and selected plugin instance.
+    record request-context {
+        tenant-id: string,
+        user-id: string,
+        instance-id: string,
+    }
+
     // Arguments and successful results are JSON. Request IDs stay in the host transport.
-    invoke: async func(name: string, args: string) -> result<string, plugin-error>;
+    invoke: async func(context: request-context, name: string, args: string) -> result<string, plugin-error>;
 
     variant plugin-error {
         invalid-name(string),

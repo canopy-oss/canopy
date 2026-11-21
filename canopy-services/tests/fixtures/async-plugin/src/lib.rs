@@ -1,12 +1,20 @@
 use canopy_plugin::canopy::server_plugin::storage::{self, CompositeKey, Key};
-use canopy_plugin::{CanopyServerPlugin, PluginError};
+use canopy_plugin::{CanopyServerPlugin, PluginError, RequestContext};
 
 struct Plugin;
 
 impl CanopyServerPlugin for Plugin {
-    async fn invoke(name: String, args: String) -> Result<String, PluginError> {
+    async fn invoke(
+        context: RequestContext,
+        name: String,
+        args: String,
+    ) -> Result<String, PluginError> {
         match name.as_str() {
             "echo" => Ok(args),
+            "request-context" => Ok(format!(
+                r#"{{"tenant_id":"{}","user_id":"{}","instance_id":"{}"}}"#,
+                context.tenant_id, context.user_id, context.instance_id,
+            )),
             "concurrent" | "tenant" => {
                 let first = CompositeKey {
                     collection_key: Key::new("first"),

@@ -8,6 +8,7 @@ use canopy_server_repositories::{
     object_store::ObjectRepository,
     plugin_instance::{PluginInstance, PluginInstanceRepository, PluginInstanceRepositoryError},
     tenant::TenantId,
+    users::UserId,
 };
 use tokio::{io::AsyncReadExt, sync::Semaphore};
 use wasmtime::{
@@ -52,7 +53,7 @@ wasmtime::component::bindgen!({
     with: { "canopy:server-plugin/storage.key": Key },
 });
 
-use exports::canopy::server_plugin::server_plugin_runtime::PluginError;
+use exports::canopy::server_plugin::server_plugin_runtime::{PluginError, RequestContext};
 
 const MAX_COMPONENT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
@@ -178,6 +179,7 @@ impl PluginService {
     pub async fn execute_rpc(
         &self,
         tenant_id: TenantId,
+        user_id: UserId,
         instance_id: PluginInstanceId,
         request: RpcRequest,
     ) -> Result<RpcResponse, PluginServiceError> {
@@ -225,9 +227,15 @@ impl PluginService {
                 .await
                 .map_err(|error| PluginServiceError::InternalEngineError(error.into()))??;
 
-        let state = ExecutionState {
+        let context = RequestContext {
             tenant_id: tenant_id.to_string(),
+            user_id: user_id.to_string(),
             instance_id: instance.id.to_string(),
+        };
+
+        let state = ExecutionState {
+            tenant_id: context.tenant_id.clone(),
+            instance_id: context.instance_id.clone(),
             objects: self.objects.clone(),
             table: ResourceTable::new(),
             clocks: WasiClocksCtx::default(),
@@ -255,7 +263,7 @@ impl PluginService {
                 .run_concurrent(async |accessor| {
                     plugin
                         .canopy_server_plugin_server_plugin_runtime()
-                        .call_invoke(accessor, request.function, args)
+                        .call_invoke(accessor, context, request.function, args)
                         .await
                 })
                 .await?

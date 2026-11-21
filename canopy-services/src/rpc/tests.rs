@@ -169,6 +169,7 @@ async fn guest_can_await_concurrent_tenant_scoped_storage_calls() {
     let response = service
         .execute_rpc(
             Uuid::from_u128(1).into(),
+            Uuid::from_u128(5).into(),
             Uuid::from_u128(2).into(),
             RpcRequest {
                 request_id,
@@ -195,6 +196,7 @@ async fn rpc_preserves_json_and_maps_guest_errors() {
         let response = service
             .execute_rpc(
                 Uuid::from_u128(1).into(),
+                Uuid::from_u128(5).into(),
                 Uuid::from_u128(2).into(),
                 RpcRequest {
                     request_id,
@@ -296,6 +298,7 @@ async fn shared_engine_and_linker_keep_request_tenants_separate() {
         let response = service
             .execute_rpc(
                 tenant_id.into(),
+                Uuid::from_u128(5).into(),
                 Uuid::from_u128(2).into(),
                 RpcRequest {
                     request_id: Uuid::new_v4(),
