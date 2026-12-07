@@ -19,15 +19,15 @@ sha2 = "0.10"
 subtle = "2"
 jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
 anyhow = "1"
+async-trait = "0.1.92"
 wasmtime = { version = "50", default-features = false, features = ["cache", "parallel-compilation", "anyhow", "async", "component-model", "component-model-async", "cranelift", "runtime", "std"] }
 wasmtime-wasi = { version = "50", default-features = false, features = ["p2"] }
 tokio = { version = "1", features = ["rt", "sync", "io-util", "time"] }
 futures = "0.3.34"
 
 [dev-dependencies]
-async-trait = "0.1"
 canopy-plugin-cache = { path = "../canopy-plugin-cache", features = ["mock"] }
 wasmtime = { version = "50", default-features = false, features = ["wat"] }
 canopy-server-repositories = { path = "../canopy-server-repositories", features = ["mock"] }
 mockall = "0.15"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

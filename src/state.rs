@@ -11,6 +11,7 @@ use canopy_server_repositories::surreal_db::{
 use canopy_services::{
     auth::{AuthService, SessionTokenIssuer, SessionTokenVerifier},
     bootstrap::BootstrapService,
+    events::EventService,
     health::HealthCheckService,
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
@@ -26,9 +27,11 @@ pub struct AppState {
     pub sessions: Arc<SessionTokenVerifier>,
     pub users: Arc<UserService>,
     pub plugins: Arc<PluginAssetService>,
+    pub events: Arc<EventService>,
     pub health_check: Arc<HealthCheckService>,
     pub bootstrap: Arc<BootstrapService>,
     pub rpc: Arc<PluginRpcService>,
+    pub public_origin: Option<String>,
 }
 
 impl AppState {
@@ -125,8 +128,10 @@ impl AppState {
                 plugins,
                 config.public_origin.clone(),
             )),
+            events: Arc::new(EventService::new()),
             health_check: Arc::new(HealthCheckService),
             bootstrap,
+            public_origin: config.public_origin.clone(),
         })
     }
 }

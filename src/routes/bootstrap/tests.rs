@@ -11,7 +11,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::*;
-use crate::routes::session::tests::{claims, token, verifier};
+use crate::routes::extractors::session::tests::{claims, token, verifier};
 
 fn app(root: Option<PluginInstanceId>, user_status: UserStatus) -> Router {
     let tenant_id = TenantId::from(Uuid::from_u128(1));

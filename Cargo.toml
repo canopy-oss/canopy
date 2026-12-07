@@ -15,25 +15,29 @@ canopy-services = { path = "canopy-services", optional = true }
 dioxus = { version = "0.7", features = ["fullstack"] }
 serde = { version = "1", features = ["derive"] }
 anyhow = { version = "1", optional = true }
-axum = { version = "0.8", optional = true }
+async-trait = { version = "0.1.92", optional = true }
+axum = { version = "0.8", features = ["ws"], optional = true }
 canopy-server-repositories = { path = "canopy-server-repositories", optional = true }
 canopy-plugin = { path = "canopy-plugin", optional = true }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"], optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
 tokio-util = { version = "0.7", features = ["io"], optional = true }
 toml = { version = "0.8", optional = true }
 tower-http = { version = "0.6", features = ["trace", "set-header"], optional = true }
 tracing = { version = "0.1", optional = true }
 time = { version = "0.3", optional = true }
+futures-util = { version = "0.3", optional = true }
+gloo-net = { version = "0.6", default-features = false, features = ["websocket"], optional = true }
+gloo-timers = { version = "0.3", features = ["futures"], optional = true }
 web-sys = { version = "0.3.106", features = ["Window", "Location", "EventTarget", "MessageEvent", "MessageChannel", "MessagePort", "Document", "HtmlIFrameElement", "console"], optional = true }
-axum-extra = { version = "0.12.6", features = ["cookie"], optional = true }
+axum-extra = { version = "0.12.6", features = ["cookie", "typed-header"], optional = true }
 uuid = { version = "1.29.0", features = ["v4", "serde"], optional = true }
 
 [features]
 default = ["web"]
-web = ["dioxus/web", "dep:anyhow", "dep:web-sys", "dep:wasm-bindgen-futures", "dep:serde-wasm-bindgen", "dep:canopy-plugin", "canopy-plugin/web"]
+web = ["dioxus/web", "dep:anyhow", "dep:futures-util", "dep:gloo-net", "dep:gloo-timers", "dep:tracing", "dep:web-sys", "dep:wasm-bindgen-futures", "dep:serde-wasm-bindgen", "dep:canopy-plugin", "canopy-plugin/web"]
 server = [
     "dioxus/server", "dep:canopy-services", "dep:canopy-plugin-cache", "dep:canopy-plugin-registry", "dep:oci-client",
-    "dep:anyhow", "dep:axum", "dep:canopy-server-repositories",
+    "dep:anyhow", "dep:async-trait", "dep:axum", "dep:canopy-server-repositories",
     "dep:tokio", "dep:tokio-util", "dep:toml", "dep:tower-http", "dep:tracing", "dep:time", "dep:axum-extra", "dep:uuid",
 ]
 

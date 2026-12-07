@@ -45,6 +45,10 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
             HeaderValue::from_static("DENY"),
         ))
         .merge(routes::plugin::router(state.plugins))
+        .merge(routes::events::router(
+            state.events,
+            routes::extractors::origin::RequestOrigins::new(state.public_origin.clone()),
+        ))
         .merge(routes::health::router(state.health_check))
         .layer(axum::Extension(state.auth_cookies))
         .layer(axum::Extension(state.auth))

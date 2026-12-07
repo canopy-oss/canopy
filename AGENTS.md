@@ -61,3 +61,10 @@ Keep any leading comment attached to its statement.
 Use `rustfmt` for indentation and line wrapping, and preserve these intentional
 blank lines when editing. Format the files being changed rather than introducing
 unrelated formatting changes across the workspace.
+
+# Comments
+
+- Comments must state only the concrete definition of the item (what it is or
+  what it does), with no prose explaining the reasoning or motivation behind it.
+- Keep comments dry and concise, like public-facing API documentation, without
+  exposing internal implementation details.

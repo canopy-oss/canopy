@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 
 #[cfg(feature = "server")]
 use {
-    super::session::AuthenticatedSession,
+    super::extractors::session::AuthenticatedSession,
     axum::{
         Extension,
         http::{HeaderValue, StatusCode, header},

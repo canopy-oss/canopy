@@ -1,8 +1,10 @@
 pub mod auth;
 pub mod bootstrap;
+#[cfg(feature = "server")]
+pub mod events;
+#[cfg(feature = "server")]
+pub mod extractors;
 pub mod health;
 pub mod plugin;
 pub mod rpc;
-#[cfg(feature = "server")]
-mod session;
 pub mod user;

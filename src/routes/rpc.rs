@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 
 #[cfg(feature = "server")]
 use {
-    super::session::AuthenticatedSession,
+    super::extractors::session::AuthenticatedSession,
     axum::Extension,
     canopy_services::rpc::{PluginService, PluginServiceError},
     std::sync::Arc,

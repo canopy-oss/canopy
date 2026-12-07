@@ -6,6 +6,8 @@ use crate::routes::bootstrap::{RootPluginResponse, client_bootstrap};
 
 #[component]
 pub fn App() -> Element {
+    let session_expired = use_signal_sync(|| false);
+
     let bootstrap = use_server_future(|| async {
         match client_bootstrap().await {
             Ok(bootstrap) => Ok(Some(bootstrap)),
@@ -13,6 +15,10 @@ pub fn App() -> Element {
             Err(error) => Err(error.to_string()),
         }
     })?;
+
+    if session_expired() {
+        return rsx! { LoginForm {} };
+    }
 
     let bootstrap = bootstrap.read();
 
@@ -22,6 +28,7 @@ pub fn App() -> Element {
             let tenant = &bootstrap.tenant_info;
 
             rsx! {
+                EventStream { session_expired }
                 header {
                     id: "logged-in-user",
                     style: "position:fixed;top:0;left:0;right:0;height:48px;display:flex;align-items:center;gap:12px;padding:0 20px;box-sizing:border-box;background:#f5f6f8;color:#172033;font:14px system-ui;z-index:1;border-bottom:1px solid #ddd;",
@@ -31,7 +38,7 @@ pub fn App() -> Element {
                     span { style: "color:#657084;", "({user.email})" }
                 }
                 if let Some(plugin) = &bootstrap.root_plugin {
-                    CanopyHost { root_plugin: plugin.clone() }
+                    CanopyHost { root_plugin: plugin.clone(), session_expired }
                 } else {
                     main { style: "padding: 68px 20px 20px; font: 16px system-ui;",
                         p { role: "alert",
@@ -95,14 +102,24 @@ fn LoginForm() -> Element {
 }
 
 #[component]
-fn CanopyHost(root_plugin: RootPluginResponse) -> Element {
+fn EventStream(session_expired: SyncSignal<bool>) -> Element {
+    #[cfg(feature = "web")]
+    use_future(move || crate::bootstrap::run_event_stream(session_expired));
+
+    #[cfg(not(feature = "web"))]
+    let _ = session_expired;
+
+    rsx! {}
+}
+
+#[component]
+fn CanopyHost(root_plugin: RootPluginResponse, session_expired: SyncSignal<bool>) -> Element {
     #[cfg(feature = "web")]
     {
         let mut mounted = use_signal(|| false);
 
-        // Install the RPC listener before the iframe can announce that it is ready.
         use_effect(move || {
-            crate::bootstrap::start_host_rpc();
+            crate::bootstrap::start_host_rpc(session_expired);
 
             mounted.set(true);
         });
@@ -127,7 +144,7 @@ fn CanopyHost(root_plugin: RootPluginResponse) -> Element {
     }
 
     #[cfg(not(feature = "web"))]
-    let _ = root_plugin;
+    let _ = (root_plugin, session_expired);
 
     rsx! { div { "Loading..." } }
 }
