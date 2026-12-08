@@ -1,17 +1,13 @@
 mod common;
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
-use canopy_server_repositories::object_store::{Action, Key, Object, ObjectRepository, Put};
-use canopy_server_repositories::surreal_db::object_store::{
-    SurrealObject, SurrealObjectRepository,
-};
+use canopy_server_repositories::object_store::Key;
+use canopy_server_repositories::surreal_db::object_store::SurrealObjectRepository;
 use canopy_server_repositories::surreal_db::{Config, SurrealClientPool};
-use serde_json::json;
 use surrealdb::{
     Surreal,
     engine::remote::ws::{Client, Ws},
-    types::RecordId,
 };
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt, core::IntoContainerPort, runners::AsyncRunner,
@@ -23,11 +19,7 @@ type RemoteDb = Surreal<Client>;
 const TENANT_ID: &str = "repository_tests";
 const OTHER_TENANT_ID: &str = "other_repository_tests";
 
-async fn fixture() -> (
-    SurrealObjectRepository,
-    Arc<RemoteDb>,
-    ContainerAsync<GenericImage>,
-) {
+async fn fixture() -> (SurrealObjectRepository, ContainerAsync<GenericImage>) {
     let container = GenericImage::new("surrealdb/surrealdb", "v3.2.4")
         .with_exposed_port(8000.tcp())
         .with_cmd([
@@ -78,13 +70,9 @@ async fn fixture() -> (
             .check()
             .expect("initialize tenant schema");
     }
-    let db = Arc::clone(&client.client(TENANT_ID, "app").await.unwrap());
-
-    // The repository keeps one handle; the raw handle lets tests perform
-    // writes the trait does not express.
     let repo = SurrealObjectRepository::new(client);
 
-    (repo, db, container)
+    (repo, container)
 }
 
 // Registers the backend-independent contract cases. Other adapters need only
@@ -93,7 +81,7 @@ macro_rules! contract_tests {
     ($($case:ident),+ $(,)?) => { $(
         #[tokio::test]
         async fn $case() {
-            let (repo, _db, _container) = fixture().await;
+            let (repo, _container) = fixture().await;
 
             timeout(Duration::from_secs(30), common::$case(&repo, TENANT_ID))
                 .await
@@ -107,13 +95,12 @@ contract_tests!(
     put_existing_errors,
     query_collection,
     query_range_filter,
-    delete,
-    live_changes
+    delete
 );
 
 #[tokio::test]
 async fn tenant_isolation() {
-    let (repo, _db, _container) = fixture().await;
+    let (repo, _container) = fixture().await;
 
     timeout(
         Duration::from_secs(30),
@@ -121,61 +108,6 @@ async fn tenant_isolation() {
     )
     .await
     .expect("tenant isolation test timed out");
-}
-
-/// `put` is insert-only, so a `Modify` can only come from a write outside the
-/// trait (another service, a migration, an admin tool). Drive a partial update
-/// through the raw client and verify the Update → Modify mapping.
-#[tokio::test]
-async fn live_modify_from_external_update() {
-    let (repo, db, _container) = fixture().await;
-
-    let key = common::composite_key(common::collection_key(), Some(common::range_key()));
-    let stored = ObjectRepository::put(
-        &repo,
-        TENANT_ID,
-        Put {
-            key: key.clone(),
-            value: json!({"state": "before"}),
-        },
-    )
-    .await
-    .unwrap();
-
-    let mut stream = ObjectRepository::live_query(
-        &repo,
-        TENANT_ID,
-        common::query(stored.key.collection_key.clone(), None),
-    )
-    .await
-    .unwrap();
-
-    let mut results = db
-        .query("UPDATE $record SET value = $value")
-        .bind(("record", RecordId::from(key)))
-        .bind(("value", json!({"state": "after"})))
-        .await
-        .expect("partial update through the raw client failed");
-
-    let updated: Vec<SurrealObject> = results.take(0).expect("UPDATE returned no record");
-    let expected: Object = updated
-        .into_iter()
-        .next()
-        .expect("UPDATE returned no record")
-        .into();
-
-    assert_eq!(
-        expected.created_at, stored.created_at,
-        "created_at must survive an update"
-    );
-    assert!(
-        expected.updated_at.unwrap() > stored.updated_at.unwrap(),
-        "updated_at must move forward"
-    );
-
-    let event = common::next_event(&mut stream, "modify").await;
-    assert!(matches!(event.action, Action::Modify));
-    common::assert_object(&event.object, &expected);
 }
 
 #[test]

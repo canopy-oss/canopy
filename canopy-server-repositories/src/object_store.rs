@@ -2,7 +2,6 @@ use std::fmt::Display;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use futures::{Stream, stream::BoxStream};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key(Vec<String>);
@@ -61,40 +60,6 @@ pub struct Object {
     pub value: serde_json::Value,
 }
 
-pub enum Action {
-    Add,
-    Modify,
-    Remove,
-}
-
-pub struct Modification {
-    pub action: Action,
-    pub object: Object,
-}
-
-pub struct Subscription<'a> {
-    internal_stream: BoxStream<'a, Result<Modification, ObjectRepositoryError>>,
-}
-
-impl<'a> From<BoxStream<'a, Result<Modification, ObjectRepositoryError>>> for Subscription<'a> {
-    fn from(value: BoxStream<'a, Result<Modification, ObjectRepositoryError>>) -> Self {
-        Self {
-            internal_stream: value,
-        }
-    }
-}
-
-impl<'a> Stream for Subscription<'a> {
-    type Item = Result<Modification, ObjectRepositoryError>;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        self.internal_stream.as_mut().poll_next(cx)
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum ObjectRepositoryError {
     #[error("object storage engine error: {0}")]
@@ -138,12 +103,6 @@ pub trait ObjectRepository {
         tenant_id: &str,
         query: Query,
     ) -> Result<Vec<Object>, ObjectRepositoryError>;
-
-    async fn live_query(
-        &self,
-        tenant_id: &str,
-        query: Query,
-    ) -> Result<Subscription<'_>, ObjectRepositoryError>;
 
     async fn delete(
         &self,

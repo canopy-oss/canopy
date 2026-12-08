@@ -20,8 +20,8 @@ Keep the fixture alive until the check completes.
 The SurrealDB adapter demonstrates registration of separate named test cases.
 
 Coverage includes put/get round trips, duplicate insert rejection, collection
-isolation and range ordering, inclusive/exclusive range bounds, deletion and
-missing keys, and live add/modify/remove notifications. Tenant isolation checks
-reuse the same key across two tenants and verify independent reads, queries,
-deletes, and live notifications. The fixture initializes the schema explicitly
-because repository construction no longer performs schema setup.
+isolation and range ordering, inclusive/exclusive range bounds, and deletion and
+missing keys. Tenant isolation checks reuse the same key across two tenants and
+verify independent reads, queries, and deletes. The fixture initializes the
+schema explicitly because repository construction no longer performs schema
+setup.

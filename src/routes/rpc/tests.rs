@@ -8,9 +8,7 @@ use axum::{
 };
 use canopy_plugin_cache::MockPluginCache;
 use canopy_server_repositories::{
-    object_store::{
-        CompositeKey, Object, ObjectRepository, ObjectRepositoryError, Put, Query, Subscription,
-    },
+    object_store::{CompositeKey, Object, ObjectRepository, ObjectRepositoryError, Put, Query},
     plugin_instance::MockPluginInstanceRepository,
 };
 use canopy_services::auth::{SessionTokenConfig, SessionTokenIssuer};
@@ -41,13 +39,6 @@ impl ObjectRepository for UnusedObjects {
         unreachable!()
     }
     async fn query(&self, _: &str, _: Query) -> Result<Vec<Object>, ObjectRepositoryError> {
-        unreachable!()
-    }
-    async fn live_query(
-        &self,
-        _: &str,
-        _: Query,
-    ) -> Result<Subscription<'_>, ObjectRepositoryError> {
         unreachable!()
     }
     async fn delete(

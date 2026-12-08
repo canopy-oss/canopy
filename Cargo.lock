@@ -857,7 +857,6 @@ dependencies = [
  "canopy-plugin-registry",
  "chrono",
  "fs2",
- "futures",
  "mockall",
  "moka",
  "serde",

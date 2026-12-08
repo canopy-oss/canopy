@@ -3,7 +3,7 @@ use std::{path::PathBuf, process::Command, sync::OnceLock};
 use async_trait::async_trait;
 use canopy_plugin_cache::{MockPluginCache, PluginIdentity};
 use canopy_server_repositories::{
-    object_store::{CompositeKey, Object, ObjectRepositoryError, Put, Query, Subscription},
+    object_store::{CompositeKey, Object, ObjectRepositoryError, Put, Query},
     plugin_instance::{MockPluginInstanceRepository, PluginInstance},
 };
 use chrono::Utc;
@@ -55,14 +55,6 @@ impl ObjectRepository for ConcurrentObjects {
     }
 
     async fn query(&self, _: &str, _: Query) -> Result<Vec<Object>, ObjectRepositoryError> {
-        unreachable!()
-    }
-
-    async fn live_query(
-        &self,
-        _: &str,
-        _: Query,
-    ) -> Result<Subscription<'_>, ObjectRepositoryError> {
         unreachable!()
     }
 

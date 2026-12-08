@@ -4,13 +4,9 @@
 //! single database across the whole suite.
 
 use canopy_server_repositories::object_store::{
-    Action, CompositeKey, Direction, Key, Modification, Object, ObjectRepository, Put, Query,
-    RangeFilter, Subscription,
+    CompositeKey, Direction, Key, Object, ObjectRepository, Put, Query, RangeFilter,
 };
-use futures::StreamExt;
 use serde_json::json;
-use std::time::Duration;
-use tokio::time::timeout;
 use uuid::Uuid;
 
 /// A fresh random collection key; collisions with other tests are impossible.
@@ -75,16 +71,6 @@ fn range_strings(objects: &[Object]) -> Vec<String> {
         .iter()
         .filter_map(|o| o.key.range_key.as_ref().map(|k| k.to_string()))
         .collect()
-}
-
-/// Waits for the next notification, failing the test if the stream stays
-/// silent or ends early.
-pub async fn next_event<'a>(stream: &mut Subscription<'a>, what: &str) -> Modification {
-    timeout(Duration::from_secs(5), stream.next())
-        .await
-        .unwrap_or_else(|_| panic!("{what} notification timed out"))
-        .unwrap_or_else(|| panic!("{what} notification: stream ended early"))
-        .unwrap()
 }
 
 /// `put` supplies identity (revision, timestamps) on top of the caller's key
@@ -356,61 +342,8 @@ pub async fn delete<R: ObjectRepository>(repo: &R, tenant_id: &str) {
     );
 }
 
-/// A live query delivers only its own collection: an add and a delete arrive
-/// with the object, and writes to other collections never do.
-pub async fn live_changes<R: ObjectRepository>(repo: &R, tenant_id: &str) {
-    let collection = collection_key();
-    let mut stream = repo
-        .live_query(tenant_id, query(collection.clone(), None))
-        .await
-        .unwrap();
-
-    // Noise in other collections must never reach the stream: if the first
-    // notification inspected is not ours, the subscription is leaking.
-    for noise in 0..2 {
-        repo.put(
-            tenant_id,
-            Put {
-                key: composite_key(collection_key(), Some(Key::new(format!("noise-{noise}")))),
-                value: json!({"noise": noise}),
-            },
-        )
-        .await
-        .unwrap();
-    }
-
-    let key = composite_key(collection.clone(), Some(Key::new("lively".to_string())));
-    let stored = repo
-        .put(
-            tenant_id,
-            Put {
-                key: key.clone(),
-                value: json!({"alive": true}),
-            },
-        )
-        .await
-        .unwrap();
-
-    let event = next_event(&mut stream, "add").await;
-    assert!(matches!(event.action, Action::Add));
-    assert_object(&event.object, &stored);
-
-    repo.delete(tenant_id, key).await.unwrap();
-
-    let event = next_event(&mut stream, "remove").await;
-    assert!(matches!(event.action, Action::Remove));
-    assert_object(&event.object, &stored);
-
-    assert!(
-        timeout(Duration::from_millis(200), stream.next())
-            .await
-            .is_err(),
-        "unexpected extra notification"
-    );
-}
-
-/// Tenants can reuse an identical key without sharing reads, writes, deletes,
-/// or live notifications, even while both tenant clients are cached.
+/// Tenants can reuse an identical key without sharing reads, writes, or
+/// deletes, even while both tenant clients are cached.
 pub async fn tenant_isolation<R: ObjectRepository>(
     repo: &R,
     tenant_id: &str,
@@ -418,10 +351,6 @@ pub async fn tenant_isolation<R: ObjectRepository>(
 ) {
     let collection = collection_key();
     let key = composite_key(collection.clone(), Some(range_key()));
-    let mut stream = repo
-        .live_query(tenant_id, query(collection.clone(), None))
-        .await
-        .unwrap();
 
     let other = repo
         .put(
@@ -433,13 +362,16 @@ pub async fn tenant_isolation<R: ObjectRepository>(
         )
         .await
         .unwrap();
+
     assert!(repo.get(tenant_id, key.clone()).await.unwrap().is_none());
+
     assert!(
         repo.query(tenant_id, query(collection.clone(), None))
             .await
             .unwrap()
             .is_empty()
     );
+
     assert!(repo.delete(tenant_id, key.clone()).await.unwrap().is_none());
 
     let stored = repo
@@ -452,17 +384,16 @@ pub async fn tenant_isolation<R: ObjectRepository>(
         )
         .await
         .unwrap();
-    let event = next_event(&mut stream, "tenant add").await;
-    assert!(matches!(event.action, Action::Add));
-    assert_object(&event.object, &stored);
 
     for (tenant, expected) in [(tenant_id, &stored), (other_tenant_id, &other)] {
         let fetched = repo.get(tenant, key.clone()).await.unwrap().unwrap();
         assert_object(&fetched, expected);
+
         let results = repo
             .query(tenant, query(collection.clone(), None))
             .await
             .unwrap();
+
         assert_eq!(results.len(), 1);
         assert_object(&results[0], expected);
     }
@@ -472,22 +403,16 @@ pub async fn tenant_isolation<R: ObjectRepository>(
         .await
         .unwrap()
         .unwrap();
+
     assert_object(&deleted, &other);
+
     assert!(
         repo.get(other_tenant_id, key.clone())
             .await
             .unwrap()
             .is_none()
     );
+
     let deleted = repo.delete(tenant_id, key).await.unwrap().unwrap();
     assert_object(&deleted, &stored);
-    let event = next_event(&mut stream, "tenant remove").await;
-    assert!(matches!(event.action, Action::Remove));
-    assert_object(&event.object, &stored);
-    assert!(
-        timeout(Duration::from_millis(200), stream.next())
-            .await
-            .is_err(),
-        "another tenant's write must not reach the subscription"
-    );
 }
