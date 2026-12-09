@@ -3,36 +3,16 @@
 use std::{collections::HashMap, future::poll_fn, sync::Arc, task::Poll};
 
 use async_trait::async_trait;
-use canopy_server_repositories::{plugin_instance::PluginInstanceId, tenant::TenantId};
-use serde::{Deserialize, Serialize};
+use canopy_protocol::{PluginInstanceId, TenantId};
 
-pub use canopy_server_event_bus::{
-    Event, EventBus, EventBusError, EventSource, EventStream, EventStreamError,
-};
+pub use canopy_protocol::events::{ClientMessage, Event, EventSource, ServerMessage};
+pub use canopy_server_event_bus::{EventBus, EventBusError, EventStream, EventStreamError};
 
 #[cfg(test)]
 mod tests;
 
 /// Maximum concurrent subscriptions allowed per connection.
 const DEFAULT_MAX_SUBSCRIPTIONS: usize = 64;
-
-/// Inbound client command.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ClientMessage {
-    Subscribe { instance_id: PluginInstanceId },
-    Unsubscribe { instance_id: PluginInstanceId },
-}
-
-/// Outbound server message.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ServerMessage {
-    Subscribed { instance_id: PluginInstanceId },
-    Unsubscribed { instance_id: PluginInstanceId },
-    Event(Event),
-    Error { message: String },
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {

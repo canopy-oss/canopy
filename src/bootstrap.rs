@@ -1,6 +1,8 @@
 use anyhow::anyhow;
-use canopy_plugin::web::rpc::PluginInboundRequestHandler;
-use canopy_rpc::{CanopyRpcHandler, RpcError, RpcOutboundConnection, RpcRequest, RpcResponse};
+use canopy_web_host_bridge::{
+    CanopyRpcHandler, PluginInboundRequestHandler, RpcError, RpcOutboundConnection, RpcRequest,
+    RpcResponse,
+};
 use dioxus::prelude::*;
 use futures_util::StreamExt;
 use gloo_net::websocket::{Message, futures::WebSocket};

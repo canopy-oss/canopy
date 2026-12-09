@@ -4,13 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-canopy-rpc = { path = "canopy-rpc" }
+canopy-protocol = { path = "canopy-protocol" }
 canopy-plugin-cache = { path = "canopy-plugin-cache", optional = true }
 canopy-plugin-registry = { path = "canopy-plugin-registry", optional = true }
 oci-client = { version = "0.18", optional = true }
 serde_json = "1"
-serde-wasm-bindgen = { version = "0.6.5", optional = true }
-wasm-bindgen-futures = { version = "0.4", optional = true }
 canopy-services = { path = "canopy-services", optional = true }
 dioxus = { version = "0.7", features = ["fullstack"] }
 serde = { version = "1", features = ["derive"] }
@@ -20,6 +18,7 @@ axum = { version = "0.8", features = ["ws"], optional = true }
 canopy-server-event-bus = { path = "canopy-server-event-bus", features = ["in-memory"], optional = true }
 canopy-server-repositories = { path = "canopy-server-repositories", optional = true }
 canopy-plugin = { path = "canopy-plugin", optional = true }
+canopy-web-host-bridge = { path = "canopy-web-host-bridge", optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
 tokio-util = { version = "0.7", features = ["io"], optional = true }
 toml = { version = "0.8", optional = true }
@@ -29,13 +28,13 @@ time = { version = "0.3", optional = true }
 futures-util = { version = "0.3", optional = true }
 gloo-net = { version = "0.6", default-features = false, features = ["websocket"], optional = true }
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
-web-sys = { version = "0.3.106", features = ["Window", "Location", "EventTarget", "MessageEvent", "MessageChannel", "MessagePort", "Document", "HtmlIFrameElement", "console"], optional = true }
+web-sys = { version = "0.3.106", features = ["Window", "Location"], optional = true }
 axum-extra = { version = "0.12.6", features = ["cookie", "typed-header"], optional = true }
 uuid = { version = "1.29.0", features = ["v4", "serde"], optional = true }
 
 [features]
 default = ["web"]
-web = ["dioxus/web", "dep:anyhow", "dep:futures-util", "dep:gloo-net", "dep:gloo-timers", "dep:tracing", "dep:web-sys", "dep:wasm-bindgen-futures", "dep:serde-wasm-bindgen", "dep:canopy-plugin", "canopy-plugin/web"]
+web = ["dioxus/web", "dep:anyhow", "dep:futures-util", "dep:gloo-net", "dep:gloo-timers", "dep:tracing", "dep:web-sys", "dep:canopy-plugin", "canopy-plugin/web", "dep:canopy-web-host-bridge"]
 server = [
     "dioxus/server", "dep:canopy-services", "dep:canopy-plugin-cache", "dep:canopy-plugin-registry", "dep:oci-client",
     "dep:anyhow", "dep:async-trait", "dep:axum", "dep:canopy-server-event-bus", "dep:canopy-server-repositories",
@@ -59,7 +58,8 @@ resolver = "3"
 members = [
     "canopy-cli",
     "canopy-plugin",
-    "canopy-rpc",
+    "canopy-protocol",
+    "canopy-web-host-bridge",
     "canopy-services",
     "canopy-server-event-bus",
     "canopy-server-repositories",

@@ -1,38 +1,9 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+
+pub use canopy_protocol::TenantId;
 
 use crate::plugin_instance::PluginInstanceId;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct TenantId(Uuid);
-
-impl From<Uuid> for TenantId {
-    fn from(value: Uuid) -> Self {
-        Self(value)
-    }
-}
-
-impl From<TenantId> for Uuid {
-    fn from(value: TenantId) -> Self {
-        value.0
-    }
-}
-
-impl std::str::FromStr for TenantId {
-    type Err = uuid::Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        value.parse::<Uuid>().map(Into::into)
-    }
-}
-
-impl std::fmt::Display for TenantId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.0, f)
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantOidcConfig {

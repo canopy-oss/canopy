@@ -1,12 +1,8 @@
+pub use canopy_web_host_bridge::{
+    PluginUpstreamRpcConnection as PluginRpcClient, RpcError, RpcRequest, RpcResponse,
+};
 use dioxus::prelude::*;
-
-pub mod rpc;
-
-use rpc::PluginUpstreamRpcConnection;
 use uuid::Uuid;
-
-/// Shared client for requests sent directly to the main host.
-pub type PluginRpcClient = PluginUpstreamRpcConnection;
 
 /// Launch a plugin after connecting to the top-level main host.
 ///
@@ -37,10 +33,9 @@ pub fn launch(app: fn() -> Element) {
             .origin()
             .expect("failed to read host origin");
 
-        let upstream_connection =
-            PluginUpstreamRpcConnection::connect(plugin_id, host_origin, host_window)
-                .await
-                .expect("failed to connect plugin to main host");
+        let upstream_connection = PluginRpcClient::connect(plugin_id, host_origin, host_window)
+            .await
+            .expect("failed to connect plugin to main host");
 
         LaunchBuilder::new()
             .with_context(upstream_connection)

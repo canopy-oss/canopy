@@ -56,7 +56,7 @@ Versioned files use immutable caching.
 
 ## RPC and storage
 
-`canopy-rpc` defines `RpcRequest { request_id, function, data }` and
+`canopy-protocol` defines `RpcRequest { request_id, function, data }` and
 `RpcResponse { request_id, code, data }`. Plugin browser code sends requests
 through a dedicated MessagePort to the host. The host forwards requests to the
 Dioxus server function at `POST /api/rpc` with this body:

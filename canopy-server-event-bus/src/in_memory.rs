@@ -8,7 +8,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use canopy_server_repositories::tenant::TenantId;
+use canopy_protocol::TenantId;
 use futures::Stream;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
@@ -160,7 +160,7 @@ impl EventBus for LocalEventBus {
 
 #[cfg(test)]
 mod tests {
-    use canopy_server_repositories::plugin_instance::PluginInstanceId;
+    use canopy_protocol::PluginInstanceId;
     use futures::StreamExt;
     use serde_json::json;
     use uuid::Uuid;

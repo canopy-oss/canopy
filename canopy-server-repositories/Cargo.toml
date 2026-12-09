@@ -10,22 +10,16 @@ mock = ["dep:mockall"]
 anyhow = "1.0.104"
 async-trait = "0.1.92"
 canopy-plugin-registry = { path = "../canopy-plugin-registry", default-features = false }
+canopy-protocol = { path = "../canopy-protocol", features = ["surrealdb"] }
 chrono = "0.4.45"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 surrealdb = "3.2.4"
 thiserror = "2.0.20"
-tokio = { version = "1.53.1", features = ["fs", "io-util"] }
 uuid = { version = "1.26.1", features = ["v4", "v7", "serde"] }
-
-tempfile = "3"
-fs2 = "0.4"
-walkdir = "2"
-tracing = "0.1"
 moka = { version = "0.12.16", features = ["future"] }
 mockall = { version = "0.15", optional = true }
 
 [dev-dependencies]
-axum = "0.8"
 testcontainers = "0.28.0"
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "time"] }

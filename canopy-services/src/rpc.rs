@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use canopy_plugin_cache::{
     PluginCache, PluginCacheError, PluginFilePath, PluginName, PluginVersion,
 };
-use canopy_rpc::{RpcRequest, RpcResponse};
+use canopy_protocol::rpc::{RpcRequest, RpcResponse};
 use canopy_server_repositories::{
     object_store::ObjectRepository,
     plugin_instance::{PluginInstance, PluginInstanceRepository, PluginInstanceRepositoryError},

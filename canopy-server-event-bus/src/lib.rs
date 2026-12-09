@@ -3,30 +3,15 @@
 use std::pin::Pin;
 
 use async_trait::async_trait;
-use canopy_server_repositories::{plugin_instance::PluginInstanceId, tenant::TenantId};
+use canopy_protocol::TenantId;
+pub use canopy_protocol::events::{Event, EventSource};
 use futures::stream::Stream;
-use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "in-memory")]
 pub mod in_memory;
 
 #[cfg(feature = "in-memory")]
 pub use in_memory::{InMemoryEventBusConfig, LocalEventBus};
-
-/// Origin of a published event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum EventSource {
-    PluginInstance { instance_id: PluginInstanceId },
-}
-
-/// An event published to subscribers of its tenant and source.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Event {
-    pub name: String,
-    pub source: EventSource,
-    pub payload: serde_json::Value,
-}
 
 /// Error reported by an active [`EventStream`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

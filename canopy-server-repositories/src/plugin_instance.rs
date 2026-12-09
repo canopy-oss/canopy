@@ -4,7 +4,8 @@ use async_trait::async_trait;
 use canopy_plugin_registry::PluginIdentity;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+
+pub use canopy_protocol::PluginInstanceId;
 
 use crate::tenant::TenantId;
 
@@ -53,36 +54,6 @@ pub struct NewPluginInstance {
 pub enum PluginInstanceRepositoryError {
     #[error("plugin instance storage engine error: {0}")]
     EngineError(anyhow::Error),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct PluginInstanceId(Uuid);
-
-impl From<Uuid> for PluginInstanceId {
-    fn from(value: Uuid) -> Self {
-        Self(value)
-    }
-}
-
-impl From<PluginInstanceId> for Uuid {
-    fn from(value: PluginInstanceId) -> Self {
-        value.0
-    }
-}
-
-impl std::str::FromStr for PluginInstanceId {
-    type Err = uuid::Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        value.parse::<Uuid>().map(Into::into)
-    }
-}
-
-impl std::fmt::Display for PluginInstanceId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.0, f)
-    }
 }
 
 #[cfg_attr(feature = "mock", mockall::automock)]

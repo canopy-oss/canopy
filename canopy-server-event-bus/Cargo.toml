@@ -11,16 +11,15 @@ mock = ["dep:mockall"]
 [dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1.92"
-canopy-server-repositories = { path = "../canopy-server-repositories" }
+canopy-protocol = { path = "../canopy-protocol" }
 futures = "0.3.34"
 mockall = { version = "0.15", optional = true }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
 thiserror = "2.0.20"
 tokio = { version = "1", features = ["sync"], optional = true }
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 
 [dev-dependencies]
+serde_json = "1.0.151"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 uuid = { version = "1", features = ["v4"] }
 

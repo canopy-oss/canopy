@@ -1,4 +1,4 @@
-use canopy_rpc::{RpcRequest, RpcResponse};
+use canopy_protocol::rpc::{RpcRequest, RpcResponse};
 use dioxus::prelude::*;
 
 #[cfg(feature = "server")]

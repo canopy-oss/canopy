@@ -1,7 +1,7 @@
 use std::time::Duration;
 
+use canopy_protocol::{PluginInstanceId, TenantId};
 use canopy_server_event_bus::{Event, EventBus, EventSource};
-use canopy_server_repositories::{plugin_instance::PluginInstanceId, tenant::TenantId};
 use futures::StreamExt;
 use serde_json::json;
 use tokio::time::timeout;

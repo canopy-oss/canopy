@@ -737,10 +737,11 @@ dependencies = [
  "canopy-plugin",
  "canopy-plugin-cache",
  "canopy-plugin-registry",
- "canopy-rpc",
+ "canopy-protocol",
  "canopy-server-event-bus",
  "canopy-server-repositories",
  "canopy-services",
+ "canopy-web-host-bridge",
  "dioxus",
  "futures-util",
  "gloo-net",
@@ -749,7 +750,6 @@ dependencies = [
  "jsonwebtoken 11.1.0",
  "oci-client",
  "serde",
- "serde-wasm-bindgen",
  "serde_json",
  "tempfile",
  "time",
@@ -760,7 +760,6 @@ dependencies = [
  "tower-http",
  "tracing",
  "uuid",
- "wasm-bindgen-futures",
  "web-sys",
 ]
 
@@ -785,13 +784,8 @@ dependencies = [
 name = "canopy-plugin"
 version = "0.1.0"
 dependencies = [
- "canopy-rpc",
+ "canopy-web-host-bridge",
  "dioxus",
- "futures",
- "serde",
- "serde-wasm-bindgen",
- "serde_json",
- "tracing",
  "uuid",
  "wasm-bindgen-futures",
  "web-sys",
@@ -833,19 +827,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "canopy-rpc"
+name = "canopy-protocol"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures",
  "serde",
- "serde-wasm-bindgen",
  "serde_json",
+ "surrealdb-types",
  "thiserror 2.0.21",
- "tracing",
  "uuid",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]
@@ -854,10 +844,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "canopy-server-repositories",
+ "canopy-protocol",
  "futures",
  "mockall",
- "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -871,22 +860,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "axum",
  "canopy-plugin-registry",
+ "canopy-protocol",
  "chrono",
- "fs2",
  "mockall",
  "moka",
  "serde",
  "serde_json",
  "surrealdb",
- "tempfile",
  "testcontainers",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "uuid",
- "walkdir",
 ]
 
 [[package]]
@@ -896,7 +881,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "canopy-plugin-cache",
- "canopy-rpc",
+ "canopy-protocol",
  "canopy-server-event-bus",
  "canopy-server-repositories",
  "chrono",
@@ -915,6 +900,23 @@ dependencies = [
  "uuid",
  "wasmtime",
  "wasmtime-wasi",
+]
+
+[[package]]
+name = "canopy-web-host-bridge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "canopy-protocol",
+ "futures",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -2932,16 +2934,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8878864ba14bb86e818a412bfd6f18f9eabd4ec0f008a28e8f7eb61db532fcf9"
 dependencies = [
  "futures-core",
-]
-
-[[package]]
-name = "fs2"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
-dependencies = [
- "libc",
- "winapi",
 ]
 
 [[package]]
