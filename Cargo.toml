@@ -17,6 +17,7 @@ serde = { version = "1", features = ["derive"] }
 anyhow = { version = "1", optional = true }
 async-trait = { version = "0.1.92", optional = true }
 axum = { version = "0.8", features = ["ws"], optional = true }
+canopy-server-event-bus = { path = "canopy-server-event-bus", features = ["in-memory"], optional = true }
 canopy-server-repositories = { path = "canopy-server-repositories", optional = true }
 canopy-plugin = { path = "canopy-plugin", optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
@@ -37,18 +38,20 @@ default = ["web"]
 web = ["dioxus/web", "dep:anyhow", "dep:futures-util", "dep:gloo-net", "dep:gloo-timers", "dep:tracing", "dep:web-sys", "dep:wasm-bindgen-futures", "dep:serde-wasm-bindgen", "dep:canopy-plugin", "canopy-plugin/web"]
 server = [
     "dioxus/server", "dep:canopy-services", "dep:canopy-plugin-cache", "dep:canopy-plugin-registry", "dep:oci-client",
-    "dep:anyhow", "dep:async-trait", "dep:axum", "dep:canopy-server-repositories",
-    "dep:tokio", "dep:tokio-util", "dep:toml", "dep:tower-http", "dep:tracing", "dep:time", "dep:axum-extra", "dep:uuid",
+    "dep:anyhow", "dep:async-trait", "dep:axum", "dep:canopy-server-event-bus", "dep:canopy-server-repositories",
+    "dep:futures-util", "dep:tokio", "dep:tokio-util", "dep:toml", "dep:tower-http", "dep:tracing", "dep:time", "dep:axum-extra", "dep:uuid",
 ]
 
 [dev-dependencies]
 canopy-plugin-cache = { path = "canopy-plugin-cache", features = ["mock"] }
+canopy-server-event-bus = { path = "canopy-server-event-bus", features = ["mock"] }
 canopy-server-repositories = { path = "canopy-server-repositories", features = ["mock"] }
 jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 async-trait = "0.1"
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 
 [workspace]
 resolver = "3"
@@ -58,6 +61,7 @@ members = [
     "canopy-plugin",
     "canopy-rpc",
     "canopy-services",
+    "canopy-server-event-bus",
     "canopy-server-repositories",
     "canopy-plugin-cache",
     "canopy-plugin-registry",

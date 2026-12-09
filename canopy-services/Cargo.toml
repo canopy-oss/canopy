@@ -3,11 +3,16 @@ name = "canopy-services"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+mock = ["dep:mockall"]
+
 [dependencies]
 canopy-rpc = { path = "../canopy-rpc" }
 canopy-plugin-cache = { path = "../canopy-plugin-cache" }
+canopy-server-event-bus = { path = "../canopy-server-event-bus" }
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 mime_guess = "2"
+mockall = { version = "0.15", optional = true }
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 tracing = "0.1"
@@ -28,6 +33,7 @@ futures = "0.3.34"
 [dev-dependencies]
 canopy-plugin-cache = { path = "../canopy-plugin-cache", features = ["mock"] }
 wasmtime = { version = "50", default-features = false, features = ["wat"] }
+canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["mock"] }
 canopy-server-repositories = { path = "../canopy-server-repositories", features = ["mock"] }
 mockall = "0.15"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

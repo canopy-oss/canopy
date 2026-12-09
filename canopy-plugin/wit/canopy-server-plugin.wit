@@ -1,4 +1,4 @@
-package canopy:server-plugin@0.2.0;
+package canopy:server-plugin@0.3.0;
 
 interface storage {
     resource key {
@@ -59,8 +59,20 @@ interface server-plugin-runtime {
         instance-id: string,
     }
 
-    // Arguments and successful results are JSON. Request IDs stay in the host transport.
-    invoke: async func(context: request-context, name: string, args: string) -> result<string, plugin-error>;
+    /// Event returned by a plugin invocation. The payload is JSON.
+    record plugin-event {
+        name: string,
+        payload: string,
+    }
+
+    /// Successful invocation response containing the JSON result and emitted events.
+    record invoke-response {
+        data: string,
+        events: list<plugin-event>,
+    }
+
+    /// Invokes a named plugin function with JSON arguments and returns the JSON response and events.
+    invoke: async func(context: request-context, name: string, args: string) -> result<invoke-response, plugin-error>;
 
     variant plugin-error {
         invalid-name(string),

@@ -25,8 +25,10 @@ The package defines `web` and `server` Cargo features, a browser binary, and a
 `cdylib` server library. The CLI builds the library for `wasm32-unknown-unknown`
 and uses `wasm-tools component new` to produce `server.wasm`. This avoids the
 WASI CLI/I/O imports introduced by a `wasm32-wasip2` binary. The shared WIT
-export is `invoke(context, name, args)`. Rebuild server components built against
-WIT version `0.1.0` to use the `0.2.0` signature.
+export is `invoke(context, name, args)`, which returns an `invoke-response`
+containing the JSON `data` and any `plugin-event` entries to publish to
+subscribers of that plugin instance. Rebuild server components built against
+WIT versions before `0.3.0` to use the current interfaces.
 
 ## Server configuration and assets
 

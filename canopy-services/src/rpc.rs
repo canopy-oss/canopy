@@ -10,6 +10,8 @@ use canopy_server_repositories::{
     tenant::TenantId,
     users::UserId,
 };
+
+use canopy_server_event_bus::{Event, EventBus, EventSource};
 use tokio::{io::AsyncReadExt, sync::Semaphore};
 use wasmtime::{
     Cache, Inlining, OptLevel,
@@ -53,10 +55,14 @@ wasmtime::component::bindgen!({
     with: { "canopy:server-plugin/storage.key": Key },
 });
 
-use exports::canopy::server_plugin::server_plugin_runtime::{PluginError, RequestContext};
+use exports::canopy::server_plugin::server_plugin_runtime::{
+    PluginError, PluginEvent, RequestContext,
+};
 
 const MAX_COMPONENT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
+const MAX_EVENTS_PER_INVOCATION: usize = 64;
+const MAX_EVENT_NAME_BYTES: usize = 128;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PluginServiceError {
@@ -139,6 +145,7 @@ pub struct PluginService {
     instances: Arc<dyn PluginInstanceRepository>,
     data: Arc<dyn PluginCache>,
     objects: Arc<dyn ObjectRepository + Send + Sync>,
+    events: Arc<dyn EventBus>,
     engine: Engine,
     linker: Linker<ExecutionState>,
     permits: Semaphore,
@@ -149,6 +156,7 @@ impl PluginService {
         instances: Arc<dyn PluginInstanceRepository>,
         data: Arc<dyn PluginCache>,
         objects: Arc<dyn ObjectRepository + Send + Sync>,
+        events: Arc<dyn EventBus>,
     ) -> Result<Self, PluginServiceError> {
         let mut config = Config::new();
 
@@ -170,6 +178,7 @@ impl PluginService {
             instances,
             data,
             objects,
+            events,
             engine,
             linker,
             permits: Semaphore::new(16),
@@ -272,15 +281,19 @@ impl PluginService {
         .map_err(|_| PluginServiceError::Timeout)??;
 
         let (code, data) = match result {
-            Ok(output) => {
-                if output.len() > MAX_PAYLOAD_BYTES {
+            Ok(response) => {
+                if response.data.len() > MAX_PAYLOAD_BYTES {
                     return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
                         "plugin response exceeds 1 MiB"
                     )));
                 }
 
-                let data = serde_json::from_str(&output)
+                let data = serde_json::from_str(&response.data)
                     .map_err(|error| PluginServiceError::PluginRuntimeError(error.into()))?;
+
+                let events = parse_plugin_events(instance.id, response.events)?;
+
+                self.announce(tenant_id, events).await;
 
                 (200, data)
             }
@@ -301,6 +314,62 @@ impl PluginService {
             data,
         })
     }
+
+    /// Publishes events returned by a successful invocation.
+    async fn announce(&self, tenant_id: TenantId, events: Vec<Event>) {
+        for event in events {
+            let source = event.source;
+
+            if let Err(error) = self.events.publish(tenant_id, event).await {
+                tracing::warn!(tenant_id = %tenant_id, ?source, %error, "plugin event was not published");
+            }
+        }
+    }
+}
+
+fn parse_plugin_events(
+    instance_id: PluginInstanceId,
+    raw_events: Vec<PluginEvent>,
+) -> Result<Vec<Event>, PluginServiceError> {
+    if raw_events.len() > MAX_EVENTS_PER_INVOCATION {
+        return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+            "plugin emitted more than {MAX_EVENTS_PER_INVOCATION} events"
+        )));
+    }
+
+    let source = EventSource::PluginInstance { instance_id };
+    let mut total_payload_bytes = 0usize;
+    let mut events = Vec::with_capacity(raw_events.len());
+
+    for event in raw_events {
+        if event.name.is_empty() || event.name.len() > MAX_EVENT_NAME_BYTES {
+            return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+                "plugin event name must be between 1 and {MAX_EVENT_NAME_BYTES} bytes"
+            )));
+        }
+
+        total_payload_bytes = total_payload_bytes.saturating_add(event.payload.len());
+
+        if total_payload_bytes > MAX_PAYLOAD_BYTES {
+            return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+                "plugin event payloads exceed 1 MiB"
+            )));
+        }
+
+        let payload = serde_json::from_str(&event.payload).map_err(|error| {
+            PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+                "plugin event payload is not valid JSON: {error}"
+            ))
+        })?;
+
+        events.push(Event {
+            name: event.name,
+            source,
+            payload,
+        });
+    }
+
+    Ok(events)
 }
 
 #[cfg(test)]

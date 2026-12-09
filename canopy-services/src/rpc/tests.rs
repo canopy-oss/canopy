@@ -2,11 +2,13 @@ use std::{path::PathBuf, process::Command, sync::OnceLock};
 
 use async_trait::async_trait;
 use canopy_plugin_cache::{MockPluginCache, PluginIdentity};
+use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::{
     object_store::{CompositeKey, Object, ObjectRepositoryError, Put, Query},
     plugin_instance::{MockPluginInstanceRepository, PluginInstance},
 };
 use chrono::Utc;
+use mockall::predicate::eq;
 use uuid::Uuid;
 
 use super::*;
@@ -117,6 +119,10 @@ fn fixture() -> &'static Vec<u8> {
 }
 
 fn service() -> PluginService {
+    service_with_events(Arc::new(MockEventBus::new()))
+}
+
+fn service_with_events(events: Arc<dyn EventBus>) -> PluginService {
     let mut instances = MockPluginInstanceRepository::new();
 
     instances.expect_get().returning(|tenant, id| {
@@ -149,6 +155,7 @@ fn service() -> PluginService {
         Arc::new(ConcurrentObjects {
             barrier: tokio::sync::Barrier::new(2),
         }),
+        events,
     )
     .unwrap()
 }
@@ -304,4 +311,94 @@ async fn shared_engine_and_linker_keep_request_tenants_separate() {
         assert_eq!(response.code, Some(200));
         assert_eq!(response.data["tenant"], tenant_id.to_string());
     }
+}
+
+#[tokio::test]
+async fn plugin_events_are_published_after_successful_invocations() {
+    let tenant_id: TenantId = Uuid::from_u128(1).into();
+    let instance_id: PluginInstanceId = Uuid::from_u128(2).into();
+    let mut events_bus = MockEventBus::new();
+
+    events_bus
+        .expect_publish()
+        .once()
+        .with(
+            eq(tenant_id),
+            eq(Event {
+                name: "todo.created".into(),
+                source: EventSource::PluginInstance { instance_id },
+                payload: serde_json::json!({ "id": "a", "title": "Write storage tests" }),
+            }),
+        )
+        .returning(|_, _| Ok(()));
+
+    let service = service_with_events(Arc::new(events_bus));
+
+    let response = service
+        .execute_rpc(
+            tenant_id,
+            Uuid::from_u128(5).into(),
+            instance_id,
+            RpcRequest {
+                request_id: Uuid::new_v4(),
+                function: "emit".into(),
+                data: serde_json::json!(null),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.code, Some(200));
+}
+
+#[tokio::test]
+async fn invalid_event_payloads_reject_the_response_without_publishing() {
+    let tenant_id = Uuid::from_u128(1).into();
+    let instance_id = Uuid::from_u128(2).into();
+    let mut events_bus = MockEventBus::new();
+
+    events_bus.expect_publish().never();
+
+    let service = service_with_events(Arc::new(events_bus));
+
+    let result = service
+        .execute_rpc(
+            tenant_id,
+            Uuid::from_u128(5).into(),
+            instance_id,
+            RpcRequest {
+                request_id: Uuid::new_v4(),
+                function: "emit-invalid".into(),
+                data: serde_json::json!(null),
+            },
+        )
+        .await;
+
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn empty_event_names_reject_the_response_without_publishing() {
+    let tenant_id = Uuid::from_u128(1).into();
+    let instance_id = Uuid::from_u128(2).into();
+    let mut events_bus = MockEventBus::new();
+
+    events_bus.expect_publish().never();
+
+    let service = service_with_events(Arc::new(events_bus));
+
+    let result = service
+        .execute_rpc(
+            tenant_id,
+            Uuid::from_u128(5).into(),
+            instance_id,
+            RpcRequest {
+                request_id: Uuid::new_v4(),
+                function: "emit-empty-name".into(),
+                data: serde_json::json!(null),
+            },
+        )
+        .await;
+
+    assert!(result.is_err());
 }

@@ -1,17 +1,24 @@
 use canopy_plugin::canopy::server_plugin::storage::{self, CompositeKey, Key};
-use canopy_plugin::{CanopyServerPlugin, PluginError, RequestContext};
+use canopy_plugin::{CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, RequestContext};
 
 struct Plugin;
+
+fn ok(data: impl Into<String>) -> Result<InvokeResponse, PluginError> {
+    Ok(InvokeResponse {
+        data: data.into(),
+        events: Vec::new(),
+    })
+}
 
 impl CanopyServerPlugin for Plugin {
     async fn invoke(
         context: RequestContext,
         name: String,
         args: String,
-    ) -> Result<String, PluginError> {
+    ) -> Result<InvokeResponse, PluginError> {
         match name.as_str() {
-            "echo" => Ok(args),
-            "request-context" => Ok(format!(
+            "echo" => ok(args),
+            "request-context" => ok(format!(
                 r#"{{"tenant_id":"{}","user_id":"{}","instance_id":"{}"}}"#,
                 context.tenant_id, context.user_id, context.instance_id,
             )),
@@ -38,7 +45,7 @@ impl CanopyServerPlugin for Plugin {
                 assert_eq!(second.as_ref().unwrap().revision, 1);
 
                 if name == "tenant" {
-                    return Ok(first.unwrap().value);
+                    return ok(first.unwrap().value);
                 }
 
                 let (first, second) = futures::join!(
@@ -49,9 +56,30 @@ impl CanopyServerPlugin for Plugin {
                 assert_eq!(first.unwrap().unwrap().revision, 1);
                 assert_eq!(second.unwrap().unwrap().revision, 1);
 
-                Ok("true".into())
+                ok("true")
             }
             "invalid-args" => Err(PluginError::IncompatibleArgs("bad arguments".into())),
+            "emit" => Ok(InvokeResponse {
+                data: "null".into(),
+                events: vec![PluginEvent {
+                    name: "todo.created".into(),
+                    payload: r#"{"id":"a","title":"Write storage tests"}"#.into(),
+                }],
+            }),
+            "emit-invalid" => Ok(InvokeResponse {
+                data: "null".into(),
+                events: vec![PluginEvent {
+                    name: "todo.created".into(),
+                    payload: "not json".into(),
+                }],
+            }),
+            "emit-empty-name" => Ok(InvokeResponse {
+                data: "null".into(),
+                events: vec![PluginEvent {
+                    name: String::new(),
+                    payload: "{}".into(),
+                }],
+            }),
             _ => Err(PluginError::InvalidName(name)),
         }
     }

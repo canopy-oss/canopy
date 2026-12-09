@@ -1,0 +1,27 @@
+mod common;
+
+use std::time::Duration;
+
+use canopy_server_event_bus::LocalEventBus;
+use tokio::time::timeout;
+
+macro_rules! contract_tests {
+    ($($case:ident),+ $(,)?) => { $(
+        #[tokio::test]
+        async fn $case() {
+            let bus = LocalEventBus::default();
+
+            timeout(Duration::from_secs(5), common::$case(&bus))
+                .await
+                .expect("event bus contract test timed out");
+        }
+    )+ };
+}
+
+contract_tests!(
+    delivers_events_to_matching_tenant_and_source,
+    fans_out_events_to_multiple_subscribers,
+    isolates_tenants_and_sources,
+    publishing_without_subscribers_succeeds,
+    dropping_one_subscriber_does_not_affect_other_subscribers,
+);

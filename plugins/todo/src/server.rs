@@ -1,7 +1,7 @@
 use canopy_plugin::canopy::server_plugin::storage::{
     self, CompositeKey, Direction, Key, Object, Put, Query,
 };
-use canopy_plugin::{CanopyServerPlugin, PluginError, RequestContext};
+use canopy_plugin::{CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, RequestContext};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::protocol::{Complete, Create, Identify, List, Todo};
@@ -75,8 +75,19 @@ async fn put(value: Value) -> Result<Todo, PluginError> {
     task(object)
 }
 
+fn response<T: Serialize>(value: T) -> Result<InvokeResponse, PluginError> {
+    Ok(InvokeResponse {
+        data: encode(value)?,
+        events: Vec::new(),
+    })
+}
+
 impl CanopyServerPlugin for TodoPlugin {
-    async fn invoke(_: RequestContext, name: String, args: String) -> Result<String, PluginError> {
+    async fn invoke(
+        _: RequestContext,
+        name: String,
+        args: String,
+    ) -> Result<InvokeResponse, PluginError> {
         match name.as_str() {
             "create" => {
                 let request: Create = decode(&args)?;
@@ -103,7 +114,15 @@ impl CanopyServerPlugin for TodoPlugin {
                 })
                 .await?;
 
-                encode(todo)
+                let data = encode(&todo)?;
+
+                Ok(InvokeResponse {
+                    events: vec![PluginEvent {
+                        name: "todo.created".into(),
+                        payload: data.clone(),
+                    }],
+                    data,
+                })
             }
             "get" => {
                 let request: Identify = decode(&args)?;
@@ -112,7 +131,7 @@ impl CanopyServerPlugin for TodoPlugin {
                     .await
                     .map_err(storage_error)?;
 
-                encode(object.map(task).transpose()?)
+                response(object.map(task).transpose()?)
             }
             "list" => {
                 let request: List = decode(&args)?;
@@ -141,7 +160,7 @@ impl CanopyServerPlugin for TodoPlugin {
                     .map(task)
                     .collect::<Result<Vec<_>, _>>()?;
 
-                encode(todos)
+                response(todos)
             }
             "complete" => {
                 let request: Complete = decode(&args)?;
@@ -157,8 +176,15 @@ impl CanopyServerPlugin for TodoPlugin {
                 value.completed = request.completed;
 
                 let todo = put(value).await?;
+                let data = encode(&todo)?;
 
-                encode(todo)
+                Ok(InvokeResponse {
+                    events: vec![PluginEvent {
+                        name: "todo.updated".into(),
+                        payload: data.clone(),
+                    }],
+                    data,
+                })
             }
             "delete" => {
                 let request: Identify = decode(&args)?;
@@ -167,7 +193,25 @@ impl CanopyServerPlugin for TodoPlugin {
                     .await
                     .map_err(storage_error)?;
 
-                encode(object.map(task).transpose()?)
+                let todo = object.map(task).transpose()?;
+
+                match todo {
+                    Some(todo) => {
+                        let data = encode(&todo)?;
+
+                        Ok(InvokeResponse {
+                            events: vec![PluginEvent {
+                                name: "todo.deleted".into(),
+                                payload: data.clone(),
+                            }],
+                            data,
+                        })
+                    }
+                    None => Ok(InvokeResponse {
+                        data: "null".into(),
+                        events: Vec::new(),
+                    }),
+                }
             }
             _ => Err(PluginError::InvalidName(name)),
         }

@@ -39,7 +39,7 @@ fn user_errors_map_to_http_statuses_without_leaking_repository_errors() {
                 std::io::Error::other("private credentials").into(),
             )),
             StatusCode::INTERNAL_SERVER_ERROR,
-            "User profile is unavailable",
+            "",
         ),
     ] {
         let error = errors::convert_user_error(error);

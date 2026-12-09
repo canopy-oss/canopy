@@ -3,6 +3,7 @@ use canopy_plugin_cache::{
     PluginCache, ReadThroughCache, storage::disk_lru::DiskBackedPluginStorage,
 };
 use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
+use canopy_server_event_bus::{InMemoryEventBusConfig, LocalEventBus};
 use canopy_server_repositories::surreal_db::{
     Config as SurrealConfig, SurrealClientPool, object_store::SurrealObjectRepository,
     pending_login::SurrealPendingLoginRepository, plugin_instance::SurrealPluginInstanceRepository,
@@ -11,7 +12,7 @@ use canopy_server_repositories::surreal_db::{
 use canopy_services::{
     auth::{AuthService, SessionTokenIssuer, SessionTokenVerifier},
     bootstrap::BootstrapService,
-    events::EventService,
+    events::{EventService, EventServiceConfig},
     health::HealthCheckService,
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
@@ -86,6 +87,9 @@ impl AppState {
         let user_repository = Arc::new(SurrealUserRepository::new(client.clone()));
         let tenant_repository = Arc::new(SurrealTenantRepository::new(client.clone()));
         let plugin_instances = Arc::new(SurrealPluginInstanceRepository::new(client.clone()));
+
+        let events_bus = Arc::new(LocalEventBus::new(InMemoryEventBusConfig::default()));
+
         let users = UserService::new(user_repository.clone());
 
         let mut auth = AuthService::new(
@@ -105,6 +109,7 @@ impl AppState {
             plugin_instances.clone(),
             plugins.clone(),
             objects,
+            events_bus.clone(),
         )?);
 
         let bootstrap = Arc::new(BootstrapService::new(
@@ -128,7 +133,7 @@ impl AppState {
                 plugins,
                 config.public_origin.clone(),
             )),
-            events: Arc::new(EventService::new()),
+            events: Arc::new(EventService::new(events_bus, EventServiceConfig::default())),
             health_check: Arc::new(HealthCheckService),
             bootstrap,
             public_origin: config.public_origin.clone(),

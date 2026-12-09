@@ -7,6 +7,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use canopy_plugin_cache::MockPluginCache;
+use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::{
     object_store::{CompositeKey, Object, ObjectRepository, ObjectRepositoryError, Put, Query},
     plugin_instance::MockPluginInstanceRepository,
@@ -116,6 +117,7 @@ fn app(instances: MockPluginInstanceRepository, cache: MockPluginCache) -> Route
         Arc::new(instances),
         Arc::new(cache),
         Arc::new(UnusedObjects),
+        Arc::new(MockEventBus::new()),
     )
     .unwrap();
 
