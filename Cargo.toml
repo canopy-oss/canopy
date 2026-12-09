@@ -18,30 +18,48 @@ axum = { version = "0.8", features = ["ws"], optional = true }
 canopy-server-event-bus = { path = "canopy-server-event-bus", features = ["in-memory"], optional = true }
 canopy-server-repositories = { path = "canopy-server-repositories", optional = true }
 canopy-plugin = { path = "canopy-plugin", optional = true }
-canopy-web-host-bridge = { path = "canopy-web-host-bridge", optional = true }
+canopy-host-bridge = { path = "canopy-host-bridge", optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
 tokio-util = { version = "0.7", features = ["io"], optional = true }
 toml = { version = "0.8", optional = true }
 tower-http = { version = "0.6", features = ["trace", "set-header"], optional = true }
 tracing = { version = "0.1", optional = true }
 time = { version = "0.3", optional = true }
+futures-channel = { version = "0.3", optional = true }
 futures-util = { version = "0.3", optional = true }
 gloo-net = { version = "0.6", default-features = false, features = ["websocket"], optional = true }
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
-web-sys = { version = "0.3.106", features = ["Window", "Location"], optional = true }
+serde-wasm-bindgen = { version = "0.6.5", optional = true }
+wasm-bindgen-futures = { version = "0.4.79", optional = true }
+web-sys = { version = "0.3.106", features = ["Window", "Location", "EventTarget", "MessageEvent", "MessagePort"], optional = true }
 axum-extra = { version = "0.12.6", features = ["cookie", "typed-header"], optional = true }
 uuid = { version = "1.29.0", features = ["v4", "serde"], optional = true }
 
 [features]
 default = ["web"]
-web = ["dioxus/web", "dep:anyhow", "dep:futures-util", "dep:gloo-net", "dep:gloo-timers", "dep:tracing", "dep:web-sys", "dep:canopy-plugin", "canopy-plugin/web", "dep:canopy-web-host-bridge"]
+web = [
+    "dioxus/web",
+    "dep:anyhow",
+    "dep:async-trait",
+    "dep:futures-channel",
+    "dep:futures-util",
+    "dep:gloo-net",
+    "dep:gloo-timers",
+    "dep:serde-wasm-bindgen",
+    "dep:tracing",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+    "dep:canopy-plugin",
+    "canopy-plugin/web",
+    "dep:canopy-host-bridge",
+]
 server = [
     "dioxus/server", "dep:canopy-services", "dep:canopy-plugin-cache", "dep:canopy-plugin-registry", "dep:oci-client",
     "dep:anyhow", "dep:async-trait", "dep:axum", "dep:canopy-server-event-bus", "dep:canopy-server-repositories",
     "dep:futures-util", "dep:tokio", "dep:tokio-util", "dep:toml", "dep:tower-http", "dep:tracing", "dep:time", "dep:axum-extra", "dep:uuid",
 ]
 
-[dev-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 canopy-plugin-cache = { path = "canopy-plugin-cache", features = ["mock"] }
 canopy-server-event-bus = { path = "canopy-server-event-bus", features = ["mock"] }
 canopy-server-repositories = { path = "canopy-server-repositories", features = ["mock"] }
@@ -52,6 +70,12 @@ async-trait = "0.1"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+canopy-host-bridge = { path = "canopy-host-bridge", features = ["mock"] }
+mockall = "0.15"
+uuid = { version = "1.29.0", features = ["v4", "js"] }
+wasm-bindgen-test = "0.3"
+
 [workspace]
 resolver = "3"
 
@@ -59,7 +83,7 @@ members = [
     "canopy-cli",
     "canopy-plugin",
     "canopy-protocol",
-    "canopy-web-host-bridge",
+    "canopy-host-bridge",
     "canopy-services",
     "canopy-server-event-bus",
     "canopy-server-repositories",

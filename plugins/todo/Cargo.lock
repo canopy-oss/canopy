@@ -178,8 +178,14 @@ dependencies = [
 name = "canopy-plugin"
 version = "0.1.0"
 dependencies = [
- "canopy-web-host-bridge",
+ "anyhow",
+ "canopy-protocol",
  "dioxus",
+ "futures-channel",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "tracing",
  "uuid",
  "wasm-bindgen-futures",
  "web-sys",
@@ -195,22 +201,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
-]
-
-[[package]]
-name = "canopy-web-host-bridge"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "canopy-protocol",
- "futures",
- "serde",
- "serde-wasm-bindgen",
- "serde_json",
- "tracing",
- "uuid",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

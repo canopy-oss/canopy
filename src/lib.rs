@@ -4,7 +4,11 @@ pub use app::App;
 #[cfg(feature = "web")]
 mod bootstrap;
 #[cfg(feature = "web")]
-pub use bootstrap::{HostRequestBus, launch};
+pub use bootstrap::launch;
+#[cfg(feature = "web")]
+mod host_bridge;
+#[cfg(feature = "web")]
+pub use host_bridge::{HostRequestBus, PluginInboundRequestHandler};
 
 #[cfg(feature = "server")]
 mod config;

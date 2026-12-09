@@ -4,8 +4,10 @@ use std::{
 };
 
 use anyhow::anyhow;
-use canopy_protocol::rpc::{RpcError, RpcRequest, RpcResponse};
-use futures::channel::oneshot;
+use canopy_protocol::rpc::{
+    PluginConnectionEstablish, PluginConnectionOpen, RpcError, RpcRequest, RpcResponse,
+};
+use futures_channel::oneshot;
 use serde::{Serialize, de::DeserializeOwned};
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -13,11 +15,6 @@ use web_sys::{
     MessageChannel, MessageEvent, MessagePort, Window,
     js_sys::Array,
     wasm_bindgen::{JsCast, closure::Closure},
-};
-
-use crate::wire::{
-    PluginConnectionEstablish, PluginConnectionOpen, decode_response, encoding_error,
-    transport_error,
 };
 
 type ActiveRequestCache = Arc<Mutex<HashMap<Uuid, oneshot::Sender<RpcResponse>>>>;
@@ -38,12 +35,12 @@ impl Drop for PendingRequest {
 
 /// Plugin-side `MessagePort` client for sending RPC requests to the main host.
 #[derive(Clone)]
-pub struct PluginUpstreamRpcConnection {
+pub struct PluginRpcClient {
     upstream_connection: MessagePort,
     active_requests: ActiveRequestCache,
 }
 
-impl PluginUpstreamRpcConnection {
+impl PluginRpcClient {
     /// Connect to the main host using the instance ID in the plugin's URL fragment.
     pub async fn connect(
         instance_id: Uuid,
@@ -164,7 +161,7 @@ impl PluginUpstreamRpcConnection {
         let request_id = request.request_id;
         let response = self.send_envelope(request).await?;
 
-        decode_response(request_id, response)
+        response.decode(request_id)
     }
 
     async fn send_envelope(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
@@ -187,4 +184,12 @@ impl PluginUpstreamRpcConnection {
 
         receiver.await.map_err(|_| RpcError::Canceled)
     }
+}
+
+fn transport_error(value: impl std::fmt::Debug) -> RpcError {
+    RpcError::Transport(anyhow!("{value:?}"))
+}
+
+fn encoding_error(error: impl std::fmt::Display) -> RpcError {
+    RpcError::EncodingError(anyhow!("{error}"))
 }

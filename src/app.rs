@@ -1,7 +1,11 @@
 #[cfg(feature = "web")]
+use canopy_host_bridge::CanopyRpcHandler;
+#[cfg(feature = "web")]
 use canopy_plugin::PluginInstance;
 use dioxus::prelude::*;
 
+#[cfg(feature = "web")]
+use crate::host_bridge::{HostRequestBus, PluginInboundRequestHandler};
 use crate::routes::bootstrap::{RootPluginResponse, client_bootstrap};
 
 #[component]
@@ -119,7 +123,15 @@ fn CanopyHost(root_plugin: RootPluginResponse, session_expired: SyncSignal<bool>
         let mut mounted = use_signal(|| false);
 
         use_effect(move || {
-            crate::bootstrap::start_host_rpc(session_expired);
+            let window = web_sys::window().expect("app must be launched from a valid window");
+            let host_rpc_client = CanopyRpcHandler::new(HostRequestBus::new(session_expired));
+
+            let inbound_rpc_requests = PluginInboundRequestHandler::listen(window)
+                .expect("failed to initialize plugin rpc request handler");
+
+            wasm_bindgen_futures::spawn_local(async move {
+                host_rpc_client.serve_connection(inbound_rpc_requests).await;
+            });
 
             mounted.set(true);
         });

@@ -68,3 +68,8 @@ unrelated formatting changes across the workspace.
   what it does), with no prose explaining the reasoning or motivation behind it.
 - Keep comments dry and concise, like public-facing API documentation, without
   exposing internal implementation details.
+
+# Module organization
+
+- Place traits and the structs and enums that support them directly at the
+  module root (such as `lib.rs`), keeping concrete implementations in submodules.

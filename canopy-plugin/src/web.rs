@@ -1,7 +1,8 @@
-pub use canopy_web_host_bridge::{
-    PluginUpstreamRpcConnection as PluginRpcClient, RpcError, RpcRequest, RpcResponse,
-};
+mod rpc;
+
+pub use canopy_protocol::rpc::{RpcError, RpcRequest, RpcResponse};
 use dioxus::prelude::*;
+pub use rpc::PluginRpcClient;
 use uuid::Uuid;
 
 /// Launch a plugin after connecting to the top-level main host.

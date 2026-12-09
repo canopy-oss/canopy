@@ -1,8 +1,3 @@
-use anyhow::anyhow;
-use canopy_web_host_bridge::{
-    CanopyRpcHandler, PluginInboundRequestHandler, RpcError, RpcOutboundConnection, RpcRequest,
-    RpcResponse,
-};
 use dioxus::prelude::*;
 use futures_util::StreamExt;
 use gloo_net::websocket::{Message, futures::WebSocket};
@@ -13,50 +8,6 @@ const INITIAL_RECONNECT_DELAY_MS: u32 = 1_000;
 
 /// Maximum delay between event WebSocket reconnect attempts.
 const MAX_RECONNECT_DELAY_MS: u32 = 30_000;
-
-/// Sends host requests to a plugin instance over the HTTP RPC endpoint.
-#[derive(Clone)]
-pub struct HostRequestBus {
-    session_expired: SyncSignal<bool>,
-}
-
-impl HostRequestBus {
-    pub fn new(session_expired: SyncSignal<bool>) -> Self {
-        Self { session_expired }
-    }
-}
-
-impl RpcOutboundConnection for HostRequestBus {
-    async fn send_request(
-        &self,
-        connection_id: &str,
-        request: RpcRequest,
-    ) -> Result<RpcResponse, RpcError> {
-        let mut session_expired = self.session_expired;
-
-        crate::routes::rpc::request(connection_id.to_string(), request)
-            .await
-            .map_err(|error| {
-                if error.status == dioxus::fullstack::StatusCode::UNAUTHORIZED {
-                    session_expired.set(true);
-                }
-
-                RpcError::Transport(anyhow!(error.to_string()))
-            })
-    }
-}
-
-pub(crate) fn start_host_rpc(session_expired: SyncSignal<bool>) {
-    let window = web_sys::window().expect("app must be launched from a valid window");
-    let host_rpc_client = CanopyRpcHandler::new(HostRequestBus::new(session_expired));
-
-    let inbound_rpc_requests = PluginInboundRequestHandler::listen(window)
-        .expect("failed to initialize plugin rpc request handler");
-
-    host_rpc_client
-        .accept_connection(inbound_rpc_requests)
-        .expect("failed to connect inbound rpc connection to request handler");
-}
 
 fn events_websocket_url() -> String {
     let location = web_sys::window()
