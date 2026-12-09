@@ -12,8 +12,8 @@ step.
 See [the CLI guide](../canopy-cli/README.md) for prerequisites and options.
 
 ```sh
-cargo run -p canopy-cli -- plugin build --name canopy/hello_world --manifest-path plugins/hello_world/Cargo.toml
-cargo run -p canopy-cli -- plugin push plugins/hello_world/target/hello_world-0.1.0.plugin localhost:5000/canopy/hello_world:0.1.0 --plain-http
+cargo run -p canopy-cli -- plugin build --name canopy/todo --manifest-path plugins/todo/Cargo.toml
+cargo run -p canopy-cli -- plugin push plugins/todo/target/todo-1.0.0.plugin localhost:5000/canopy/todo:1.0.0 --plain-http
 ```
 
 Plugin names have the form `namespace/plugin`, with lowercase letters, digits,

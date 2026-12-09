@@ -13,9 +13,9 @@ cargo install --path canopy-cli
 Build a plugin directory and publish it through Canopy's registry implementation:
 
 ```sh
-canopy plugin build --name canopy/hello_world --manifest-path plugins/hello_world/Cargo.toml
-canopy plugin push plugins/hello_world/target/hello_world-0.1.0.plugin \
-  localhost:5000/canopy/hello_world:0.1.0 --plain-http
+canopy plugin build --name canopy/todo --manifest-path plugins/todo/Cargo.toml
+canopy plugin push plugins/todo/target/todo-1.0.0.plugin \
+  localhost:5000/canopy/todo:1.0.0 --plain-http
 ```
 
 `--name` is the published `namespace/plugin` identity. The version comes from
@@ -26,7 +26,7 @@ and a library with `crate-type = ["cdylib"]` implementing the async server expor
 The default output is `<cargo-target-directory>/<package>-<version>.plugin`:
 
 ```text
-hello_world-0.1.0.plugin/
+todo-1.0.0.plugin/
   plugin.json             # name and version used for browser asset paths
   files/
     index.html
