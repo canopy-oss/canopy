@@ -24,7 +24,7 @@ pub fn PluginInstance(
             src,
             title,
             referrerpolicy: "no-referrer",
-            "sandbox": "allow-scripts",
+            "sandbox": "allow-scripts allow-forms",
         }
     }
 }

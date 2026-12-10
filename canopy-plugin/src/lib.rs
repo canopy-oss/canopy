@@ -1,28 +1,24 @@
-#[cfg(feature = "server")]
-wit_bindgen::generate!({
-    path: "wit/canopy-server-plugin.wit",
-    world: "canopy-server-plugin",
+pub use canopy_plugin_macros::{CanopyPluginError, service};
+pub use canopy_protocol::rpc::{RpcCode, RpcError};
 
-    pub_export_macro: true,
-    export_macro_name: "canopy_server_plugin",
+#[doc(hidden)]
+pub mod __private {
+    #[cfg(feature = "server")]
+    pub use crate::server::{decode_args, encode_response, unknown_function_error};
+    pub use serde;
 
-    default_bindings_module: "canopy_plugin"
-});
+    #[derive(serde::Serialize)]
+    pub struct EmptyArgs {}
+}
 
-#[cfg(feature = "server")]
-pub use canopy_protocol::rpc::RpcCode;
-#[cfg(feature = "server")]
-pub use exports::canopy::server_plugin::server_plugin_runtime::Guest as CanopyServerPlugin;
-#[cfg(feature = "server")]
-pub use exports::canopy::server_plugin::server_plugin_runtime::{
-    InvokeResponse, PluginError, PluginEvent, PluginStatus, RequestContext,
-};
+/// Result alias for typed plugin RPC calls and server handlers.
+pub type RpcResult<T, E> = Result<T, RpcError<E>>;
 
-/// Converts a plugin domain error into a WIT [`PluginError::Status`].
-#[cfg(feature = "server")]
+/// Maps a plugin domain error to a gRPC-style [`RpcCode`] and serializable status.
 pub trait IntoPluginStatus: serde::Serialize + std::fmt::Display {
     fn rpc_code(&self) -> RpcCode;
 
+    #[cfg(feature = "server")]
     fn into_plugin_error(self) -> PluginError
     where
         Self: Sized,
@@ -35,6 +31,95 @@ pub trait IntoPluginStatus: serde::Serialize + std::fmt::Display {
     }
 }
 
+/// Associates a declared service error type with its server and web client error types.
+pub trait RpcErrorType {
+    type ServerError;
+    type ClientError;
+}
+
+impl RpcErrorType for anyhow::Error {
+    type ServerError = anyhow::Error;
+    type ClientError = RpcError;
+}
+
+/// Executes a typed web RPC call for a declared service error type.
+#[cfg(feature = "web")]
+#[allow(async_fn_in_trait)]
+pub trait RpcClientCall: RpcErrorType {
+    async fn call_rpc<Req, Resp>(
+        client: &PluginRpcClient,
+        function: &str,
+        request: Req,
+    ) -> Result<Resp, Self::ClientError>
+    where
+        Req: serde::Serialize,
+        Resp: serde::de::DeserializeOwned;
+}
+
+#[cfg(feature = "web")]
+impl RpcClientCall for anyhow::Error {
+    async fn call_rpc<Req, Resp>(
+        client: &PluginRpcClient,
+        function: &str,
+        request: Req,
+    ) -> Result<Resp, Self::ClientError>
+    where
+        Req: serde::Serialize,
+        Resp: serde::de::DeserializeOwned,
+    {
+        client.send_request(function, request).await
+    }
+}
+
+#[cfg(feature = "server")]
+wit_bindgen::generate!({
+    path: "wit/canopy-server-plugin.wit",
+    world: "canopy-server-plugin",
+
+    pub_export_macro: true,
+    export_macro_name: "canopy_server_plugin",
+
+    default_bindings_module: "canopy_plugin"
+});
+
+#[cfg(feature = "server")]
+pub use exports::canopy::server_plugin::server_plugin_runtime::Guest as CanopyServerPlugin;
+#[cfg(feature = "server")]
+pub use exports::canopy::server_plugin::server_plugin_runtime::{
+    InvokeResponse, PluginError, PluginEvent, PluginStatus, RequestContext,
+};
+
+/// Converts a server handler error into a WIT [`PluginError`].
+#[cfg(feature = "server")]
+pub trait IntoPluginError {
+    fn into_plugin_error(self) -> PluginError;
+}
+
+#[cfg(feature = "server")]
+mod server;
+
+#[cfg(feature = "server")]
+pub use server::RpcContext;
+
+/// Export a type implementing a `#[canopy_plugin::service]` trait as the WASM server plugin.
+#[cfg(feature = "server")]
+#[macro_export]
+macro_rules! export_service {
+    ($plugin:ident, $service:path) => {
+        impl $crate::CanopyServerPlugin for $plugin {
+            async fn invoke(
+                context: $crate::RequestContext,
+                name: ::std::string::String,
+                args: ::std::string::String,
+            ) -> ::std::result::Result<$crate::InvokeResponse, $crate::PluginError> {
+                <Self as $service>::dispatch(context, name, args).await
+            }
+        }
+
+        $crate::canopy_server_plugin!($plugin);
+    };
+}
+
 #[cfg(feature = "web")]
 mod plugin_instance;
 
@@ -45,4 +130,18 @@ pub use plugin_instance::PluginInstance;
 pub mod web;
 
 #[cfg(feature = "web")]
-pub use web::{CallError, PluginConnectError, PluginRpcClient, launch};
+pub use web::{PluginConnectError, PluginRpcClient, launch, use_client};
+
+/// Common traits, macros, and types for building Canopy plugins.
+pub mod prelude {
+    pub use crate::{CanopyPluginError, IntoPluginStatus, RpcCode, RpcError, RpcResult, service};
+
+    #[cfg(feature = "server")]
+    pub use crate::{
+        CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, PluginStatus, RequestContext,
+        RpcContext, export_service,
+    };
+
+    #[cfg(feature = "web")]
+    pub use crate::{PluginConnectError, PluginInstance, PluginRpcClient, launch, use_client};
+}

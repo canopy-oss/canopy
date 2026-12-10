@@ -179,6 +179,7 @@ name = "canopy-plugin"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "canopy-plugin-macros",
  "canopy-protocol",
  "dioxus",
  "futures-channel",
@@ -191,6 +192,15 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "canopy-plugin-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2841,7 +2851,6 @@ dependencies = [
  "dioxus",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "uuid",
 ]
 

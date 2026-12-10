@@ -5,7 +5,7 @@ use canopy::PluginInboundRequestHandler;
 use canopy_host_bridge::{
     CanopyRpcHandler, MockRpcOutboundConnection, PluginStatus, RpcCode, RpcError,
 };
-use canopy_plugin::{CallError, PluginRpcClient};
+use canopy_plugin::PluginRpcClient;
 use futures_util::future::{AbortHandle, Abortable};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -180,12 +180,12 @@ async fn surfaces_plugin_and_host_errors_to_plugin() {
 
     assert!(matches!(
         plugin_err,
-        CallError::App(DomainError { field }) if field == "title"
+        RpcError::Plugin(DomainError { field }) if field == "title"
     ));
 
     assert!(matches!(
         other_err,
-        CallError::Rpc(RpcError::Other(error)) if error.to_string() == "wasm trap"
+        RpcError::Other(error) if error.to_string() == "wasm trap"
     ));
 }
 

@@ -1,3 +1,4 @@
+use canopy_plugin::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -10,44 +11,26 @@ pub struct Todo {
     pub updated_at: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct Create {
-    pub id: String,
-    pub title: String,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Identify {
-    pub id: String,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Complete {
-    pub id: String,
-    pub completed: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct List {
-    pub limit: u64,
-    pub descending: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, CanopyPluginError)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TodoError {
-    #[error("Invalid task ID")]
+    #[rpc_error("Invalid task ID", InvalidArgument)]
     InvalidTaskId,
-    #[error("Invalid request arguments: {message}")]
-    InvalidArguments { message: String },
-    #[error("Use a task title between 1 and 200 characters")]
+    #[rpc_error("Use a task title between 1 and 200 characters", InvalidArgument)]
     InvalidTitle,
-    #[error("List limit must be between 1 and 200")]
+    #[rpc_error("List limit must be between 1 and 200", InvalidArgument)]
     InvalidLimit,
-    #[error("Task already exists")]
+    #[rpc_error("Task already exists", AlreadyExists)]
     AlreadyExists,
-    #[error("Task no longer exists")]
+    #[rpc_error("Task no longer exists", NotFound)]
     NotFound,
-    #[error("Unknown function: {name}")]
-    UnknownFunction { name: String },
+}
+
+#[canopy_plugin::service]
+pub trait TodoApi {
+    async fn create(id: String, title: String) -> Result<Todo, TodoError>;
+    async fn get(id: String) -> Result<Option<Todo>, TodoError>;
+    async fn list(limit: u64, descending: bool) -> Result<Vec<Todo>, TodoError>;
+    async fn complete(id: String, completed: bool) -> Result<Todo, TodoError>;
+    async fn delete(id: String) -> Result<Option<Todo>, TodoError>;
 }

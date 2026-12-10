@@ -1,59 +1,25 @@
-use canopy_plugin::{CallError, PluginRpcClient};
+use canopy_plugin::prelude::*;
 use dioxus::prelude::*;
 
-use crate::protocol::{Complete, Create, Identify, List, Todo, TodoError};
-
-async fn change(
-    client: PluginRpcClient,
-    function: &str,
-    args: impl serde::Serialize,
-    mut busy: Signal<bool>,
-    mut error: Signal<Option<String>>,
-    mut refresh: Signal<u64>,
-) {
-    busy.set(true);
-    error.set(None);
-
-    match client
-        .call::<_, serde_json::Value, TodoError>(function, args)
-        .await
-    {
-        Ok(_) => refresh += 1,
-        Err(CallError::App(TodoError::NotFound)) => {
-            refresh += 1;
-            error.set(Some(TodoError::NotFound.to_string()));
-        }
-        Err(message) => error.set(Some(message.to_string())),
-    }
-
-    busy.set(false);
-}
+use crate::protocol::{Todo, TodoApiClient, TodoError};
 
 #[component]
 pub fn App() -> Element {
-    let client = use_context::<PluginRpcClient>();
+    let client = use_client::<TodoApiClient>();
     let mut title = use_signal(String::new);
-    let mut refresh = use_signal(|| 0u64);
     let mut descending = use_signal(|| false);
-    let busy = use_signal(|| false);
+    let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut selected = use_signal(|| None::<Todo>);
     let query_client = client.clone();
 
-    let tasks = use_resource(move || {
+    let mut tasks = use_resource(move || {
         let client = query_client.clone();
-        let _ = refresh();
         let descending = descending();
 
         async move {
             client
-                .send_request::<_, Vec<Todo>>(
-                    "list",
-                    List {
-                        limit: 100,
-                        descending,
-                    },
-                )
+                .list(100, descending)
                 .await
                 .map_err(|error| error.to_string())
         }
@@ -78,11 +44,25 @@ pub fn App() -> Element {
                     let value = title().trim().to_owned();
 
                     async move {
-                        if value.is_empty() || busy() { return; }
+                        if value.is_empty() || busy() {
+                            return;
+                        }
 
-                        change(client, "create", Create { id: uuid::Uuid::new_v4().to_string(), title: value }, busy, error, refresh).await;
+                        busy.set(true);
+                        error.set(None);
 
-                        if error().is_none() { title.set(String::new()); }
+                        match client.create(uuid::Uuid::new_v4().to_string(), value).await {
+                            Ok(todo) => {
+                                title.set(String::new());
+
+                                if let Some(Ok(items)) = tasks.write().as_mut() {
+                                    items.push(todo);
+                                }
+                            }
+                            Err(err) => error.set(Some(err.to_string())),
+                        }
+
+                        busy.set(false);
                     }
                 },
                 label { r#for: "new-task", class: "sr-only", "New task" }
@@ -103,7 +83,7 @@ pub fn App() -> Element {
                             option { value: "asc", "ID ascending" }
                             option { value: "desc", "ID descending" }
                         }
-                        button { class: "secondary", disabled: busy(), onclick: move |_| refresh += 1, "Refresh" }
+                        button { class: "secondary", disabled: busy(), onclick: move |_| tasks.restart(), "Refresh" }
                     }
                 }
                 if let Some(message) = error() { p { class: "error", role: "alert", "{message}" } }
@@ -133,7 +113,30 @@ pub fn App() -> Element {
                                                 let client = toggle_client.clone();
                                                 let id = toggle_id.clone();
 
-                                                async move { change(client, "complete", Complete { id, completed: !completed }, busy, error, refresh).await }
+                                                async move {
+                                                    busy.set(true);
+                                                    error.set(None);
+
+                                                    match client.complete(id.clone(), !completed).await {
+                                                        Ok(updated) => {
+                                                            if let Some(Ok(items)) = tasks.write().as_mut()
+                                                                && let Some(item) = items.iter_mut().find(|item| item.id == updated.id)
+                                                            {
+                                                                *item = updated;
+                                                            }
+                                                        }
+                                                        Err(RpcError::Plugin(TodoError::NotFound)) => {
+                                                            if let Some(Ok(items)) = tasks.write().as_mut() {
+                                                                items.retain(|item| item.id != id);
+                                                            }
+
+                                                            error.set(Some(TodoError::NotFound.to_string()));
+                                                        }
+                                                        Err(err) => error.set(Some(err.to_string())),
+                                                    }
+
+                                                    busy.set(false);
+                                                }
                                             },
                                         }
                                         div { class: "task-text",
@@ -146,7 +149,7 @@ pub fn App() -> Element {
                                                 let id = read_id.clone();
 
                                                 async move {
-                                                    match client.send_request::<_, Option<Todo>>("get", Identify { id }).await {
+                                                    match client.get(id).await {
                                                         Ok(task) => selected.set(task),
                                                         Err(message) => error.set(Some(message.to_string())),
                                                     }
@@ -159,7 +162,21 @@ pub fn App() -> Element {
                                                 let id = delete_id.clone();
                                                 selected.set(None);
 
-                                                async move { change(client, "delete", Identify { id }, busy, error, refresh).await }
+                                                async move {
+                                                    busy.set(true);
+                                                    error.set(None);
+
+                                                    match client.delete(id.clone()).await {
+                                                        Ok(_) => {
+                                                            if let Some(Ok(items)) = tasks.write().as_mut() {
+                                                                items.retain(|item| item.id != id);
+                                                            }
+                                                        }
+                                                        Err(err) => error.set(Some(err.to_string())),
+                                                    }
+
+                                                    busy.set(false);
+                                                }
                                             }, "Delete"
                                         }
                                     } }

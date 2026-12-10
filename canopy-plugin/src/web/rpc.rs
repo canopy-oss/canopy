@@ -17,15 +17,6 @@ use web_sys::{
     wasm_bindgen::{JsCast, closure::Closure},
 };
 
-/// Error returned by a typed plugin RPC call.
-#[derive(Debug, thiserror::Error)]
-pub enum CallError<E> {
-    #[error(transparent)]
-    App(E),
-    #[error(transparent)]
-    Rpc(#[from] RpcError),
-}
-
 /// Error returned while establishing the browser `MessagePort` handshake with the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PluginConnectError {
@@ -203,7 +194,7 @@ impl PluginRpcClient {
         &self,
         function: &str,
         request: Req,
-    ) -> Result<Resp, CallError<Err>>
+    ) -> Result<Resp, RpcError<Err>>
     where
         Req: Serialize,
         Resp: DeserializeOwned,
@@ -212,10 +203,10 @@ impl PluginRpcClient {
         match self.send_request(function, request).await {
             Ok(response) => Ok(response),
             Err(RpcError::Plugin(status)) => match status.decode_details::<Err>() {
-                Some(Ok(app_error)) => Err(CallError::App(app_error)),
-                _ => Err(CallError::Rpc(RpcError::Plugin(status))),
+                Some(Ok(app_error)) => Err(RpcError::Plugin(app_error)),
+                _ => Err(RpcError::Other(status.into())),
             },
-            Err(other) => Err(CallError::Rpc(other)),
+            Err(RpcError::Other(other)) => Err(RpcError::Other(other)),
         }
     }
 

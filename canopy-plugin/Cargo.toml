@@ -4,29 +4,26 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-wit-bindgen = { version = "0.62.0", optional = true }
-anyhow = { version = "1.0.104", optional = true }
-canopy-protocol = { path = "../canopy-protocol", optional = true }
+anyhow = "1.0.104"
+canopy-plugin-macros = { path = "../canopy-plugin-macros" }
+canopy-protocol = { path = "../canopy-protocol" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
 dioxus = { version = "0.7", features = ["web"], optional = true }
 futures-channel = { version = "0.3", optional = true }
-serde = { version = "1.0.229", features = ["derive"], optional = true }
 serde-wasm-bindgen = { version = "0.6.5", optional = true }
-serde_json = { version = "1", optional = true }
 thiserror = { version = "2", optional = true }
 tracing = { version = "0.1.44", optional = true }
-web-sys = { version = "0.3.106", features = ["Window", "Location", "MessageChannel", "MessageEvent", "MessagePort"], optional = true }
 uuid = { version = "1.28.0", features = ["v4", "js", "serde"], optional = true }
 wasm-bindgen-futures = { version = "0.4.79", optional = true }
+web-sys = { version = "0.3.106", features = ["Window", "Location", "MessageChannel", "MessageEvent", "MessagePort"], optional = true }
+wit-bindgen = { version = "0.62.0", optional = true }
 
 [features]
 web = [
-    "dep:anyhow",
-    "dep:canopy-protocol",
     "dep:dioxus",
     "dep:futures-channel",
-    "dep:serde",
     "dep:serde-wasm-bindgen",
-    "dep:serde_json",
     "dep:thiserror",
     "dep:tracing",
     "dep:web-sys",
@@ -34,8 +31,5 @@ web = [
     "dep:wasm-bindgen-futures",
 ]
 server = [
-    "dep:canopy-protocol",
-    "dep:serde",
-    "dep:serde_json",
     "dep:wit-bindgen",
 ]

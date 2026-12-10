@@ -2,8 +2,13 @@ mod rpc;
 
 pub use canopy_protocol::rpc::{PluginStatus, RpcCode, RpcError, RpcRequest, RpcResponse};
 use dioxus::prelude::*;
-pub use rpc::{CallError, PluginConnectError, PluginRpcClient};
+pub use rpc::{PluginConnectError, PluginRpcClient};
 use uuid::Uuid;
+
+/// Read the connected [`PluginRpcClient`] from Dioxus context and convert it into a typed client.
+pub fn use_client<C: From<PluginRpcClient>>() -> C {
+    C::from(use_context::<PluginRpcClient>())
+}
 
 /// Launch a plugin after connecting to the top-level main host.
 ///

@@ -93,13 +93,19 @@ impl PluginStatus {
 
 /// RPC error returned by the host bridge and plugin client.
 #[derive(Debug, thiserror::Error)]
-pub enum RpcError {
-    /// Plugin executed and returned an application-level status error.
-    #[error(transparent)]
-    Plugin(#[from] PluginStatus),
+pub enum RpcError<E = PluginStatus> {
+    /// Plugin executed and returned an application-level error.
+    #[error("{0}")]
+    Plugin(E),
     /// Host, runtime, transport, or encoding failure opaque to the plugin.
     #[error(transparent)]
     Other(#[from] anyhow::Error),
+}
+
+impl From<PluginStatus> for RpcError<PluginStatus> {
+    fn from(value: PluginStatus) -> Self {
+        Self::Plugin(value)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,7 +115,7 @@ enum RpcErrorWire {
     Other(String),
 }
 
-impl Serialize for RpcError {
+impl Serialize for RpcError<PluginStatus> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Plugin(status) => RpcErrorWire::Plugin(status.clone()).serialize(serializer),
@@ -118,7 +124,7 @@ impl Serialize for RpcError {
     }
 }
 
-impl<'de> Deserialize<'de> for RpcError {
+impl<'de> Deserialize<'de> for RpcError<PluginStatus> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         match RpcErrorWire::deserialize(deserializer)? {
             RpcErrorWire::Plugin(status) => Ok(Self::Plugin(status)),
@@ -127,7 +133,7 @@ impl<'de> Deserialize<'de> for RpcError {
     }
 }
 
-impl From<serde_json::Error> for RpcError {
+impl<E> From<serde_json::Error> for RpcError<E> {
     fn from(value: serde_json::Error) -> Self {
         Self::Other(value.into())
     }
