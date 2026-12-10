@@ -5,7 +5,7 @@ use canopy::PluginInboundRequestHandler;
 use canopy_host_bridge::{
     CanopyRpcHandler, MockRpcOutboundConnection, PluginStatus, RpcCode, RpcError,
 };
-use canopy_plugin::PluginRpcClient;
+use canopy_plugin::{CallError, PluginRpcClient};
 use futures_util::future::{AbortHandle, Abortable};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -167,34 +167,25 @@ async fn surfaces_plugin_and_host_errors_to_plugin() {
         .expect("plugin handshake");
 
     let plugin_err = client
-        .send_request::<_, Value>("validate", json!(null))
+        .call::<_, Value, DomainError>("validate", json!(null))
         .await
         .unwrap_err();
 
     let other_err = client
-        .send_request::<_, Value>("boom", json!(null))
+        .call::<_, Value, DomainError>("boom", json!(null))
         .await
         .unwrap_err();
 
     host.abort();
 
-    let RpcError::Plugin(status) = plugin_err else {
-        panic!("expected plugin status error, got {plugin_err:?}");
-    };
-
-    assert_eq!(status.code, RpcCode::InvalidArgument);
-    assert_eq!(status.message, "invalid title");
-
-    assert_eq!(
-        status.decode_details::<DomainError>().unwrap().unwrap(),
-        DomainError {
-            field: "title".into()
-        }
-    );
+    assert!(matches!(
+        plugin_err,
+        CallError::App(DomainError { field }) if field == "title"
+    ));
 
     assert!(matches!(
         other_err,
-        RpcError::Other(error) if error.to_string() == "wasm trap"
+        CallError::Rpc(RpcError::Other(error)) if error.to_string() == "wasm trap"
     ));
 }
 

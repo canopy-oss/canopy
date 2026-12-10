@@ -32,3 +32,22 @@ pub struct List {
     pub limit: u64,
     pub descending: bool,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TodoError {
+    #[error("Invalid task ID")]
+    InvalidTaskId,
+    #[error("Invalid request arguments: {message}")]
+    InvalidArguments { message: String },
+    #[error("Use a task title between 1 and 200 characters")]
+    InvalidTitle,
+    #[error("List limit must be between 1 and 200")]
+    InvalidLimit,
+    #[error("Task already exists")]
+    AlreadyExists,
+    #[error("Task no longer exists")]
+    NotFound,
+    #[error("Unknown function: {name}")]
+    UnknownFunction { name: String },
+}

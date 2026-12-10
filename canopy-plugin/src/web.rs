@@ -2,7 +2,7 @@ mod rpc;
 
 pub use canopy_protocol::rpc::{PluginStatus, RpcCode, RpcError, RpcRequest, RpcResponse};
 use dioxus::prelude::*;
-pub use rpc::{PluginConnectError, PluginRpcClient};
+pub use rpc::{CallError, PluginConnectError, PluginRpcClient};
 use uuid::Uuid;
 
 /// Launch a plugin after connecting to the top-level main host.

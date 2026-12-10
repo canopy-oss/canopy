@@ -33,4 +33,9 @@ web = [
     "dep:uuid",
     "dep:wasm-bindgen-futures",
 ]
-server = ["dep:wit-bindgen"]
+server = [
+    "dep:canopy-protocol",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:wit-bindgen",
+]

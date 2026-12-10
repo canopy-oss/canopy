@@ -8,6 +8,7 @@ canopy-plugin = { path = "../../canopy-plugin" }
 dioxus = { version = "0.7", features = ["web"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+thiserror = "2"
 uuid = { version = "1", features = ["v4", "js"], optional = true }
 
 [lib]

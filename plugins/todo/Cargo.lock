@@ -185,6 +185,7 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
+ "thiserror 2.0.21",
  "tracing",
  "uuid",
  "wasm-bindgen-futures",
@@ -2840,6 +2841,7 @@ dependencies = [
  "dioxus",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "uuid",
 ]
 

@@ -1,7 +1,7 @@
-use canopy_plugin::PluginRpcClient;
+use canopy_plugin::{CallError, PluginRpcClient};
 use dioxus::prelude::*;
 
-use crate::protocol::{Complete, Create, Identify, List, Todo};
+use crate::protocol::{Complete, Create, Identify, List, Todo, TodoError};
 
 async fn change(
     client: PluginRpcClient,
@@ -15,10 +15,14 @@ async fn change(
     error.set(None);
 
     match client
-        .send_request::<_, serde_json::Value>(function, args)
+        .call::<_, serde_json::Value, TodoError>(function, args)
         .await
     {
         Ok(_) => refresh += 1,
+        Err(CallError::App(TodoError::NotFound)) => {
+            refresh += 1;
+            error.set(Some(TodoError::NotFound.to_string()));
+        }
         Err(message) => error.set(Some(message.to_string())),
     }
 
