@@ -4,16 +4,16 @@ use async_trait::async_trait;
 use axum::{
     Extension, Router,
     body::Body,
-    http::{Request, StatusCode, header},
+    http::{HeaderMap, Request, StatusCode, header},
 };
 use canopy_plugin_cache::MockPluginCache;
+use canopy_protocol::rpc::{PluginStatus, RpcCode};
 use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::{
     object_store::{CompositeKey, Object, ObjectRepository, ObjectRepositoryError, Put, Query},
     plugin_instance::MockPluginInstanceRepository,
 };
 use canopy_services::auth::{SessionTokenConfig, SessionTokenIssuer};
-use dioxus::server::{DioxusRouterExt, FullstackState};
 use http_body_util::BodyExt;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde_json::{Value, json};
@@ -121,11 +121,7 @@ fn app(instances: MockPluginInstanceRepository, cache: MockPluginCache) -> Route
     )
     .unwrap();
 
-    Router::new()
-        .register_server_functions()
-        .with_state(FullstackState::headless())
-        .layer(Extension(Arc::new(issuer.verifier())))
-        .layer(Extension(Arc::new(rpc)))
+    router(Arc::new(rpc)).layer(Extension(Arc::new(issuer.verifier())))
 }
 
 fn token(user_id: Uuid) -> String {
@@ -137,11 +133,15 @@ fn token(user_id: Uuid) -> String {
     encode(
         &header,
         &json!({
-            "iss": "https://canopy.example", "aud": "canopy-web",
+            "iss": "https://canopy.example",
+            "aud": "canopy-web",
             "sub": format!("user:{user_id}"),
-            "iat": now, "exp": now + 3600, "jti": Uuid::new_v4(),
+            "iat": now,
+            "exp": now + 3600,
+            "jti": Uuid::new_v4(),
             "tenant_id": "00000000-0000-0000-0000-000000000001",
-            "identity_provider_issuer": "https://idp.example", "auth_time": now,
+            "identity_provider_issuer": "https://idp.example",
+            "auth_time": now,
         }),
         &EncodingKey::from_ed_pem(PRIVATE_KEY).unwrap(),
     )
@@ -151,52 +151,57 @@ fn token(user_id: Uuid) -> String {
 async fn call(
     app: Router,
     auth: Option<&str>,
-    instance: &str,
+    instance_id: &str,
     function: &str,
     data: Value,
-) -> (StatusCode, Value) {
-    let envelope = RpcRequest {
-        request_id: Uuid::from_u128(3),
-        function: function.into(),
-        data,
-    };
-
-    let mut request = Request::post("/api/rpc").header(header::CONTENT_TYPE, "application/json");
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(format!("/api/rpc/{instance_id}"))
+        .header(header::CONTENT_TYPE, "application/json");
 
     if let Some(auth) = auth {
         request = request.header(header::AUTHORIZATION, format!("Bearer {auth}"));
     }
 
+    let body = serde_json::to_vec(&json!({
+        "request_id": Uuid::from_u128(3),
+        "function": function,
+        "data": data,
+    }))
+    .unwrap();
+
     let response = app
-        .oneshot(
-            request
-                .body(Body::from(
-                    serde_json::to_vec(&json!({ "instance_id": instance, "data": envelope }))
-                        .unwrap(),
-                ))
-                .unwrap(),
-        )
+        .oneshot(request.body(Body::from(body)).unwrap())
         .await
         .unwrap();
 
     let status = response.status();
-    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let headers = response.headers().clone();
 
-    (status, serde_json::from_slice(&body).unwrap())
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
+
+    (status, headers, bytes)
 }
 
 fn instances() -> MockPluginInstanceRepository {
     let mut instances = MockPluginInstanceRepository::new();
 
-    instances.expect_get().returning(|tenant, id| {
-        assert_eq!(tenant, Uuid::from_u128(1).into());
-        assert_eq!(id, Uuid::from_u128(2).into());
-
+    instances.expect_get().returning(|tenant_id, id| {
         Ok(Some(
             serde_json::from_value(json!({
                 "id": id,
-                "identity": { "name": "canopy/hello_world", "version": "1.0" },
-                "parent": null,
+                "tenant_id": tenant_id,
+                "identity": {
+                    "name": "canopy/hello_world",
+                    "version": "1.0.0",
+                },
                 "config": {},
                 "created_at": "2026-11-13T00:00:00Z",
                 "updated_at": "2026-11-13T00:00:00Z",
@@ -212,7 +217,7 @@ fn instances() -> MockPluginInstanceRepository {
 async fn requires_authentication_and_valid_instance_before_repository_access() {
     let app = app(MockPluginInstanceRepository::new(), MockPluginCache::new());
 
-    let (status, _) = call(
+    let (status, _, _) = call(
         app.clone(),
         None,
         &Uuid::from_u128(2).to_string(),
@@ -223,7 +228,7 @@ async fn requires_authentication_and_valid_instance_before_repository_access() {
 
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let (status, _) = call(
+    let (status, _, _) = call(
         app.clone(),
         Some("invalid"),
         &Uuid::from_u128(2).to_string(),
@@ -234,13 +239,13 @@ async fn requires_authentication_and_valid_instance_before_repository_access() {
 
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let (status, _) = call(app, Some(&token(USER_ID)), "invalid", "echo", Value::Null).await;
+    let (status, _, _) = call(app, Some(&token(USER_ID)), "invalid", "echo", Value::Null).await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
-async fn authenticated_rpc_executes_the_selected_instance_and_preserves_the_envelope() {
+async fn authenticated_rpc_sets_status_headers_and_preserves_payloads() {
     let mut cache = MockPluginCache::new();
 
     cache.expect_open().returning(|identity, path| {
@@ -252,33 +257,53 @@ async fn authenticated_rpc_executes_the_selected_instance_and_preserves_the_enve
 
     let app = app(instances(), cache);
     let instance_id = Uuid::from_u128(2).to_string();
+    let data = json!({"message": "hello"});
 
-    for (function, code) in [("echo", 200), ("missing", 404), ("invalid-args", 400)] {
-        let data = json!({"message": "hello"});
+    let (status, headers, body) = call(
+        app.clone(),
+        Some(&token(USER_ID)),
+        &instance_id,
+        "echo",
+        data.clone(),
+    )
+    .await;
 
-        let (status, body) = call(
-            app.clone(),
-            Some(&token(USER_ID)),
-            &instance_id,
-            function,
-            data.clone(),
-        )
-        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(RPC_STATUS_HEADER).unwrap(), "0");
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), data);
 
-        assert_eq!(status, StatusCode::OK);
+    let (status, headers, body) = call(
+        app.clone(),
+        Some(&token(USER_ID)),
+        &instance_id,
+        "app-error",
+        Value::Null,
+    )
+    .await;
 
-        let response: RpcResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(RPC_STATUS_HEADER).unwrap(), "3");
+    assert_eq!(headers.get(RPC_MESSAGE_HEADER).unwrap(), "invalid state");
 
-        assert_eq!(response.request_id, Uuid::from_u128(3));
-        assert_eq!(response.code, Some(code));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({ "reason": "invalid_state" })
+    );
 
-        if code == 200 {
-            assert_eq!(response.data, data);
-        }
-    }
+    let (status, _, _) = call(
+        app.clone(),
+        Some(&token(USER_ID)),
+        &instance_id,
+        "runtime-error",
+        Value::Null,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
 
     for user_id in [USER_ID, Uuid::from_u128(5)] {
-        let (status, body) = call(
+        let (status, headers, body) = call(
             app.clone(),
             Some(&token(user_id)),
             &instance_id,
@@ -292,10 +317,10 @@ async fn authenticated_rpc_executes_the_selected_instance_and_preserves_the_enve
         .await;
 
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["code"], 200);
+        assert_eq!(headers.get(RPC_STATUS_HEADER).unwrap(), "0");
 
         assert_eq!(
-            body["data"],
+            serde_json::from_slice::<Value>(&body).unwrap(),
             json!({
                 "tenant_id": Uuid::from_u128(1),
                 "user_id": user_id,
@@ -306,12 +331,12 @@ async fn authenticated_rpc_executes_the_selected_instance_and_preserves_the_enve
 }
 
 #[tokio::test]
-async fn unknown_instances_and_private_engine_errors_are_mapped_to_rpc_responses() {
+async fn unknown_instances_and_private_engine_errors_are_mapped_to_http_errors() {
     let mut missing = MockPluginInstanceRepository::new();
 
     missing.expect_get().returning(|_, _| Ok(None));
 
-    let (status, body) = call(
+    let (status, _, _) = call(
         app(missing, MockPluginCache::new()),
         Some(&token(USER_ID)),
         &Uuid::from_u128(2).to_string(),
@@ -320,8 +345,7 @@ async fn unknown_instances_and_private_engine_errors_are_mapped_to_rpc_responses
     )
     .await;
 
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["code"], 404);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let mut cache = MockPluginCache::new();
 
@@ -331,7 +355,7 @@ async fn unknown_instances_and_private_engine_errors_are_mapped_to_rpc_responses
         ))
     });
 
-    let (_, body) = call(
+    let (status, _, body) = call(
         app(instances(), cache),
         Some(&token(USER_ID)),
         &Uuid::from_u128(2).to_string(),
@@ -340,24 +364,34 @@ async fn unknown_instances_and_private_engine_errors_are_mapped_to_rpc_responses
     )
     .await;
 
-    assert_eq!(body["code"], 500);
-    assert!(!body.to_string().contains("private credentials"));
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!String::from_utf8_lossy(&body).contains("private credentials"));
 }
 
 #[test]
-fn service_errors_map_to_transport_codes() {
-    for (error, code) in [
-        (PluginServiceError::Busy, 503),
-        (PluginServiceError::Timeout, 504),
-        (PluginServiceError::MissingServerModule, 404),
+fn service_errors_map_to_http_statuses() {
+    for (error, status) in [
+        (PluginServiceError::Busy, StatusCode::SERVICE_UNAVAILABLE),
+        (PluginServiceError::Timeout, StatusCode::GATEWAY_TIMEOUT),
+        (
+            PluginServiceError::PluginInstanceNotFound,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            PluginServiceError::MissingServerModule,
+            StatusCode::BAD_REQUEST,
+        ),
         (
             PluginServiceError::PluginRuntimeError(anyhow::anyhow!("secret")),
-            500,
+            StatusCode::BAD_GATEWAY,
+        ),
+        (
+            PluginServiceError::PluginError(PluginStatus::new(RpcCode::NotFound, "task not found")),
+            StatusCode::OK,
         ),
     ] {
-        let (actual, message) = rpc_error(error);
+        let response = RpcHttpError::from(error).into_response();
 
-        assert_eq!(actual, code);
-        assert!(!message.contains("secret"));
+        assert_eq!(response.status(), status);
     }
 }

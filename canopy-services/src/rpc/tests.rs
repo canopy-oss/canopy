@@ -179,40 +179,86 @@ async fn guest_can_await_concurrent_tenant_scoped_storage_calls() {
         .await
         .unwrap();
 
-    assert_eq!(response.request_id, request_id);
-    assert_eq!(response.code, Some(200));
-    assert_eq!(response.data, true);
+    assert_eq!(response, serde_json::json!(true));
 }
 
 #[tokio::test]
 async fn rpc_preserves_json_and_maps_guest_errors() {
     let service = service();
+    let payload = serde_json::json!({ "message": "hello" });
 
-    for (function, expected_code) in [("echo", 200), ("missing", 404), ("invalid-args", 400)] {
-        let request_id = Uuid::new_v4();
-        let payload = serde_json::json!({ "message": "hello" });
+    let ok = service
+        .execute_rpc(
+            Uuid::from_u128(1).into(),
+            Uuid::from_u128(5).into(),
+            Uuid::from_u128(2).into(),
+            RpcRequest {
+                request_id: Uuid::new_v4(),
+                function: "echo".into(),
+                data: payload.clone(),
+            },
+        )
+        .await
+        .unwrap();
 
-        let response = service
-            .execute_rpc(
-                Uuid::from_u128(1).into(),
-                Uuid::from_u128(5).into(),
-                Uuid::from_u128(2).into(),
-                RpcRequest {
-                    request_id,
-                    function: function.into(),
-                    data: payload.clone(),
-                },
-            )
-            .await
-            .unwrap();
+    assert_eq!(ok, payload);
 
-        assert_eq!(response.request_id, request_id);
-        assert_eq!(response.code, Some(expected_code));
+    let app_error = service
+        .execute_rpc(
+            Uuid::from_u128(1).into(),
+            Uuid::from_u128(5).into(),
+            Uuid::from_u128(2).into(),
+            RpcRequest {
+                request_id: Uuid::new_v4(),
+                function: "app-error".into(),
+                data: serde_json::Value::Null,
+            },
+        )
+        .await;
 
-        if expected_code == 200 {
-            assert_eq!(response.data, payload);
-        }
-    }
+    assert!(matches!(
+        app_error,
+        Err(PluginServiceError::PluginError(status))
+            if status.code == RpcCode::InvalidArgument
+                && status.message == "invalid state"
+                && status.details == Some(serde_json::json!({ "reason": "invalid_state" }))
+    ));
+
+    let missing = service
+        .execute_rpc(
+            Uuid::from_u128(1).into(),
+            Uuid::from_u128(5).into(),
+            Uuid::from_u128(2).into(),
+            RpcRequest {
+                request_id: Uuid::new_v4(),
+                function: "missing".into(),
+                data: serde_json::Value::Null,
+            },
+        )
+        .await;
+
+    assert!(matches!(
+        missing,
+        Err(PluginServiceError::PluginError(status)) if status.code == RpcCode::Unimplemented
+    ));
+
+    let runtime_error = service
+        .execute_rpc(
+            Uuid::from_u128(1).into(),
+            Uuid::from_u128(5).into(),
+            Uuid::from_u128(2).into(),
+            RpcRequest {
+                request_id: Uuid::new_v4(),
+                function: "runtime-error".into(),
+                data: serde_json::Value::Null,
+            },
+        )
+        .await;
+
+    assert!(matches!(
+        runtime_error,
+        Err(PluginServiceError::PluginRuntimeError(_))
+    ));
 }
 
 #[test]
@@ -308,8 +354,7 @@ async fn shared_engine_and_linker_keep_request_tenants_separate() {
             .await
             .unwrap();
 
-        assert_eq!(response.code, Some(200));
-        assert_eq!(response.data["tenant"], tenant_id.to_string());
+        assert_eq!(response["tenant"], tenant_id.to_string());
     }
 }
 
@@ -348,7 +393,7 @@ async fn plugin_events_are_published_after_successful_invocations() {
         .await
         .unwrap();
 
-    assert_eq!(response.code, Some(200));
+    assert_eq!(response, serde_json::Value::Null);
 }
 
 #[tokio::test]

@@ -1,5 +1,7 @@
 use canopy_plugin::canopy::server_plugin::storage::{self, CompositeKey, Key};
-use canopy_plugin::{CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, RequestContext};
+use canopy_plugin::{
+    CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, PluginStatus, RequestContext,
+};
 
 struct Plugin;
 
@@ -58,7 +60,12 @@ impl CanopyServerPlugin for Plugin {
 
                 ok("true")
             }
-            "invalid-args" => Err(PluginError::IncompatibleArgs("bad arguments".into())),
+            "app-error" => Err(PluginError::Status(PluginStatus {
+                code: 3,
+                message: "invalid state".into(),
+                details: Some(r#"{"reason":"invalid_state"}"#.into()),
+            })),
+            "runtime-error" => Err(PluginError::RuntimeError("harness failure".into())),
             "emit" => Ok(InvokeResponse {
                 data: "null".into(),
                 events: vec![PluginEvent {
@@ -80,7 +87,11 @@ impl CanopyServerPlugin for Plugin {
                     payload: "{}".into(),
                 }],
             }),
-            _ => Err(PluginError::InvalidName(name)),
+            _ => Err(PluginError::Status(PluginStatus {
+                code: 12,
+                message: format!("unknown function: {name}"),
+                details: None,
+            })),
         }
     }
 }

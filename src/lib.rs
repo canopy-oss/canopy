@@ -8,7 +8,7 @@ pub use bootstrap::launch;
 #[cfg(feature = "web")]
 mod host_bridge;
 #[cfg(feature = "web")]
-pub use host_bridge::{HostRequestBus, PluginInboundRequestHandler};
+pub use host_bridge::{HostRequestBus, InboundBridgeError, PluginInboundRequestHandler};
 
 #[cfg(feature = "server")]
 mod config;
@@ -54,12 +54,12 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
             routes::extractors::origin::RequestOrigins::new(state.public_origin.clone()),
         ))
         .merge(routes::health::router(state.health_check))
+        .merge(routes::rpc::router(state.rpc))
         .layer(axum::Extension(state.auth_cookies))
         .layer(axum::Extension(state.auth))
         .layer(axum::Extension(state.sessions))
         .layer(axum::Extension(state.users))
         .layer(axum::Extension(state.bootstrap))
-        .layer(axum::Extension(state.rpc))
         .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(
             |request: &axum::http::Request<_>| {
                 // Callback query strings contain authorization codes and state.

@@ -1,66 +1,135 @@
-use canopy_protocol::rpc::{RpcRequest, RpcResponse};
-use dioxus::prelude::*;
+/// HTTP header carrying the numeric gRPC-style RPC status code (`0..=16`).
+pub const RPC_STATUS_HEADER: &str = "x-rpc-status";
+
+/// HTTP header carrying the human-readable RPC status message on plugin errors.
+pub const RPC_MESSAGE_HEADER: &str = "x-rpc-message";
 
 #[cfg(feature = "server")]
-use {
-    super::extractors::session::AuthenticatedSession,
-    axum::Extension,
-    canopy_services::rpc::{PluginService, PluginServiceError},
-    std::sync::Arc,
+use std::sync::Arc;
+
+#[cfg(feature = "server")]
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderName, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::post,
 };
+#[cfg(feature = "server")]
+use canopy_protocol::{PluginInstanceId, rpc::RpcRequest};
+#[cfg(feature = "server")]
+use canopy_services::rpc::{PluginService, PluginServiceError};
+#[cfg(feature = "server")]
+use serde::Serialize;
+#[cfg(feature = "server")]
+use serde_json::Value;
+#[cfg(feature = "server")]
+use tower_http::set_header::SetResponseHeaderLayer;
 
-/// Invoke a named function on a plugin instance within the authenticated tenant.
-#[post("/api/rpc", session: AuthenticatedSession, service: Extension<Arc<PluginService>>)]
-pub async fn request(instance_id: String, data: RpcRequest) -> Result<RpcResponse, HttpError> {
-    if let Some(context) = FullstackContext::current() {
-        context.add_response_header(
-            axum::http::header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static("no-store"),
-        );
-    }
+#[cfg(feature = "server")]
+use super::extractors::session::AuthenticatedSession;
 
-    let instance_id = instance_id.parse().map_err(|_| {
-        HttpError::new(
-            axum::http::StatusCode::BAD_REQUEST,
-            "Invalid plugin instance ID",
+/// Successful RPC HTTP response wrapping a JSON payload with `x-rpc-status: 0`.
+#[cfg(feature = "server")]
+pub struct RpcResponseBody<T>(pub T);
+
+#[cfg(feature = "server")]
+impl<T: Serialize> IntoResponse for RpcResponseBody<T> {
+    fn into_response(self) -> Response {
+        (
+            [(
+                HeaderName::from_static(RPC_STATUS_HEADER),
+                HeaderValue::from_static("0"),
+            )],
+            Json(self.0),
         )
-    })?;
+            .into_response()
+    }
+}
 
-    let request_id = data.request_id;
+/// Registers the authenticated plugin RPC endpoint.
+#[cfg(feature = "server")]
+pub fn router(service: Arc<PluginService>) -> Router {
+    Router::new()
+        .route("/api/rpc/{instance_id}", post(handle_rpc))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
+        .with_state(service)
+}
 
-    match service
+#[cfg(feature = "server")]
+async fn handle_rpc(
+    session: AuthenticatedSession,
+    State(service): State<Arc<PluginService>>,
+    Path(instance_id): Path<PluginInstanceId>,
+    Json(data): Json<RpcRequest>,
+) -> Result<RpcResponseBody<Value>, RpcHttpError> {
+    let data = service
         .execute_rpc(session.tenant_id(), session.user_id(), instance_id, data)
-        .await
-    {
-        Ok(response) => Ok(response),
-        Err(error) => {
-            let (code, message) = rpc_error(error);
+        .await?;
 
-            Ok(RpcResponse {
-                request_id,
-                code: Some(code),
-                data: serde_json::json!({ "error": message }),
-            })
-        }
+    Ok(RpcResponseBody(data))
+}
+
+#[cfg(feature = "server")]
+struct RpcHttpError(PluginServiceError);
+
+#[cfg(feature = "server")]
+impl From<PluginServiceError> for RpcHttpError {
+    fn from(value: PluginServiceError) -> Self {
+        Self(value)
     }
 }
 
 #[cfg(feature = "server")]
-fn rpc_error(error: PluginServiceError) -> (u16, &'static str) {
-    match error {
-        PluginServiceError::PluginInstanceNotFound => (404, "Plugin instance not found"),
-        PluginServiceError::MissingServerModule => (404, "Plugin has no server module"),
-        PluginServiceError::Busy => (503, "Plugin execution capacity is exhausted"),
-        PluginServiceError::Timeout => (504, "Plugin execution timed out"),
-        PluginServiceError::InternalEngineError(error) => {
-            tracing::error!(%error, "failed to load plugin RPC");
+impl IntoResponse for RpcHttpError {
+    fn into_response(self) -> Response {
+        match self.0 {
+            PluginServiceError::PluginError(status) => {
+                let mut response = match status.details {
+                    Some(details) => (StatusCode::OK, Json(details)).into_response(),
+                    None => StatusCode::OK.into_response(),
+                };
 
-            (500, "Plugin execution failed")
-        }
-        PluginServiceError::PluginRuntimeError(error) => {
-            tracing::error!(%error, "plugin RPC execution failed");
+                response.headers_mut().insert(
+                    HeaderName::from_static(RPC_STATUS_HEADER),
+                    HeaderValue::from(u16::from(status.code as u8)),
+                );
 
-            (500, "Plugin execution failed")
+                if let Ok(message) = HeaderValue::from_str(&status.message) {
+                    response
+                        .headers_mut()
+                        .insert(HeaderName::from_static(RPC_MESSAGE_HEADER), message);
+                }
+
+                response
+            }
+            PluginServiceError::PluginInstanceNotFound => {
+                (StatusCode::BAD_REQUEST, "Plugin instance not found").into_response()
+            }
+            PluginServiceError::MissingServerModule => {
+                (StatusCode::BAD_REQUEST, "Plugin has no server module").into_response()
+            }
+            PluginServiceError::Busy => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Plugin execution capacity is exhausted",
+            )
+                .into_response(),
+            PluginServiceError::Timeout => {
+                (StatusCode::GATEWAY_TIMEOUT, "Plugin execution timed out").into_response()
+            }
+            PluginServiceError::InternalEngineError(error) => {
+                tracing::error!(%error, "failed to load plugin RPC");
+
+                (StatusCode::INTERNAL_SERVER_ERROR, "Plugin execution failed").into_response()
+            }
+            PluginServiceError::PluginRuntimeError(error) => {
+                tracing::error!(%error, "plugin RPC execution failed");
+
+                (StatusCode::BAD_GATEWAY, "Plugin execution failed").into_response()
+            }
         }
     }
 }

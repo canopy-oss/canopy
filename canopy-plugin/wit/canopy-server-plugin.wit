@@ -74,9 +74,15 @@ interface server-plugin-runtime {
     /// Invokes a named plugin function with JSON arguments and returns the JSON response and events.
     invoke: async func(context: request-context, name: string, args: string) -> result<invoke-response, plugin-error>;
 
+    /// Application-level error returned by a plugin using gRPC status codes (1..=16).
+    record plugin-status {
+        code: u8,
+        message: string,
+        details: option<string>,
+    }
+
     variant plugin-error {
-        invalid-name(string),
-        incompatible-args(string),
+        status(plugin-status),
         runtime-error(string),
     }
 }

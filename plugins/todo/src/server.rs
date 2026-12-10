@@ -1,7 +1,9 @@
 use canopy_plugin::canopy::server_plugin::storage::{
     self, CompositeKey, Direction, Key, Object, Put, Query,
 };
-use canopy_plugin::{CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, RequestContext};
+use canopy_plugin::{
+    CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, PluginStatus, RequestContext,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::protocol::{Complete, Create, Identify, List, Todo};
@@ -22,6 +24,14 @@ fn collection() -> Key {
     key
 }
 
+fn status(code: u8, message: impl Into<String>) -> PluginError {
+    PluginError::Status(PluginStatus {
+        code,
+        message: message.into(),
+        details: None,
+    })
+}
+
 fn key(id: &str) -> Result<CompositeKey, PluginError> {
     if id.is_empty()
         || id.len() > 64
@@ -29,7 +39,7 @@ fn key(id: &str) -> Result<CompositeKey, PluginError> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     {
-        return Err(PluginError::IncompatibleArgs("Invalid task ID".into()));
+        return Err(status(3, "Invalid task ID"));
     }
 
     Ok(CompositeKey {
@@ -39,7 +49,7 @@ fn key(id: &str) -> Result<CompositeKey, PluginError> {
 }
 
 fn decode<T: DeserializeOwned>(args: &str) -> Result<T, PluginError> {
-    serde_json::from_str(args).map_err(|error| PluginError::IncompatibleArgs(error.to_string()))
+    serde_json::from_str(args).map_err(|error| status(3, error.to_string()))
 }
 
 fn encode<T: Serialize>(value: T) -> Result<String, PluginError> {
@@ -94,9 +104,7 @@ impl CanopyServerPlugin for TodoPlugin {
                 let title = request.title.trim();
 
                 if title.is_empty() || title.chars().count() > 200 {
-                    return Err(PluginError::IncompatibleArgs(
-                        "Use a task title between 1 and 200 characters".into(),
-                    ));
+                    return Err(status(3, "Use a task title between 1 and 200 characters"));
                 }
 
                 let existing = storage::get_object(key(&request.id)?)
@@ -104,7 +112,7 @@ impl CanopyServerPlugin for TodoPlugin {
                     .map_err(storage_error)?;
 
                 if existing.is_some() {
-                    return Err(PluginError::IncompatibleArgs("Task already exists".into()));
+                    return Err(status(6, "Task already exists"));
                 }
 
                 let todo = put(Value {
@@ -137,9 +145,7 @@ impl CanopyServerPlugin for TodoPlugin {
                 let request: List = decode(&args)?;
 
                 if request.limit == 0 || request.limit > 200 {
-                    return Err(PluginError::IncompatibleArgs(
-                        "List limit must be between 1 and 200".into(),
-                    ));
+                    return Err(status(3, "List limit must be between 1 and 200"));
                 }
 
                 let query = Query {
@@ -168,7 +174,7 @@ impl CanopyServerPlugin for TodoPlugin {
                 let object = storage::get_object(key(&request.id)?)
                     .await
                     .map_err(storage_error)?
-                    .ok_or_else(|| PluginError::IncompatibleArgs("Task no longer exists".into()))?;
+                    .ok_or_else(|| status(5, "Task no longer exists"))?;
 
                 let mut value: Value = serde_json::from_str(&object.value)
                     .map_err(|error| PluginError::RuntimeError(error.to_string()))?;
@@ -213,7 +219,7 @@ impl CanopyServerPlugin for TodoPlugin {
                     }),
                 }
             }
-            _ => Err(PluginError::InvalidName(name)),
+            _ => Err(status(12, format!("Unknown function: {name}"))),
         }
     }
 }

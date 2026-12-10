@@ -1,4 +1,3 @@
-use canopy_protocol::rpc::RpcResponse;
 use futures::{Stream, StreamExt};
 
 use crate::{InboundRpcRequest, RpcOutboundConnection};
@@ -26,19 +25,12 @@ where
     {
         requests
             .for_each_concurrent(None, |inbound| async move {
-                let request_id = inbound.request.request_id;
-
-                let response = self
+                let result = self
                     .outbound_connection
                     .send_request(&inbound.connection_id, inbound.request)
-                    .await
-                    .unwrap_or_else(|error| RpcResponse {
-                        request_id,
-                        code: None,
-                        data: serde_json::json!({ "error": error.to_string() }),
-                    });
+                    .await;
 
-                let _ = inbound.respond.send(response);
+                let _ = inbound.respond.send(result);
             })
             .await;
     }
@@ -49,18 +41,23 @@ mod tests {
     use anyhow::anyhow;
     use futures::{channel::oneshot, stream};
     use mockall::predicate::eq;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use uuid::Uuid;
 
     use super::CanopyRpcHandler;
-    use crate::{InboundRpcRequest, MockRpcOutboundConnection, RpcError, RpcRequest, RpcResponse};
+    use crate::{
+        InboundRpcRequest, MockRpcOutboundConnection, PluginStatus, RpcCode, RpcError, RpcRequest,
+    };
 
     fn inbound_request(
         connection_id: &str,
         request_id: Uuid,
         function: &str,
-        data: serde_json::Value,
-    ) -> (InboundRpcRequest, oneshot::Receiver<RpcResponse>) {
+        data: Value,
+    ) -> (
+        InboundRpcRequest,
+        oneshot::Receiver<Result<Value, RpcError>>,
+    ) {
         let (respond, rx) = oneshot::channel();
 
         let request = InboundRpcRequest {
@@ -104,14 +101,10 @@ mod tests {
                 let connection_id = connection_id.to_owned();
 
                 Box::pin(async move {
-                    Ok(RpcResponse {
-                        request_id: request.request_id,
-                        code: Some(200),
-                        data: json!({
-                            "connection_id": connection_id,
-                            "echo": request.data,
-                        }),
-                    })
+                    Ok(json!({
+                        "connection_id": connection_id,
+                        "echo": request.data,
+                    }))
                 })
             });
 
@@ -127,14 +120,10 @@ mod tests {
                 let connection_id = connection_id.to_owned();
 
                 Box::pin(async move {
-                    Ok(RpcResponse {
-                        request_id: request.request_id,
-                        code: Some(200),
-                        data: json!({
-                            "connection_id": connection_id,
-                            "echo": request.data,
-                        }),
-                    })
+                    Ok(json!({
+                        "connection_id": connection_id,
+                        "echo": request.data,
+                    }))
                 })
             });
 
@@ -144,53 +133,62 @@ mod tests {
             .serve_connection(stream::iter([first_req, second_req]))
             .await;
 
-        let first = resp_rx_1.await.unwrap();
-        let second = resp_rx_2.await.unwrap();
-
-        assert_eq!(first.request_id, first_id);
-        assert_eq!(first.code, Some(200));
-
         assert_eq!(
-            first.data,
+            resp_rx_1.await.unwrap().unwrap(),
             json!({ "connection_id": "instance-a", "echo": { "title": "first" } })
         );
 
-        assert_eq!(second.request_id, second_id);
-        assert_eq!(second.code, Some(200));
-
         assert_eq!(
-            second.data,
+            resp_rx_2.await.unwrap().unwrap(),
             json!({ "connection_id": "instance-b", "echo": null })
         );
     }
 
     #[tokio::test]
-    async fn maps_outbound_transport_errors_to_error_responses() {
-        let request_id = Uuid::new_v4();
-        let (req, resp_rx) = inbound_request("instance-a", request_id, "create", json!(null));
+    async fn forwards_outbound_errors_unchanged() {
+        let (first_req, first_rx) =
+            inbound_request("instance-a", Uuid::new_v4(), "create", json!(null));
+
+        let (second_req, second_rx) =
+            inbound_request("instance-a", Uuid::new_v4(), "validate", json!(null));
+
         let mut outbound = MockRpcOutboundConnection::new();
 
         outbound
             .expect_send_request()
             .with(eq("instance-a"), mockall::predicate::always())
             .once()
+            .returning(|_, _| Box::pin(async { Err(RpcError::Other(anyhow!("offline"))) }));
+
+        outbound
+            .expect_send_request()
+            .with(eq("instance-a"), mockall::predicate::always())
+            .once()
             .returning(|_, _| {
-                Box::pin(async { Err(RpcError::Transport(anyhow!("backend unreachable"))) })
+                Box::pin(async {
+                    Err(RpcError::Plugin(PluginStatus::new(
+                        RpcCode::InvalidArgument,
+                        "empty title",
+                    )))
+                })
             });
 
         let handler = CanopyRpcHandler::new(outbound);
 
-        handler.serve_connection(stream::iter([req])).await;
+        handler
+            .serve_connection(stream::iter([first_req, second_req]))
+            .await;
 
-        let response = resp_rx.await.unwrap();
+        assert!(matches!(
+            first_rx.await.unwrap(),
+            Err(RpcError::Other(error)) if error.to_string() == "offline"
+        ));
 
-        assert_eq!(response.request_id, request_id);
-        assert_eq!(response.code, None);
-
-        assert_eq!(
-            response.data,
-            json!({ "error": "transport error: backend unreachable" })
-        );
+        assert!(matches!(
+            second_rx.await.unwrap(),
+            Err(RpcError::Plugin(status))
+                if status == PluginStatus::new(RpcCode::InvalidArgument, "empty title")
+        ));
     }
 
     #[tokio::test]
@@ -199,22 +197,15 @@ mod tests {
             inbound_request("instance-a", Uuid::new_v4(), "first", json!(null));
         drop(dropped_rx);
 
-        let ok_id = Uuid::new_v4();
-        let (second_req, ok_rx) = inbound_request("instance-a", ok_id, "second", json!("ok"));
+        let (second_req, ok_rx) =
+            inbound_request("instance-a", Uuid::new_v4(), "second", json!("ok"));
+
         let mut outbound = MockRpcOutboundConnection::new();
 
         outbound
             .expect_send_request()
             .times(2)
-            .returning(|_, request| {
-                Box::pin(async move {
-                    Ok(RpcResponse {
-                        request_id: request.request_id,
-                        code: Some(200),
-                        data: request.data,
-                    })
-                })
-            });
+            .returning(|_, request| Box::pin(async move { Ok(request.data) }));
 
         let handler = CanopyRpcHandler::new(outbound);
 
@@ -222,34 +213,30 @@ mod tests {
             .serve_connection(stream::iter([first_req, second_req]))
             .await;
 
-        let response = ok_rx.await.unwrap();
-
-        assert_eq!(response.request_id, ok_id);
-        assert_eq!(response.code, Some(200));
+        assert_eq!(ok_rx.await.unwrap().unwrap(), json!("ok"));
     }
 
     #[tokio::test]
     async fn dispatches_requests_concurrently() {
         let (gate_tx, gate_rx) = oneshot::channel::<()>();
-        let slow_id = Uuid::new_v4();
-        let fast_id = Uuid::new_v4();
-        let (slow_req, slow_rx) = inbound_request("instance-a", slow_id, "slow", json!(null));
-        let (fast_req, fast_rx) = inbound_request("instance-a", fast_id, "fast", json!(null));
+
+        let (slow_req, slow_rx) =
+            inbound_request("instance-a", Uuid::new_v4(), "slow", json!(null));
+
+        let (fast_req, fast_rx) =
+            inbound_request("instance-a", Uuid::new_v4(), "fast", json!(null));
+
         let mut outbound = MockRpcOutboundConnection::new();
 
         outbound
             .expect_send_request()
             .withf(|_, request| request.function == "slow")
             .once()
-            .return_once(move |_, request| {
+            .return_once(move |_, _| {
                 Box::pin(async move {
                     let _ = gate_rx.await;
 
-                    Ok(RpcResponse {
-                        request_id: request.request_id,
-                        code: Some(200),
-                        data: json!("slow"),
-                    })
+                    Ok(json!("slow"))
                 })
             });
 
@@ -257,15 +244,7 @@ mod tests {
             .expect_send_request()
             .withf(|_, request| request.function == "fast")
             .once()
-            .return_once(|_, request| {
-                Box::pin(async move {
-                    Ok(RpcResponse {
-                        request_id: request.request_id,
-                        code: Some(200),
-                        data: json!("fast"),
-                    })
-                })
-            });
+            .return_once(|_, _| Box::pin(async move { Ok(json!("fast")) }));
 
         let handler = CanopyRpcHandler::new(outbound);
 
@@ -282,9 +261,7 @@ mod tests {
             }
         );
 
-        assert_eq!(fast_response.request_id, fast_id);
-        assert_eq!(fast_response.data, json!("fast"));
-        assert_eq!(slow_response.request_id, slow_id);
-        assert_eq!(slow_response.data, json!("slow"));
+        assert_eq!(fast_response.unwrap(), json!("fast"));
+        assert_eq!(slow_response.unwrap(), json!("slow"));
     }
 }

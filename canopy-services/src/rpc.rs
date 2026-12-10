@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use canopy_plugin_cache::{
     PluginCache, PluginCacheError, PluginFilePath, PluginName, PluginVersion,
 };
-use canopy_protocol::rpc::{RpcRequest, RpcResponse};
+use canopy_protocol::rpc::{PluginStatus, RpcCode, RpcRequest};
 use canopy_server_repositories::{
     object_store::ObjectRepository,
     plugin_instance::{PluginInstance, PluginInstanceRepository, PluginInstanceRepositoryError},
@@ -70,6 +70,8 @@ pub enum PluginServiceError {
     PluginInstanceNotFound,
     #[error("plugin does not contain server module")]
     MissingServerModule,
+    #[error(transparent)]
+    PluginError(#[from] PluginStatus),
     #[error("internal engine error: {0}")]
     InternalEngineError(anyhow::Error),
     #[error("plugin runtime error: {0}")]
@@ -191,7 +193,7 @@ impl PluginService {
         user_id: UserId,
         instance_id: PluginInstanceId,
         request: RpcRequest,
-    ) -> Result<RpcResponse, PluginServiceError> {
+    ) -> Result<serde_json::Value, PluginServiceError> {
         let args = request.data.to_string();
 
         if args.len() > MAX_PAYLOAD_BYTES {
@@ -280,7 +282,7 @@ impl PluginService {
         .await
         .map_err(|_| PluginServiceError::Timeout)??;
 
-        let (code, data) = match result {
+        match result {
             Ok(response) => {
                 if response.data.len() > MAX_PAYLOAD_BYTES {
                     return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
@@ -295,24 +297,44 @@ impl PluginService {
 
                 self.announce(tenant_id, events).await;
 
-                (200, data)
+                Ok(data)
             }
-            Err(error) => {
-                let (code, message) = match error {
-                    PluginError::InvalidName(name) => (404, name),
-                    PluginError::IncompatibleArgs(message) => (400, message),
-                    PluginError::RuntimeError(message) => (500, message),
+            Err(PluginError::Status(status)) => {
+                let code = RpcCode::try_from(status.code)
+                    .ok()
+                    .filter(|code| *code != RpcCode::Ok)
+                    .ok_or_else(|| {
+                        PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+                            "plugin returned invalid RPC status code: {}",
+                            status.code
+                        ))
+                    })?;
+
+                let details = match status.details {
+                    Some(raw) => {
+                        if raw.len() > MAX_PAYLOAD_BYTES {
+                            return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+                                "plugin error details exceed 1 MiB"
+                            )));
+                        }
+
+                        Some(serde_json::from_str(&raw).map_err(|error| {
+                            PluginServiceError::PluginRuntimeError(error.into())
+                        })?)
+                    }
+                    None => None,
                 };
 
-                (code, serde_json::json!({ "error": message }))
+                Err(PluginServiceError::PluginError(PluginStatus {
+                    code,
+                    message: status.message,
+                    details,
+                }))
             }
-        };
-
-        Ok(RpcResponse {
-            request_id: request.request_id,
-            code: Some(code),
-            data,
-        })
+            Err(PluginError::RuntimeError(message)) => Err(PluginServiceError::PluginRuntimeError(
+                anyhow::anyhow!(message),
+            )),
+        }
     }
 
     /// Publishes events returned by a successful invocation.

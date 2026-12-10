@@ -2,9 +2,12 @@
 
 use anyhow::anyhow;
 use canopy::PluginInboundRequestHandler;
-use canopy_host_bridge::{CanopyRpcHandler, MockRpcOutboundConnection, RpcError, RpcResponse};
+use canopy_host_bridge::{
+    CanopyRpcHandler, MockRpcOutboundConnection, PluginStatus, RpcCode, RpcError,
+};
 use canopy_plugin::PluginRpcClient;
 use futures_util::future::{AbortHandle, Abortable};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
@@ -47,14 +50,10 @@ async fn handshake_and_rpc_round_trip() {
             let connection_id = connection_id.to_owned();
 
             Box::pin(async move {
-                Ok(RpcResponse {
-                    request_id: request.request_id,
-                    code: Some(200),
-                    data: json!({
-                        "connection_id": connection_id,
-                        "payload": request.data,
-                    }),
-                })
+                Ok(json!({
+                    "connection_id": connection_id,
+                    "payload": request.data,
+                }))
             })
         });
 
@@ -94,14 +93,10 @@ async fn routes_requests_across_multiple_plugins() {
             let connection_id = connection_id.to_owned();
 
             Box::pin(async move {
-                Ok(RpcResponse {
-                    request_id: request.request_id,
-                    code: Some(200),
-                    data: json!({
-                        "connection_id": connection_id,
-                        "function": request.function,
-                    }),
-                })
+                Ok(json!({
+                    "connection_id": connection_id,
+                    "function": request.function,
+                }))
             })
         });
 
@@ -135,22 +130,27 @@ async fn routes_requests_across_multiple_plugins() {
 }
 
 #[wasm_bindgen_test]
-async fn surfaces_remote_and_transport_errors_to_plugin() {
+async fn surfaces_plugin_and_host_errors_to_plugin() {
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    struct DomainError {
+        field: String,
+    }
+
     let (window, origin) = test_window();
     let instance_id = Uuid::new_v4();
     let mut outbound = MockRpcOutboundConnection::new();
 
     outbound
         .expect_send_request()
-        .withf(|_, request| request.function == "missing")
+        .withf(|_, request| request.function == "validate")
         .once()
-        .returning(|_, request| {
-            Box::pin(async move {
-                Ok(RpcResponse {
-                    request_id: request.request_id,
-                    code: Some(404),
-                    data: json!("not found"),
-                })
+        .returning(|_, _| {
+            Box::pin(async {
+                Err(RpcError::Plugin(PluginStatus::with_details(
+                    RpcCode::InvalidArgument,
+                    "invalid title",
+                    json!({ "field": "title" }),
+                )))
             })
         });
 
@@ -158,7 +158,7 @@ async fn surfaces_remote_and_transport_errors_to_plugin() {
         .expect_send_request()
         .withf(|_, request| request.function == "boom")
         .once()
-        .returning(|_, _| Box::pin(async { Err(RpcError::Transport(anyhow!("backend down"))) }));
+        .returning(|_, _| Box::pin(async { Err(RpcError::Other(anyhow!("wasm trap"))) }));
 
     let host = spawn_host(window.clone(), outbound);
 
@@ -166,20 +166,36 @@ async fn surfaces_remote_and_transport_errors_to_plugin() {
         .await
         .expect("plugin handshake");
 
-    let remote_err = client
-        .send_request::<_, Value>("missing", json!(null))
+    let plugin_err = client
+        .send_request::<_, Value>("validate", json!(null))
         .await
         .unwrap_err();
 
-    let transport_err = client
+    let other_err = client
         .send_request::<_, Value>("boom", json!(null))
         .await
         .unwrap_err();
 
     host.abort();
 
-    assert!(matches!(remote_err, RpcError::Remote { code: 404, .. }));
-    assert!(matches!(transport_err, RpcError::Transport(_)));
+    let RpcError::Plugin(status) = plugin_err else {
+        panic!("expected plugin status error, got {plugin_err:?}");
+    };
+
+    assert_eq!(status.code, RpcCode::InvalidArgument);
+    assert_eq!(status.message, "invalid title");
+
+    assert_eq!(
+        status.decode_details::<DomainError>().unwrap().unwrap(),
+        DomainError {
+            field: "title".into()
+        }
+    );
+
+    assert!(matches!(
+        other_err,
+        RpcError::Other(error) if error.to_string() == "wasm trap"
+    ));
 }
 
 #[wasm_bindgen_test]
@@ -191,15 +207,7 @@ async fn ignores_unrelated_window_messages_before_handshake() {
     outbound
         .expect_send_request()
         .once()
-        .returning(|_, request| {
-            Box::pin(async move {
-                Ok(RpcResponse {
-                    request_id: request.request_id,
-                    code: Some(200),
-                    data: json!("ok"),
-                })
-            })
-        });
+        .returning(|_, _| Box::pin(async { Ok(json!("ok")) }));
 
     let host = spawn_host(window.clone(), outbound);
 

@@ -17,6 +17,23 @@ use web_sys::{
     wasm_bindgen::{JsCast, closure::Closure},
 };
 
+/// Error returned while establishing the browser `MessagePort` handshake with the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PluginConnectError {
+    #[error("failed to create message channel")]
+    ChannelCreationFailed,
+    #[error("failed to encode handshake request")]
+    HandshakeEncodeFailed,
+    #[error("failed to post handshake request to host window")]
+    HandshakeSendFailed,
+    #[error("invalid handshake response from host window")]
+    InvalidHandshakeResponse,
+    #[error("request to connect plugin rejected by host window")]
+    Rejected,
+    #[error("plugin handshake canceled")]
+    Canceled,
+}
+
 type ActiveRequestCache = Arc<Mutex<HashMap<Uuid, oneshot::Sender<RpcResponse>>>>;
 
 struct PendingRequest {
@@ -46,9 +63,12 @@ impl PluginRpcClient {
         instance_id: Uuid,
         origin: String,
         host_window: Window,
-    ) -> Result<Self, RpcError> {
+    ) -> Result<Self, PluginConnectError> {
         let connection_id = instance_id;
-        let channel = MessageChannel::new().map_err(transport_error)?;
+        let channel = MessageChannel::new().map_err(|error| {
+            error!(?error, "failed to create message channel");
+            PluginConnectError::ChannelCreationFailed
+        })?;
         let host_response_port = channel.port1();
         let host_receiver_port = channel.port2();
 
@@ -61,9 +81,11 @@ impl PluginRpcClient {
             let Ok(establish) =
                 serde_wasm_bindgen::from_value::<PluginConnectionEstablish>(event.data())
             else {
-                let _ = sender.send(Err(RpcError::Canceled)).inspect_err(|e| {
-                    error!(?e, "failed to report plugin load status");
-                });
+                let _ = sender
+                    .send(Err(PluginConnectError::InvalidHandshakeResponse))
+                    .inspect_err(|e| {
+                        error!(?e, "failed to report plugin load status");
+                    });
 
                 return;
             };
@@ -84,9 +106,7 @@ impl PluginRpcClient {
                 });
             } else {
                 let _ = sender
-                    .send(Err(RpcError::Transport(anyhow!(
-                        "request to connect plugin rejected by host window"
-                    ))))
+                    .send(Err(PluginConnectError::Rejected))
                     .inspect_err(|e| {
                         error!(?e, "failed to report rejected plugin load status");
                     });
@@ -99,16 +119,21 @@ impl PluginRpcClient {
         let transfer_array = Array::new();
         transfer_array.push(&host_receiver_port);
 
+        let handshake_message =
+            serde_wasm_bindgen::to_value(&connection_request).map_err(|error| {
+                error!(?error, "failed to encode handshake request");
+                PluginConnectError::HandshakeEncodeFailed
+            })?;
+
         // TODO: Include a host-issued handshake secret via the URL fragment.
         host_window
-            .post_message_with_transfer(
-                &serde_wasm_bindgen::to_value(&connection_request).map_err(encoding_error)?,
-                &origin,
-                &transfer_array,
-            )
-            .map_err(transport_error)?;
+            .post_message_with_transfer(&handshake_message, &origin, &transfer_array)
+            .map_err(|error| {
+                error!(?error, "failed to post handshake request to host window");
+                PluginConnectError::HandshakeSendFailed
+            })?;
 
-        receiver.await.map_err(|_| RpcError::Canceled)??;
+        receiver.await.map_err(|_| PluginConnectError::Canceled)??;
 
         let active_requests = ActiveRequestCache::default();
         let active_requests_clone = active_requests.clone();
@@ -165,7 +190,9 @@ impl PluginRpcClient {
     }
 
     async fn send_envelope(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
-        let message = serde_wasm_bindgen::to_value(&request).map_err(encoding_error)?;
+        let message = serde_wasm_bindgen::to_value(&request)
+            .map_err(|error| RpcError::Other(anyhow!("{error}")))?;
+
         let (sender, receiver) = oneshot::channel();
 
         self.active_requests
@@ -180,16 +207,10 @@ impl PluginRpcClient {
 
         self.upstream_connection
             .post_message(&message)
-            .map_err(transport_error)?;
+            .map_err(|value| RpcError::Other(anyhow!("{value:?}")))?;
 
-        receiver.await.map_err(|_| RpcError::Canceled)
+        receiver
+            .await
+            .map_err(|_| RpcError::Other(anyhow!("host proxy request aborted")))
     }
-}
-
-fn transport_error(value: impl std::fmt::Debug) -> RpcError {
-    RpcError::Transport(anyhow!("{value:?}"))
-}
-
-fn encoding_error(error: impl std::fmt::Display) -> RpcError {
-    RpcError::EncodingError(anyhow!("{error}"))
 }

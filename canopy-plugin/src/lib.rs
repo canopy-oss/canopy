@@ -14,7 +14,7 @@ pub use exports::canopy::server_plugin::server_plugin_runtime::Guest as CanopySe
 
 #[cfg(feature = "server")]
 pub use exports::canopy::server_plugin::server_plugin_runtime::{
-    InvokeResponse, PluginError, PluginEvent, RequestContext,
+    InvokeResponse, PluginError, PluginEvent, PluginStatus, RequestContext,
 };
 
 #[cfg(feature = "web")]

@@ -12,6 +12,7 @@ futures-channel = { version = "0.3", optional = true }
 serde = { version = "1.0.229", features = ["derive"], optional = true }
 serde-wasm-bindgen = { version = "0.6.5", optional = true }
 serde_json = { version = "1", optional = true }
+thiserror = { version = "2", optional = true }
 tracing = { version = "0.1.44", optional = true }
 web-sys = { version = "0.3.106", features = ["Window", "Location", "MessageChannel", "MessageEvent", "MessagePort"], optional = true }
 uuid = { version = "1.28.0", features = ["v4", "js", "serde"], optional = true }
@@ -26,6 +27,7 @@ web = [
     "dep:serde",
     "dep:serde-wasm-bindgen",
     "dep:serde_json",
+    "dep:thiserror",
     "dep:tracing",
     "dep:web-sys",
     "dep:uuid",

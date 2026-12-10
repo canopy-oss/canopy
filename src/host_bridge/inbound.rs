@@ -3,8 +3,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use anyhow::anyhow;
-use canopy_host_bridge::{InboundRpcRequest, RpcError, RpcRequest, RpcResponse};
+use canopy_host_bridge::{InboundRpcRequest, RpcRequest, RpcResponse};
 use canopy_protocol::rpc::{PluginConnectionEstablish, PluginConnectionOpen};
 use futures_channel::{mpsc, oneshot};
 use futures_util::Stream;
@@ -13,6 +12,11 @@ use web_sys::{
     MessageEvent, MessagePort, Window,
     wasm_bindgen::{JsCast, closure::Closure},
 };
+
+/// Error returned when registering the host `window` message listener fails.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("failed to attach inbound bridge listener: {0}")]
+pub struct InboundBridgeError(String);
 
 /// Host-side listener that accepts plugin `MessagePort` handshakes and yields RPC requests.
 pub struct PluginInboundRequestHandler {
@@ -23,7 +27,7 @@ pub struct PluginInboundRequestHandler {
 
 impl PluginInboundRequestHandler {
     /// Listen on `window` for plugin RPC connection handshakes.
-    pub fn listen(window: Window) -> Result<Self, RpcError> {
+    pub fn listen(window: Window) -> Result<Self, InboundBridgeError> {
         let (sender, receiver) = mpsc::unbounded();
 
         let on_handshake = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
@@ -56,7 +60,8 @@ impl PluginInboundRequestHandler {
                     return;
                 };
 
-                let (response_sender, response_receiver) = oneshot::channel::<RpcResponse>();
+                let request_id = request.request_id;
+                let (response_sender, response_receiver) = oneshot::channel();
 
                 let inbound_request = InboundRpcRequest {
                     connection_id: request_open.connection_id.to_string(),
@@ -69,12 +74,14 @@ impl PluginInboundRequestHandler {
                 }
 
                 wasm_bindgen_futures::spawn_local(async move {
-                    let Ok(response) = response_receiver
+                    let Ok(result) = response_receiver
                         .await
                         .inspect_err(|e| warn!(?e, "no response for request"))
                     else {
                         return;
                     };
+
+                    let response = RpcResponse { request_id, result };
 
                     let Ok(response_value) = serde_wasm_bindgen::to_value(&response)
                         .inspect_err(|e| warn!(?e, "unable to encode response"))
@@ -110,7 +117,7 @@ impl PluginInboundRequestHandler {
 
         window
             .add_event_listener_with_callback("message", on_handshake.as_ref().unchecked_ref())
-            .map_err(|value| RpcError::Transport(anyhow!("{value:?}")))?;
+            .map_err(|value| InboundBridgeError(format!("{value:?}")))?;
 
         Ok(Self {
             request_receiver: receiver,
