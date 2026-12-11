@@ -1,9 +1,11 @@
 //! Host-side RPC bridge routing inbound plugin requests to an outbound transport.
 
+mod event_bus;
 mod handler;
 
 use async_trait::async_trait;
 pub use canopy_protocol::rpc::{PluginStatus, RpcCode, RpcError, RpcRequest, RpcResponse};
+pub use event_bus::{EventBusError, HostBusEvent, HostLinkState};
 use futures::channel::oneshot;
 pub use handler::CanopyRpcHandler;
 use serde_json::Value;

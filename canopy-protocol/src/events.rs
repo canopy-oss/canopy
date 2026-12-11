@@ -36,3 +36,6 @@ pub enum ServerMessage {
     Event(Event),
     Error { message: String },
 }
+
+#[derive(Debug, thiserror::Error)]
+pub enum EventStreamError {}

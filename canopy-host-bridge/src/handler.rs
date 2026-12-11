@@ -1,11 +1,26 @@
-use futures::{Stream, StreamExt};
+use std::pin::pin;
 
-use crate::{InboundRpcRequest, RpcOutboundConnection};
+use canopy_protocol::{
+    PluginInstanceId,
+    events::{ClientMessage, EventSource, EventStreamError, ServerMessage},
+};
+use futures::{
+    Sink, Stream, StreamExt, TryStreamExt,
+    channel::mpsc,
+    future::{self, Either},
+    stream,
+};
 
-/// Dispatches inbound plugin RPC requests to an [`RpcOutboundConnection`].
+use crate::{
+    EventBusError, HostBusEvent, HostLinkState, InboundRpcRequest, RpcOutboundConnection,
+    event_bus::{ConnectedEventStream, EventBusState},
+};
+
+/// Dispatches inbound plugin RPC requests to an [`RpcOutboundConnection`] and routes host bus events.
 #[derive(Clone)]
 pub struct CanopyRpcHandler<O: RpcOutboundConnection> {
     outbound_connection: O,
+    event_bus_state: EventBusState,
 }
 
 impl<O> CanopyRpcHandler<O>
@@ -15,7 +30,79 @@ where
     pub fn new(outbound_connection: O) -> Self {
         Self {
             outbound_connection,
+            event_bus_state: EventBusState::new(),
         }
+    }
+
+    /// Subscribes a plugin instance to stream events.
+    pub fn subscribe(
+        &self,
+        instance: PluginInstanceId,
+        sender: mpsc::UnboundedSender<HostBusEvent>,
+    ) {
+        self.event_bus_state.subscribe(instance, sender);
+    }
+
+    /// Unsubscribes a plugin instance from stream events.
+    pub fn unsubscribe(&self, instance: PluginInstanceId) {
+        self.event_bus_state.unsubscribe(instance);
+    }
+
+    /// Serves a bidirectional event bus transport until either half ends or errors.
+    pub async fn broadcast_event_stream<S>(&self, event_bus: S) -> Result<(), EventBusError>
+    where
+        S: Stream<Item = Result<ServerMessage, EventStreamError>>
+            + Sink<ClientMessage, Error = EventStreamError>,
+    {
+        let ConnectedEventStream {
+            handle,
+            outbound_rx,
+            existing_subscribers,
+        } = self.event_bus_state.connect()?;
+
+        let (tx, rx) = event_bus.split();
+
+        let receive_loop = pin!(rx.try_for_each(|server_message| {
+            match server_message {
+                ServerMessage::Subscribed { instance_id } => {
+                    handle.send_to_subscriber(
+                        instance_id,
+                        HostBusEvent::HostLinkStateChange {
+                            state: HostLinkState::Connected,
+                        },
+                    );
+                }
+                ServerMessage::Unsubscribed { instance_id } => {
+                    tracing::debug!(?instance_id, "event bus unsubscribe confirmed")
+                }
+                ServerMessage::Event(event) => match &event.source {
+                    EventSource::PluginInstance { instance_id } => {
+                        handle
+                            .send_to_subscriber(*instance_id, HostBusEvent::PluginEvent { event });
+                    }
+                },
+                ServerMessage::Error { message } => {
+                    tracing::error!(?message, "received error from event bus")
+                }
+            }
+
+            future::ready(Ok(()))
+        }));
+
+        let replay = stream::iter(
+            existing_subscribers
+                .into_iter()
+                .map(|instance_id| ClientMessage::Subscribe { instance_id }),
+        );
+
+        let send_loop = pin!(replay.chain(outbound_rx).map(Ok).forward(tx));
+
+        let result = match future::select(receive_loop, send_loop).await {
+            Either::Left((result, _send_loop)) => result,
+            Either::Right((result, _receive_loop)) => result,
+        };
+
+        result.map_err(EventBusError::from)
     }
 
     /// Serves an inbound request stream until it closes, dispatching requests concurrently.
@@ -38,16 +125,90 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::HashSet,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
     use anyhow::anyhow;
-    use futures::{channel::oneshot, stream};
+    use canopy_protocol::{
+        PluginInstanceId,
+        events::{ClientMessage, EventStreamError, ServerMessage},
+    };
+    use futures::{
+        Sink, Stream, StreamExt,
+        channel::{mpsc, oneshot},
+        stream,
+    };
     use mockall::predicate::eq;
     use serde_json::{Value, json};
     use uuid::Uuid;
 
     use super::CanopyRpcHandler;
     use crate::{
-        InboundRpcRequest, MockRpcOutboundConnection, PluginStatus, RpcCode, RpcError, RpcRequest,
+        EventBusError, HostBusEvent, HostLinkState, InboundRpcRequest, MockRpcOutboundConnection,
+        PluginStatus, RpcCode, RpcError, RpcRequest,
     };
+
+    struct MockEventBus {
+        inbound: mpsc::UnboundedReceiver<Result<ServerMessage, EventStreamError>>,
+        outbound: mpsc::UnboundedSender<ClientMessage>,
+    }
+
+    impl MockEventBus {
+        fn pair() -> (
+            Self,
+            mpsc::UnboundedSender<Result<ServerMessage, EventStreamError>>,
+            mpsc::UnboundedReceiver<ClientMessage>,
+        ) {
+            let (server_tx, inbound) = mpsc::unbounded();
+            let (outbound, client_rx) = mpsc::unbounded();
+
+            (Self { inbound, outbound }, server_tx, client_rx)
+        }
+    }
+
+    impl Stream for MockEventBus {
+        type Item = Result<ServerMessage, EventStreamError>;
+
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Pin::new(&mut self.inbound).poll_next(cx)
+        }
+    }
+
+    impl Sink<ClientMessage> for MockEventBus {
+        type Error = EventStreamError;
+
+        fn poll_ready(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, item: ClientMessage) -> Result<(), Self::Error> {
+            let _ = self.outbound.unbounded_send(item);
+
+            Ok(())
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            self.outbound.close_channel();
+
+            Poll::Ready(Ok(()))
+        }
+    }
 
     fn inbound_request(
         connection_id: &str,
@@ -263,5 +424,257 @@ mod tests {
 
         assert_eq!(fast_response.unwrap(), json!("fast"));
         assert_eq!(slow_response.unwrap(), json!("slow"));
+    }
+
+    #[tokio::test]
+    async fn replays_existing_subscriptions_on_connect_and_notifies_disconnected_on_drop() {
+        let handler = CanopyRpcHandler::new(MockRpcOutboundConnection::new());
+
+        let first_instance = PluginInstanceId::from(Uuid::new_v4());
+        let second_instance = PluginInstanceId::from(Uuid::new_v4());
+
+        let (first_tx, mut first_rx) = mpsc::unbounded();
+        let (second_tx, mut second_rx) = mpsc::unbounded();
+
+        handler.subscribe(first_instance, first_tx);
+        handler.subscribe(second_instance, second_tx);
+
+        let (event_bus, server_tx, mut client_rx) = MockEventBus::pair();
+
+        let (stream_result, replayed) =
+            tokio::join!(handler.broadcast_event_stream(event_bus), async move {
+                let first_msg = client_rx.next().await.unwrap();
+                let second_msg = client_rx.next().await.unwrap();
+
+                server_tx
+                    .unbounded_send(Ok(ServerMessage::Subscribed {
+                        instance_id: first_instance,
+                    }))
+                    .unwrap();
+
+                server_tx
+                    .unbounded_send(Ok(ServerMessage::Subscribed {
+                        instance_id: second_instance,
+                    }))
+                    .unwrap();
+
+                assert_eq!(
+                    first_rx.next().await,
+                    Some(HostBusEvent::HostLinkStateChange {
+                        state: HostLinkState::Connected,
+                    })
+                );
+
+                assert_eq!(
+                    second_rx.next().await,
+                    Some(HostBusEvent::HostLinkStateChange {
+                        state: HostLinkState::Connected,
+                    })
+                );
+
+                drop(server_tx);
+
+                assert_eq!(
+                    first_rx.next().await,
+                    Some(HostBusEvent::HostLinkStateChange {
+                        state: HostLinkState::Disconnected,
+                    })
+                );
+
+                assert_eq!(
+                    second_rx.next().await,
+                    Some(HostBusEvent::HostLinkStateChange {
+                        state: HostLinkState::Disconnected,
+                    })
+                );
+
+                [first_msg, second_msg]
+                    .into_iter()
+                    .map(|msg| match msg {
+                        ClientMessage::Subscribe { instance_id } => instance_id,
+                        other => panic!("unexpected client message: {other:?}"),
+                    })
+                    .collect::<HashSet<_>>()
+            });
+
+        assert!(stream_result.is_ok());
+
+        assert_eq!(replayed, HashSet::from([first_instance, second_instance]));
+    }
+
+    #[tokio::test]
+    async fn replays_remaining_subscriptions_on_reconnect() {
+        let handler = CanopyRpcHandler::new(MockRpcOutboundConnection::new());
+
+        let kept_instance = PluginInstanceId::from(Uuid::new_v4());
+        let removed_instance = PluginInstanceId::from(Uuid::new_v4());
+
+        let (kept_tx, mut kept_rx) = mpsc::unbounded();
+        let (removed_tx, _removed_rx) = mpsc::unbounded();
+
+        handler.subscribe(kept_instance, kept_tx);
+        handler.subscribe(removed_instance, removed_tx);
+
+        let (first_bus, first_server_tx, mut first_client_rx) = MockEventBus::pair();
+
+        let (first_result, ()) =
+            tokio::join!(handler.broadcast_event_stream(first_bus), async move {
+                let _ = first_client_rx.next().await.unwrap();
+                let _ = first_client_rx.next().await.unwrap();
+
+                drop(first_server_tx);
+            });
+
+        assert!(first_result.is_ok());
+
+        assert_eq!(
+            kept_rx.next().await,
+            Some(HostBusEvent::HostLinkStateChange {
+                state: HostLinkState::Disconnected,
+            })
+        );
+
+        handler.unsubscribe(removed_instance);
+
+        let (second_bus, second_server_tx, mut second_client_rx) = MockEventBus::pair();
+
+        let (second_result, replayed_msg) =
+            tokio::join!(handler.broadcast_event_stream(second_bus), async move {
+                let msg = second_client_rx.next().await.unwrap();
+
+                drop(second_server_tx);
+
+                msg
+            });
+
+        assert!(second_result.is_ok());
+
+        assert_eq!(
+            replayed_msg,
+            ClientMessage::Subscribe {
+                instance_id: kept_instance,
+            }
+        );
+
+        assert_eq!(
+            kept_rx.next().await,
+            Some(HostBusEvent::HostLinkStateChange {
+                state: HostLinkState::Disconnected,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_concurrent_broadcast_event_stream() {
+        let handler = CanopyRpcHandler::new(MockRpcOutboundConnection::new());
+        let instance_id = PluginInstanceId::from(Uuid::new_v4());
+        let (tx, mut rx) = mpsc::unbounded();
+
+        handler.subscribe(instance_id, tx);
+
+        let (first_bus, first_server_tx, mut first_client_rx) = MockEventBus::pair();
+        let (second_bus, _second_server_tx, _second_client_rx) = MockEventBus::pair();
+
+        let (first_result, second_result) =
+            tokio::join!(handler.broadcast_event_stream(first_bus), async {
+                assert_eq!(
+                    first_client_rx.next().await,
+                    Some(ClientMessage::Subscribe { instance_id })
+                );
+
+                let second_result = handler.broadcast_event_stream(second_bus).await;
+
+                first_server_tx
+                    .unbounded_send(Ok(ServerMessage::Subscribed { instance_id }))
+                    .unwrap();
+
+                assert_eq!(
+                    rx.next().await,
+                    Some(HostBusEvent::HostLinkStateChange {
+                        state: HostLinkState::Connected,
+                    })
+                );
+
+                drop(first_server_tx);
+
+                second_result
+            });
+
+        assert!(first_result.is_ok());
+
+        assert!(matches!(
+            second_result,
+            Err(EventBusError::AlreadyConnected)
+        ));
+
+        assert_eq!(
+            rx.next().await,
+            Some(HostBusEvent::HostLinkStateChange {
+                state: HostLinkState::Disconnected,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn replays_existing_subscriptions_before_live_subscription_updates() {
+        let handler = CanopyRpcHandler::new(MockRpcOutboundConnection::new());
+
+        let existing_instance = PluginInstanceId::from(Uuid::new_v4());
+        let live_instance = PluginInstanceId::from(Uuid::new_v4());
+
+        let (existing_tx, _existing_rx) = mpsc::unbounded();
+        let (live_tx, mut live_rx) = mpsc::unbounded();
+
+        handler.subscribe(existing_instance, existing_tx);
+
+        let (event_bus, server_tx, mut client_rx) = MockEventBus::pair();
+
+        let (stream_result, received_messages) =
+            tokio::join!(handler.broadcast_event_stream(event_bus), async {
+                handler.unsubscribe(existing_instance);
+                handler.subscribe(live_instance, live_tx);
+
+                let first = client_rx.next().await.unwrap();
+                let second = client_rx.next().await.unwrap();
+                let third = client_rx.next().await.unwrap();
+
+                let event = canopy_protocol::events::Event {
+                    name: "updated".into(),
+                    source: canopy_protocol::events::EventSource::PluginInstance {
+                        instance_id: live_instance,
+                    },
+                    payload: json!({ "ok": true }),
+                };
+
+                server_tx
+                    .unbounded_send(Ok(ServerMessage::Event(event.clone())))
+                    .unwrap();
+
+                assert_eq!(
+                    live_rx.next().await,
+                    Some(HostBusEvent::PluginEvent { event })
+                );
+
+                drop(server_tx);
+
+                vec![first, second, third]
+            });
+
+        assert!(stream_result.is_ok());
+
+        assert_eq!(
+            received_messages,
+            vec![
+                ClientMessage::Subscribe {
+                    instance_id: existing_instance,
+                },
+                ClientMessage::Unsubscribe {
+                    instance_id: existing_instance,
+                },
+                ClientMessage::Subscribe {
+                    instance_id: live_instance,
+                },
+            ]
+        );
     }
 }
