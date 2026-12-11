@@ -5,8 +5,9 @@ use canopy_plugin_cache::{
 };
 use canopy_protocol::rpc::{PluginStatus, RpcCode, RpcRequest};
 use canopy_server_repositories::{
-    object_store::ObjectRepository,
-    plugin_instance::{PluginInstance, PluginInstanceRepository, PluginInstanceRepositoryError},
+    plugin::{
+        PluginInstance, PluginRepository, PluginRepositoryError, PluginRepositoryTransaction,
+    },
     tenant::TenantId,
     users::UserId,
 };
@@ -24,9 +25,7 @@ use wasmtime_wasi::{
     random::{WasiRandom, WasiRandomCtx},
 };
 
-pub use canopy_server_repositories::plugin_instance::PluginInstanceId;
-
-pub use canopy_server_repositories::object_store::Key;
+pub use canopy_server_repositories::plugin::PluginInstanceId;
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct PublicPluginInstance {
@@ -36,7 +35,7 @@ pub struct PublicPluginInstance {
 }
 
 impl From<PluginInstance> for PublicPluginInstance {
-    fn from(value: canopy_server_repositories::plugin_instance::PluginInstance) -> Self {
+    fn from(value: PluginInstance) -> Self {
         Self {
             instance_id: value.id,
             name: value.identity.name,
@@ -45,14 +44,13 @@ impl From<PluginInstance> for PublicPluginInstance {
     }
 }
 
-mod storage;
+mod runtime;
 
 wasmtime::component::bindgen!({
     path: "../canopy-plugin/wit/canopy-server-plugin.wit",
     world: "canopy-server-plugin",
     imports: { default: trappable },
     exports: { default: async },
-    with: { "canopy:server-plugin/storage.key": Key },
 });
 
 use exports::canopy::server_plugin::server_plugin_runtime::{
@@ -82,8 +80,8 @@ pub enum PluginServiceError {
     Timeout,
 }
 
-impl From<PluginInstanceRepositoryError> for PluginServiceError {
-    fn from(value: PluginInstanceRepositoryError) -> Self {
+impl From<PluginRepositoryError> for PluginServiceError {
+    fn from(value: PluginRepositoryError) -> Self {
         Self::InternalEngineError(value.into())
     }
 }
@@ -107,9 +105,8 @@ impl From<wasmtime::Error> for PluginServiceError {
 }
 
 struct ExecutionState {
-    tenant_id: String,
-    instance_id: String,
-    objects: Arc<dyn ObjectRepository + Send + Sync>,
+    instance_id: PluginInstanceId,
+    transaction: Arc<Box<dyn PluginRepositoryTransaction>>,
     table: ResourceTable,
     clocks: WasiClocksCtx,
     random: WasiRandomCtx,
@@ -119,10 +116,10 @@ struct ExecutionState {
 fn create_linker(engine: &Engine) -> wasmtime::Result<Linker<ExecutionState>> {
     let mut linker: Linker<ExecutionState> = Linker::new(engine);
 
-    canopy::server_plugin::storage::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
-        &mut linker,
-        |state| state,
-    )?;
+    canopy::server_plugin::plugin_runtime_service::add_to_linker::<
+        _,
+        wasmtime::component::HasSelf<_>,
+    >(&mut linker, |state| state)?;
 
     clocks::wall_clock::add_to_linker::<_, WasiClocks>(&mut linker, |state| WasiClocksCtxView {
         ctx: &mut state.clocks,
@@ -144,9 +141,8 @@ fn create_linker(engine: &Engine) -> wasmtime::Result<Linker<ExecutionState>> {
 }
 
 pub struct PluginService {
-    instances: Arc<dyn PluginInstanceRepository>,
+    plugins: Arc<dyn PluginRepository>,
     data: Arc<dyn PluginCache>,
-    objects: Arc<dyn ObjectRepository + Send + Sync>,
     events: Arc<dyn EventBus>,
     engine: Engine,
     linker: Linker<ExecutionState>,
@@ -155,9 +151,8 @@ pub struct PluginService {
 
 impl PluginService {
     pub fn new(
-        instances: Arc<dyn PluginInstanceRepository>,
+        plugins: Arc<dyn PluginRepository>,
         data: Arc<dyn PluginCache>,
-        objects: Arc<dyn ObjectRepository + Send + Sync>,
         events: Arc<dyn EventBus>,
     ) -> Result<Self, PluginServiceError> {
         let mut config = Config::new();
@@ -177,9 +172,8 @@ impl PluginService {
         let linker = create_linker(&engine)?;
 
         Ok(Self {
-            instances,
+            plugins,
             data,
-            objects,
             events,
             engine,
             linker,
@@ -208,8 +202,8 @@ impl PluginService {
             .map_err(|_| PluginServiceError::Busy)?;
 
         let instance = self
-            .instances
-            .get(tenant_id, instance_id)
+            .plugins
+            .get_instance(tenant_id, instance_id)
             .await?
             .ok_or(PluginServiceError::PluginInstanceNotFound)?;
 
@@ -238,16 +232,18 @@ impl PluginService {
                 .await
                 .map_err(|error| PluginServiceError::InternalEngineError(error.into()))??;
 
+        let transaction = self.plugins.begin_transaction(tenant_id).await?;
+
         let context = RequestContext {
             tenant_id: tenant_id.to_string(),
             user_id: user_id.to_string(),
             instance_id: instance.id.to_string(),
+            config: instance.config.to_string(),
         };
 
         let state = ExecutionState {
-            tenant_id: context.tenant_id.clone(),
-            instance_id: context.instance_id.clone(),
-            objects: self.objects.clone(),
+            instance_id: instance.id,
+            transaction: Arc::new(transaction),
             table: ResourceTable::new(),
             clocks: WasiClocksCtx::default(),
             random: WasiRandomCtx::default(),
@@ -263,77 +259,104 @@ impl PluginService {
 
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);
-        store.set_fuel(10_000_000)?;
-        store.fuel_async_yield_interval(Some(10_000))?;
 
-        let result = tokio::time::timeout(Duration::from_secs(5), async {
-            let plugin =
-                CanopyServerPlugin::instantiate_async(&mut store, &component, &self.linker).await?;
+        let invocation = async {
+            store.set_fuel(10_000_000)?;
+            store.fuel_async_yield_interval(Some(10_000))?;
 
-            store
-                .run_concurrent(async |accessor| {
-                    plugin
-                        .canopy_server_plugin_server_plugin_runtime()
-                        .call_invoke(accessor, context, request.function, args)
-                        .await
-                })
-                .await?
-        })
-        .await
-        .map_err(|_| PluginServiceError::Timeout)??;
+            let result = tokio::time::timeout(Duration::from_secs(5), async {
+                let plugin =
+                    CanopyServerPlugin::instantiate_async(&mut store, &component, &self.linker)
+                        .await?;
 
-        match result {
-            Ok(response) => {
-                if response.data.len() > MAX_PAYLOAD_BYTES {
-                    return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-                        "plugin response exceeds 1 MiB"
-                    )));
+                store
+                    .run_concurrent(async |accessor| {
+                        plugin
+                            .canopy_server_plugin_server_plugin_runtime()
+                            .call_invoke(accessor, context, request.function, args)
+                            .await
+                    })
+                    .await?
+            })
+            .await
+            .map_err(|_| PluginServiceError::Timeout)??;
+
+            match result {
+                Ok(response) => {
+                    if response.data.len() > MAX_PAYLOAD_BYTES {
+                        return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+                            "plugin response exceeds 1 MiB"
+                        )));
+                    }
+
+                    let data = serde_json::from_str(&response.data)
+                        .map_err(|error| PluginServiceError::PluginRuntimeError(error.into()))?;
+
+                    let events = parse_plugin_events(instance.id, response.events)?;
+
+                    Ok((data, events))
                 }
+                Err(PluginError::Status(status)) => {
+                    let code = RpcCode::try_from(status.code)
+                        .ok()
+                        .filter(|code| *code != RpcCode::Ok)
+                        .ok_or_else(|| {
+                            PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+                                "plugin returned invalid RPC status code: {}",
+                                status.code
+                            ))
+                        })?;
 
-                let data = serde_json::from_str(&response.data)
-                    .map_err(|error| PluginServiceError::PluginRuntimeError(error.into()))?;
+                    let details = match status.details {
+                        Some(raw) => {
+                            if raw.len() > MAX_PAYLOAD_BYTES {
+                                return Err(PluginServiceError::PluginRuntimeError(
+                                    anyhow::anyhow!("plugin error details exceed 1 MiB"),
+                                ));
+                            }
 
-                let events = parse_plugin_events(instance.id, response.events)?;
+                            Some(serde_json::from_str(&raw).map_err(|error| {
+                                PluginServiceError::PluginRuntimeError(error.into())
+                            })?)
+                        }
+                        None => None,
+                    };
 
+                    Err(PluginServiceError::PluginError(PluginStatus {
+                        code,
+                        message: status.message,
+                        details,
+                    }))
+                }
+                Err(PluginError::RuntimeError(message)) => Err(
+                    PluginServiceError::PluginRuntimeError(anyhow::anyhow!(message)),
+                ),
+            }
+        }
+        .await;
+
+        let state = store.into_data();
+
+        let transaction = Arc::into_inner(state.transaction).ok_or_else(|| {
+            PluginServiceError::InternalEngineError(anyhow::anyhow!(
+                "plugin transaction still referenced after invocation completed"
+            ))
+        })?;
+
+        match invocation {
+            Ok((data, events)) => {
+                transaction.commit().await?;
                 self.announce(tenant_id, events).await;
 
                 Ok(data)
             }
-            Err(PluginError::Status(status)) => {
-                let code = RpcCode::try_from(status.code)
-                    .ok()
-                    .filter(|code| *code != RpcCode::Ok)
-                    .ok_or_else(|| {
-                        PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-                            "plugin returned invalid RPC status code: {}",
-                            status.code
-                        ))
-                    })?;
+            Err(error) => {
+                if let Err(cancel_error) = transaction.cancel().await {
+                    tracing::warn!(%cancel_error, "failed to cancel plugin transaction");
+                }
 
-                let details = match status.details {
-                    Some(raw) => {
-                        if raw.len() > MAX_PAYLOAD_BYTES {
-                            return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-                                "plugin error details exceed 1 MiB"
-                            )));
-                        }
-
-                        Some(serde_json::from_str(&raw).map_err(|error| {
-                            PluginServiceError::PluginRuntimeError(error.into())
-                        })?)
-                    }
-                    None => None,
-                };
-
-                Err(PluginServiceError::PluginError(PluginStatus {
-                    code,
-                    message: status.message,
-                    details,
-                }))
+                Err(error)
             }
-            Err(PluginError::RuntimeError(message)) => Err(PluginServiceError::PluginRuntimeError(
-                anyhow::anyhow!(message),
-            )),
         }
     }
 

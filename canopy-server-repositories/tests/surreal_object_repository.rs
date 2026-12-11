@@ -2,9 +2,11 @@ mod common;
 
 use std::time::Duration;
 
-use canopy_server_repositories::object_store::Key;
-use canopy_server_repositories::surreal_db::object_store::SurrealObjectRepository;
-use canopy_server_repositories::surreal_db::{Config, SurrealClientPool};
+use canopy_server_repositories::{
+    plugin::PluginInstanceId,
+    surreal_db::{Config, SurrealClientPool, plugin::SurrealPluginRepository},
+    tenant::TenantId,
+};
 use surrealdb::{
     Surreal,
     engine::remote::ws::{Client, Ws},
@@ -13,13 +15,18 @@ use testcontainers::{
     ContainerAsync, GenericImage, ImageExt, core::IntoContainerPort, runners::AsyncRunner,
 };
 use tokio::time::{sleep, timeout};
+use uuid::Uuid;
 
 type RemoteDb = Surreal<Client>;
 
-const TENANT_ID: &str = "repository_tests";
-const OTHER_TENANT_ID: &str = "other_repository_tests";
-
-async fn fixture() -> (SurrealObjectRepository, ContainerAsync<GenericImage>) {
+async fn fixture() -> (
+    SurrealPluginRepository,
+    TenantId,
+    TenantId,
+    ContainerAsync<GenericImage>,
+) {
+    let tenant_id = TenantId::from(Uuid::new_v4());
+    let other_tenant_id = TenantId::from(Uuid::new_v4());
     let container = GenericImage::new("surrealdb/surrealdb", "v3.2.4")
         .with_exposed_port(8000.tcp())
         .with_cmd([
@@ -38,8 +45,6 @@ async fn fixture() -> (SurrealObjectRepository, ContainerAsync<GenericImage>) {
     let port = container.get_host_port_ipv4(8000.tcp()).await.unwrap();
     let address = format!("{host}:{port}");
 
-    // A successful WebSocket connection verifies RPC readiness, not just that
-    // the container has started or its port has been assigned.
     let db: RemoteDb = timeout(Duration::from_secs(30), async {
         loop {
             if let Ok(db) = Surreal::new::<Ws>(&address).await {
@@ -59,9 +64,10 @@ async fn fixture() -> (SurrealObjectRepository, ContainerAsync<GenericImage>) {
             idle_time: Duration::from_secs(60),
         },
     );
-    for tenant_id in [TENANT_ID, OTHER_TENANT_ID] {
+
+    for tenant_id in [tenant_id, other_tenant_id] {
         client
-            .client(tenant_id, "app")
+            .client(&tenant_id.to_string(), "app")
             .await
             .unwrap()
             .query(include_str!("../src/surreal_db/init.surql"))
@@ -70,20 +76,20 @@ async fn fixture() -> (SurrealObjectRepository, ContainerAsync<GenericImage>) {
             .check()
             .expect("initialize tenant schema");
     }
-    let repo = SurrealObjectRepository::new(client);
 
-    (repo, container)
+    let repo = SurrealPluginRepository::new(client);
+
+    (repo, tenant_id, other_tenant_id, container)
 }
 
-// Registers the backend-independent contract cases. Other adapters need only
-// their own fixture and can reuse the functions in common.
 macro_rules! contract_tests {
     ($($case:ident),+ $(,)?) => { $(
         #[tokio::test]
         async fn $case() {
-            let (repo, _container) = fixture().await;
+            let (repo, tenant_id, _other_tenant_id, _container) = fixture().await;
+            let instance_id = PluginInstanceId::from(Uuid::new_v4());
 
-            timeout(Duration::from_secs(30), common::$case(&repo, TENANT_ID))
+            timeout(Duration::from_secs(30), common::$case(&repo, tenant_id, instance_id))
                 .await
                 .expect("repository contract test timed out");
         }
@@ -100,23 +106,13 @@ contract_tests!(
 
 #[tokio::test]
 async fn tenant_isolation() {
-    let (repo, _container) = fixture().await;
+    let (repo, tenant_id, other_tenant_id, _container) = fixture().await;
+    let instance_id = PluginInstanceId::from(Uuid::new_v4());
 
     timeout(
         Duration::from_secs(30),
-        common::tenant_isolation(&repo, TENANT_ID, OTHER_TENANT_ID),
+        common::tenant_isolation(&repo, tenant_id, other_tenant_id, instance_id),
     )
     .await
     .expect("tenant isolation test timed out");
-}
-
-#[test]
-fn key_segments() {
-    let key = Key::from("a:b:c".to_string());
-    assert_eq!(key.to_string(), "a:b:c");
-
-    let pushed = Key::new("a".to_string())
-        .push("b".to_string())
-        .push("c".to_string());
-    assert_eq!(pushed, key);
 }

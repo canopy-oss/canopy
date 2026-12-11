@@ -31,5 +31,6 @@ web = [
     "dep:wasm-bindgen-futures",
 ]
 server = [
+    "dep:thiserror",
     "dep:wit-bindgen",
 ]

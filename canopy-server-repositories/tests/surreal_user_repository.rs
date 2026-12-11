@@ -1287,7 +1287,7 @@ async fn schema_id_defaults_generate_uuid_record_keys_for_table_only_creates() {
 #[tokio::test]
 async fn tenant_repository_uses_typed_record_ids() {
     use canopy_server_repositories::{
-        plugin_instance::PluginInstanceId,
+        plugin::PluginInstanceId,
         surreal_db::tenant::SurrealTenantRepository,
         tenant::{AuthConfig, NewTenant, TenantOidcConfig, TenantRepository},
     };

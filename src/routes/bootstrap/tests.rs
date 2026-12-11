@@ -1,6 +1,6 @@
 use axum::{Router, body::Body, http::Request};
 use canopy_server_repositories::{
-    plugin_instance::{MockPluginInstanceRepository, PluginInstance, PluginInstanceId},
+    plugin::{MockPluginRepository, PluginInstance, PluginInstanceId},
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantId},
     users::{MockUserRepository, Profile, User, UserId, UserStatus},
 };
@@ -18,7 +18,7 @@ fn app(root: Option<PluginInstanceId>, user_status: UserStatus) -> Router {
     let user_id = UserId::from(Uuid::from_u128(2));
     let mut tenants = MockTenantRepository::new();
     let mut users = MockUserRepository::new();
-    let mut plugins = MockPluginInstanceRepository::new();
+    let mut plugins = MockPluginRepository::new();
 
     tenants.expect_get().returning(move |id| {
         assert_eq!(id, tenant_id);
@@ -51,7 +51,7 @@ fn app(root: Option<PluginInstanceId>, user_status: UserStatus) -> Router {
     });
 
     if let Some(root) = root {
-        plugins.expect_get().returning(move |tenant, id| {
+        plugins.expect_get_instance().returning(move |tenant, id| {
             assert_eq!(tenant, tenant_id);
             assert_eq!(id, root);
 

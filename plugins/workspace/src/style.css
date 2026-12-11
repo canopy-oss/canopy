@@ -1,0 +1,265 @@
+:root {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    color: #253b38;
+    background: #f5f4ef;
+    font-synthesis: none;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html,
+body,
+#main {
+    margin: 0;
+    height: 100%;
+}
+
+.shell {
+    display: flex;
+    height: 100vh;
+    width: 100vw;
+    overflow: hidden;
+}
+
+.sidebar {
+    width: 280px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    background: #efede6;
+    border-right: 1px solid #dde1d9;
+    padding: 18px 14px;
+    gap: 14px;
+    overflow-y: auto;
+}
+
+.sidebar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.eyebrow {
+    font-size: 10px;
+    letter-spacing: 0.16em;
+    color: #58746c;
+    font-weight: 700;
+    margin: 0 0 4px;
+}
+
+h1 {
+    font-family: Georgia, serif;
+    font-size: 22px;
+    font-weight: 400;
+    margin: 0;
+}
+
+button,
+select,
+input {
+    font: inherit;
+    border-radius: 7px;
+}
+
+button,
+select {
+    cursor: pointer;
+}
+
+button {
+    border: 0;
+    background: #315f4f;
+    color: white;
+    padding: 8px 12px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+button:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+button:hover:enabled {
+    filter: brightness(0.93);
+}
+
+button.secondary {
+    background: #e1e6df;
+    color: #315f4f;
+}
+
+.new-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: #ffffff;
+    border: 1px solid #dde1d9;
+    border-radius: 10px;
+    padding: 12px;
+}
+
+.new-form label {
+    font-size: 11px;
+    font-weight: 600;
+    color: #58746c;
+}
+
+.new-form select,
+.new-form input {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid #cbd3cc;
+    background: #fff;
+    color: inherit;
+    font-size: 13px;
+}
+
+.form-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.form-actions button {
+    flex: 1;
+}
+
+.entry-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.entry {
+    display: flex;
+    align-items: center;
+    border-radius: 8px;
+    background: transparent;
+    transition: background 120ms ease;
+}
+
+.entry:hover {
+    background: #e5e3da;
+}
+
+.entry.active {
+    background: #dce6df;
+}
+
+.entry-select {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    background: transparent;
+    color: inherit;
+    padding: 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.entry-select:hover:enabled {
+    filter: none;
+}
+
+.entry-name {
+    font-size: 14px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.entry-meta {
+    font-size: 11px;
+    color: #68766f;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.entry-delete {
+    background: transparent;
+    color: #8a938a;
+    padding: 6px 10px;
+    font-size: 16px;
+    line-height: 1;
+}
+
+.entry-delete:hover:enabled {
+    color: #955644;
+    filter: none;
+}
+
+.sidebar-status,
+.sidebar-empty {
+    text-align: center;
+    color: #78867c;
+    font-size: 13px;
+    padding: 24px 8px;
+}
+
+.sidebar-empty .hint {
+    font-size: 12px;
+    margin-top: 6px;
+}
+
+.error {
+    background: #fcefe9;
+    color: #914b39;
+    padding: 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.content {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    background: #f5f4ef;
+}
+
+.plugin-frame {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    display: block;
+}
+
+.content-empty {
+    margin: auto;
+    text-align: center;
+    padding: 32px;
+    color: #68766f;
+    max-width: 420px;
+}
+
+.content-empty h2 {
+    font-family: Georgia, serif;
+    font-size: 26px;
+    font-weight: 400;
+    color: #3a524a;
+    margin: 0 0 10px;
+}
+
+.content-empty p {
+    margin: 0;
+    line-height: 1.6;
+    font-size: 14px;
+}

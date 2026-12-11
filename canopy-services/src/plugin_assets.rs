@@ -119,7 +119,7 @@ impl PluginAssetService {
 
         // Omit frame-ancestors so sandboxed plugin parents with opaque origins can embed children.
         Ok(format!(
-            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' {asset_source} 'wasm-unsafe-eval'; connect-src {asset_source}; style-src {asset_source} 'unsafe-inline'; img-src {asset_source} data: blob:; font-src {asset_source} data:; media-src {asset_source}; frame-src {frame_source}; worker-src 'none'; base-uri 'none'; form-action 'none'"
+            "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline' {asset_source} 'wasm-unsafe-eval'; connect-src {asset_source}; style-src {asset_source} 'unsafe-inline'; img-src {asset_source} data: blob:; font-src {asset_source} data:; media-src {asset_source}; frame-src {frame_source}; worker-src 'none'; base-uri 'none'; form-action 'none'"
         ))
     }
 }

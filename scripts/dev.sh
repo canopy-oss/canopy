@@ -136,16 +136,20 @@ PY
 bootstrap_sql sys_admin tenants canopy-server-repositories/src/surreal_db/init_tenants.surql
 bootstrap_sql sys_admin tenants dev/tenant.surql
 bootstrap_sql 00000000-0000-0000-0000-000000000001 app canopy-server-repositories/src/surreal_db/init.surql
-bootstrap_sql 00000000-0000-0000-0000-000000000001 app dev/todo.surql
+bootstrap_sql 00000000-0000-0000-0000-000000000001 app dev/workspace.surql
 run cargo run --locked -p canopy-cli -- plugin build \
     --manifest-path plugins/todo/Cargo.toml --name canopy/todo --output "$dev_dir/todo.plugin"
 run cargo run --locked -p canopy-cli -- plugin push \
     "$dev_dir/todo.plugin" localhost:5000/canopy/todo:1.0.0 --plain-http
+run cargo run --locked -p canopy-cli -- plugin build \
+    --manifest-path plugins/workspace/Cargo.toml --name canopy/workspace --output "$dev_dir/workspace.plugin"
+run cargo run --locked -p canopy-cli -- plugin push \
+    "$dev_dir/workspace.plugin" localhost:5000/canopy/workspace:1.0.0 --plain-http
 
 # Dioxus builds both targets and manages the native server and hot reload.
 export CANOPY_CONFIG="$dev_dir/canopy.toml"
 export CANOPY_SURREAL_URL=ws://127.0.0.1:8000
-echo 'Starting Canopy Todo at http://localhost:3000/ (Ctrl-C to stop).'
+echo 'Starting Canopy Workspace at http://localhost:3000/ (Ctrl-C to stop).'
 echo 'Sign in with tenant acme, Keycloak user alice, password alice-dev-password.'
 run dx serve --web --fullstack true --package canopy --bin canopy \
     --addr 127.0.0.1 --port 3000 --open false --interactive false "$@"

@@ -5,21 +5,14 @@ use futures::stream::BoxStream;
 use tokio::io::AsyncRead;
 
 mod plugin_file_path;
-mod plugin_name;
-mod plugin_version;
 
+pub use canopy_protocol::plugin::{
+    InvalidName, InvalidVersion, PluginIdentity, PluginName, PluginVersion,
+};
 pub use plugin_file_path::{InvalidFilePath, PluginFilePath};
-pub use plugin_name::{InvalidName, PluginName};
-pub use plugin_version::{InvalidVersion, PluginVersion};
 
 #[cfg(feature = "oci")]
 pub mod oci;
-
-#[derive(Debug, Clone, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PluginIdentity {
-    pub name: PluginName,
-    pub version: PluginVersion,
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PluginSourceError {

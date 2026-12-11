@@ -94,4 +94,4 @@ members = [
     "canopy-plugin-registry",
 ]
 
-exclude = ["plugins/hello_world", "plugins/todo"]
+exclude = ["plugins/hello_world", "plugins/todo", "plugins/workspace"]

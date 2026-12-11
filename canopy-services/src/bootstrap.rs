@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use canopy_server_repositories::{
-    plugin_instance::{PluginInstanceRepository, PluginInstanceRepositoryError},
+    plugin::{PluginRepository, PluginRepositoryError},
     tenant::{TenantId, TenantRepository, TenantRepositoryError},
     users::{UserId, UserRepository, UserRepositoryError},
 };
@@ -26,8 +26,8 @@ pub enum BootstrapServiceError {
     Internal(anyhow::Error),
 }
 
-impl From<PluginInstanceRepositoryError> for BootstrapServiceError {
-    fn from(value: PluginInstanceRepositoryError) -> Self {
+impl From<PluginRepositoryError> for BootstrapServiceError {
+    fn from(value: PluginRepositoryError) -> Self {
         Self::Internal(value.into())
     }
 }
@@ -47,19 +47,19 @@ impl From<TenantRepositoryError> for BootstrapServiceError {
 pub struct BootstrapService {
     user_repository: Arc<dyn UserRepository>,
     tenant_repository: Arc<dyn TenantRepository>,
-    plugin_instance_repository: Arc<dyn PluginInstanceRepository>,
+    plugin_repository: Arc<dyn PluginRepository>,
 }
 
 impl BootstrapService {
     pub fn new(
         user_repository: Arc<dyn UserRepository>,
         tenant_repository: Arc<dyn TenantRepository>,
-        plugin_instance_repository: Arc<dyn PluginInstanceRepository>,
+        plugin_repository: Arc<dyn PluginRepository>,
     ) -> Self {
         Self {
             user_repository,
             tenant_repository,
-            plugin_instance_repository,
+            plugin_repository,
         }
     }
 
@@ -84,7 +84,7 @@ impl BootstrapService {
         let root_plugin = OptionFuture::from(
             tenant
                 .root_plugin_instance
-                .map(|instance| self.plugin_instance_repository.get(tenant_id, instance)),
+                .map(|instance| self.plugin_repository.get_instance(tenant_id, instance)),
         )
         .await
         .transpose()?

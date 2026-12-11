@@ -1,0 +1,18 @@
+[package]
+name = "workspace"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+canopy-plugin = { path = "../../canopy-plugin" }
+dioxus = { version = "0.7", features = ["web"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["web"]
+web = ["canopy-plugin/web", "dep:dioxus"]
+server = ["canopy-plugin/server"]

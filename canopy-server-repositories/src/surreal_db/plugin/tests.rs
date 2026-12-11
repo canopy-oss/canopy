@@ -12,15 +12,18 @@ use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 use crate::{
-    plugin_instance::{NewPluginInstance, PluginInstanceId, PluginInstanceRepository},
-    surreal_db::{Config, SurrealClientPool, plugin_instance::SurrealPluginInstanceRepository},
+    plugin::{
+        CollectionKey, CompositeKey, NewPluginInstance, PluginInstanceId, PluginRepository, Put,
+        RangeKey,
+    },
+    surreal_db::{Config, SurrealClientPool, plugin::SurrealPluginRepository},
     tenant::TenantId,
 };
 
 type RemoteDb = Surreal<Client>;
 
 async fn fixture() -> (
-    SurrealPluginInstanceRepository,
+    SurrealPluginRepository,
     Arc<RemoteDb>,
     TenantId,
     TenantId,
@@ -28,6 +31,7 @@ async fn fixture() -> (
 ) {
     let tenant_id = TenantId::from(Uuid::new_v4());
     let other_tenant_id = TenantId::from(Uuid::new_v4());
+
     let container = GenericImage::new("surrealdb/surrealdb", "v3.2.4")
         .with_exposed_port(8000.tcp())
         .with_cmd([
@@ -46,8 +50,6 @@ async fn fixture() -> (
     let port = container.get_host_port_ipv4(8000.tcp()).await.unwrap();
     let address = format!("{host}:{port}");
 
-    // A successful WebSocket connection verifies RPC readiness, not just that
-    // the container has started or its port has been assigned.
     let db: RemoteDb = timeout(Duration::from_secs(30), async {
         loop {
             if let Ok(db) = Surreal::new::<Ws>(&address).await {
@@ -67,6 +69,7 @@ async fn fixture() -> (
             idle_time: Duration::from_secs(60),
         },
     );
+
     for tenant_id in [tenant_id, other_tenant_id] {
         client
             .client(&tenant_id.to_string(), "app")
@@ -78,11 +81,9 @@ async fn fixture() -> (
             .check()
             .expect("initialize tenant schema");
     }
-    let db = Arc::clone(&client.client(&tenant_id.to_string(), "app").await.unwrap());
 
-    // The repository keeps one handle; the raw handle lets tests perform
-    // writes the trait does not express.
-    let repo = SurrealPluginInstanceRepository::new(client);
+    let db = Arc::clone(&client.client(&tenant_id.to_string(), "app").await.unwrap());
+    let repo = SurrealPluginRepository::new(client);
 
     (repo, db, tenant_id, other_tenant_id, container)
 }
@@ -93,20 +94,25 @@ fn plugin_instance_id_round_trip() {
 
     let uuid = Uuid::new_v4();
     let id = PluginInstanceId::from(uuid);
+
     assert_eq!(Uuid::from(id), uuid);
     assert_eq!(id.to_string().parse::<PluginInstanceId>().unwrap(), id);
+
     assert_eq!(
         serde_json::to_value(id).unwrap(),
         serde_json::json!(uuid.to_string())
     );
+
     assert_eq!(
         serde_json::from_value::<PluginInstanceId>(serde_json::json!(uuid.to_string())).unwrap(),
         id
     );
+
     assert!("invalid".parse::<PluginInstanceId>().is_err());
     assert!(serde_json::from_value::<PluginInstanceId>(serde_json::json!("invalid")).is_err());
     assert_eq!(PluginInstanceId::from_value(id.into_value()).unwrap(), id);
     assert!(PluginInstanceId::from_value(TenantId::from(uuid).into_value()).is_err());
+
     assert!(
         PluginInstanceId::from_value(
             RecordId::new("plugin_instance", uuid.to_string()).into_value()
@@ -119,10 +125,10 @@ fn plugin_instance_id_round_trip() {
 async fn crud_and_tenant_isolation() {
     let (repo, _db, tenant, other_tenant, _container) = fixture().await;
 
-    let repo: &dyn PluginInstanceRepository = &repo;
+    let repo: &dyn PluginRepository = &repo;
 
     let parent = repo
-        .create(
+        .create_instance(
             tenant,
             NewPluginInstance {
                 plugin: PluginIdentity {
@@ -149,7 +155,7 @@ async fn crud_and_tenant_isolation() {
     ] {
         for parent in [None, Some(parent.id)] {
             let created = repo
-                .create(
+                .create_instance(
                     tenant,
                     NewPluginInstance {
                         plugin: plugin.clone(),
@@ -166,41 +172,65 @@ async fn crud_and_tenant_isolation() {
             assert_eq!(created.parent, parent);
             assert!(created.updated_at >= created.created_at);
 
-            let fetched = repo.get(tenant, created.id).await.unwrap().unwrap();
+            let fetched = repo
+                .get_instance(tenant, created.id)
+                .await
+                .unwrap()
+                .unwrap();
 
             assert_eq!(
                 serde_json::to_value(&fetched).unwrap(),
                 serde_json::to_value(&created).unwrap()
             );
 
-            assert!(repo.get(other_tenant, created.id).await.unwrap().is_none());
-
             assert!(
-                repo.delete(other_tenant, created.id)
+                repo.get_instance(other_tenant, created.id)
                     .await
                     .unwrap()
                     .is_none()
             );
 
-            let deleted = repo.delete(tenant, created.id).await.unwrap().unwrap();
+            assert!(
+                repo.delete_instance(other_tenant, created.id)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
+            let deleted = repo
+                .delete_instance(tenant, created.id)
+                .await
+                .unwrap()
+                .unwrap();
 
             assert_eq!(
                 serde_json::to_value(&deleted).unwrap(),
                 serde_json::to_value(&created).unwrap()
             );
 
-            assert!(repo.get(tenant, created.id).await.unwrap().is_none());
-            assert!(repo.delete(tenant, created.id).await.unwrap().is_none());
+            assert!(
+                repo.get_instance(tenant, created.id)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
+            assert!(
+                repo.delete_instance(tenant, created.id)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
 }
 
 async fn create_instance(
-    repo: &dyn PluginInstanceRepository,
+    repo: &dyn PluginRepository,
     tenant: TenantId,
     parent: Option<PluginInstanceId>,
 ) -> PluginInstanceId {
-    repo.create(
+    repo.create_instance(
         tenant,
         NewPluginInstance {
             plugin: PluginIdentity {
@@ -220,7 +250,6 @@ async fn create_instance(
 async fn delete_cascades_to_descendants() {
     let (repo, db, tenant, other_tenant, _container) = fixture().await;
 
-    // Check both repository deletes and direct SQL deletes enforce the rule.
     for direct_delete in [false, true] {
         let ancestor = create_instance(&repo, tenant, None).await;
         let parent = create_instance(&repo, tenant, Some(ancestor)).await;
@@ -239,24 +268,130 @@ async fn delete_cascades_to_descendants() {
                 .check()
                 .unwrap();
         } else {
-            let deleted = repo.delete(tenant, parent).await.unwrap().unwrap();
+            let deleted = repo.delete_instance(tenant, parent).await.unwrap().unwrap();
             assert_eq!(deleted.id, parent);
         }
 
         for id in [parent, child, second_child, grandchild] {
-            assert!(repo.get(tenant, id).await.unwrap().is_none());
+            assert!(repo.get_instance(tenant, id).await.unwrap().is_none());
         }
 
         for id in [ancestor, sibling, unrelated] {
-            assert!(repo.get(tenant, id).await.unwrap().is_some());
+            assert!(repo.get_instance(tenant, id).await.unwrap().is_some());
         }
 
         assert!(
-            repo.get(other_tenant, other_tenant_child)
+            repo.get_instance(other_tenant, other_tenant_child)
                 .await
                 .unwrap()
                 .is_some()
         );
-        assert!(repo.delete(tenant, parent).await.unwrap().is_none());
+
+        assert!(
+            repo.delete_instance(tenant, parent)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
+}
+
+#[tokio::test]
+async fn transactions_span_instances_and_objects() {
+    let (repo, _db, tenant, _other_tenant, _container) = fixture().await;
+    let key = CompositeKey {
+        collection_key: CollectionKey::new("tx-test").unwrap(),
+        range_key: Some(RangeKey::new("item-1").unwrap()),
+    };
+
+    let tx = repo.begin_transaction(tenant).await.unwrap();
+
+    let cancelled_instance = tx
+        .create_instance(NewPluginInstance {
+            plugin: PluginIdentity {
+                name: "example/child".parse().unwrap(),
+                version: "v1".parse().unwrap(),
+            },
+            parent: None,
+            config: serde_json::json!({ "cancelled": true }),
+        })
+        .await
+        .unwrap();
+
+    tx.put_object(
+        cancelled_instance.id,
+        Put {
+            key: key.clone(),
+            value: serde_json::json!({ "cancelled": true }),
+        },
+    )
+    .await
+    .unwrap();
+
+    tx.cancel().await.unwrap();
+
+    assert!(
+        repo.get_instance(tenant, cancelled_instance.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    assert!(
+        repo.get_object(tenant, cancelled_instance.id, key.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let tx = repo.begin_transaction(tenant).await.unwrap();
+
+    let committed_instance = tx
+        .create_instance(NewPluginInstance {
+            plugin: PluginIdentity {
+                name: "example/child".parse().unwrap(),
+                version: "v1".parse().unwrap(),
+            },
+            parent: None,
+            config: serde_json::json!({ "committed": true }),
+        })
+        .await
+        .unwrap();
+
+    tx.put_object(
+        committed_instance.id,
+        Put {
+            key: key.clone(),
+            value: serde_json::json!({ "committed": true }),
+        },
+    )
+    .await
+    .unwrap();
+
+    tx.commit().await.unwrap();
+
+    assert!(
+        repo.get_instance(tenant, committed_instance.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    assert!(
+        repo.get_object(tenant, committed_instance.id, key.clone())
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    repo.delete_instance(tenant, committed_instance.id)
+        .await
+        .unwrap();
+
+    assert!(
+        repo.get_object(tenant, committed_instance.id, key)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

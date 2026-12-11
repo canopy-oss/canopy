@@ -6,6 +6,7 @@ pub mod __private {
     #[cfg(feature = "server")]
     pub use crate::server::{decode_args, encode_response, unknown_function_error};
     pub use serde;
+    pub use serde_json;
 
     #[derive(serde::Serialize)]
     pub struct EmptyArgs {}
@@ -96,7 +97,13 @@ pub trait IntoPluginError {
 }
 
 #[cfg(feature = "server")]
+pub mod runtime;
+
+#[cfg(feature = "server")]
 mod server;
+
+#[cfg(feature = "server")]
+pub use runtime::PluginRuntimeService;
 
 #[cfg(feature = "server")]
 pub use server::RpcContext;
@@ -138,8 +145,8 @@ pub mod prelude {
 
     #[cfg(feature = "server")]
     pub use crate::{
-        CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, PluginStatus, RequestContext,
-        RpcContext, export_service,
+        CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, PluginRuntimeService,
+        PluginStatus, RequestContext, RpcContext, export_service,
     };
 
     #[cfg(feature = "web")]

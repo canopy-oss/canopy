@@ -73,3 +73,16 @@ unrelated formatting changes across the workspace.
 
 - Place traits and the structs and enums that support them directly at the
   module root (such as `lib.rs`), keeping concrete implementations in submodules.
+
+# Error handling
+
+- Use `thiserror` for structured error enums and `anyhow` for opaque error
+  payloads.
+- Keep `thiserror` variants opaque by wrapping `anyhow::Error` unless a caller
+  needs to branch on or handle a specific variant differently. Do not add a
+  separate variant for every underlying error type.
+
+# Conversions
+
+- Prefer `From` and `TryFrom` trait implementations over standalone conversion
+  helper functions whenever orphan rules allow.

@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use surrealdb::types::{RecordId, SurrealValue};
 
 use crate::{
-    plugin_instance::PluginInstanceId,
+    plugin::PluginInstanceId,
     surreal_db::SurrealClientPool,
     tenant::{
         AuthConfig, NewTenant, Tenant, TenantId, TenantOidcConfig, TenantRepository,

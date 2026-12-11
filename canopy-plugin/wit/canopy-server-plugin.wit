@@ -1,14 +1,9 @@
 package canopy:server-plugin@0.3.0;
 
-interface storage {
-    resource key {
-        constructor(init: string);
-        push: func(value: string);
-    }
-
+interface plugin-runtime-service {
     record composite-key {
-        collection-key: key,
-        range-key: option<key>,
+        collection-key: string,
+        range-key: option<string>,
     }
 
     record put {
@@ -25,8 +20,8 @@ interface storage {
     }
 
     record range-filter {
-        start: option<key>,
-        end: option<key>,
+        start: option<string>,
+        end: option<string>,
     }
 
     enum direction {
@@ -35,28 +30,53 @@ interface storage {
     }
 
     record query {
-        collection-key: key,
+        collection-key: string,
         range: option<range-filter>,
         limit: u64,
         direction: direction,
     }
 
-    variant object-repository-error {
+    record plugin-identity {
+        name: string,
+        version: string,
+    }
+
+    record new-plugin-instance {
+        plugin: plugin-identity,
+        config: string,
+    }
+
+    record plugin-instance {
+        id: string,
+        plugin: plugin-identity,
+        parent: option<string>,
+        config: string,
+        created-at: string,
+        updated-at: string,
+    }
+
+    variant runtime-error {
+        invalid-argument(string),
         engine(string),
     }
 
-    put-object: async func(object: put) -> result<object, object-repository-error>;
-    get-object: async func(key: composite-key) -> result<option<object>, object-repository-error>;
-    query-objects: async func(query: query) -> result<list<object>, object-repository-error>;
-    delete: async func(key: composite-key) -> result<option<object>, object-repository-error>;
+    put-object: async func(object: put) -> result<object, runtime-error>;
+    get-object: async func(key: composite-key) -> result<option<object>, runtime-error>;
+    query-objects: async func(query: query) -> result<list<object>, runtime-error>;
+    delete-object: async func(key: composite-key) -> result<option<object>, runtime-error>;
+
+    create-instance: async func(instance: new-plugin-instance) -> result<plugin-instance, runtime-error>;
+    get-instance: async func(id: string) -> result<option<plugin-instance>, runtime-error>;
+    delete-instance: async func(id: string) -> result<option<plugin-instance>, runtime-error>;
 }
 
 interface server-plugin-runtime {
-    /// Host-supplied UUIDs for the authenticated caller and selected plugin instance.
+    /// Host-supplied UUIDs and JSON configuration for the authenticated caller and selected plugin instance.
     record request-context {
         tenant-id: string,
         user-id: string,
         instance-id: string,
+        config: string,
     }
 
     /// Event returned by a plugin invocation. The payload is JSON.
@@ -89,5 +109,5 @@ interface server-plugin-runtime {
 
 world canopy-server-plugin {
     export server-plugin-runtime;
-    import storage;
+    import plugin-runtime-service;
 }

@@ -2,25 +2,47 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     IntoPluginError, IntoPluginStatus, InvokeResponse, PluginError, PluginEvent, PluginStatus,
-    RequestContext, RpcCode, RpcError, canopy::server_plugin::storage::ObjectRepositoryError,
+    RequestContext, RpcCode, RpcError, runtime::PluginRuntimeService,
 };
 
-/// Context passed to server RPC handlers for reading caller metadata and emitting events.
-pub struct RpcContext {
+/// Context passed to server RPC handlers for reading caller metadata, configuration, accessing runtime services, and emitting events.
+pub struct RpcContext<C = serde_json::Value> {
     request: RequestContext,
+    config: C,
     events: Vec<PluginEvent>,
+    runtime: PluginRuntimeService,
 }
 
-impl RpcContext {
-    pub fn new(request: RequestContext) -> Self {
-        Self {
-            request,
-            events: Vec::new(),
-        }
-    }
+impl<C: DeserializeOwned> TryFrom<RequestContext> for RpcContext<C> {
+    type Error = PluginError;
 
+    fn try_from(request: RequestContext) -> Result<Self, Self::Error> {
+        let config = serde_json::from_str(&request.config).map_err(|error| {
+            PluginError::RuntimeError(format!("invalid plugin configuration: {error}"))
+        })?;
+
+        Ok(Self {
+            request,
+            config,
+            events: Vec::new(),
+            runtime: PluginRuntimeService::new(),
+        })
+    }
+}
+
+impl<C> RpcContext<C> {
     pub fn request(&self) -> &RequestContext {
         &self.request
+    }
+
+    /// Return the host runtime service for storage and child plugin instance operations.
+    pub fn runtime(&self) -> &PluginRuntimeService {
+        &self.runtime
+    }
+
+    /// Return the deserialized plugin instance configuration.
+    pub fn config(&self) -> &C {
+        &self.config
     }
 
     /// Buffer a JSON event to be published if the handler returns `Ok`.
@@ -41,12 +63,6 @@ impl RpcContext {
 
     pub fn into_events(self) -> Vec<PluginEvent> {
         self.events
-    }
-}
-
-impl<E> From<ObjectRepositoryError> for RpcError<E> {
-    fn from(error: ObjectRepositoryError) -> Self {
-        Self::Other(anyhow::anyhow!("Storage operation failed: {error:?}"))
     }
 }
 

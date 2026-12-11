@@ -2,9 +2,46 @@ use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{
-    FnArg, GenericArgument, Ident, ItemTrait, Pat, PathArguments, ReturnType, TraitItem,
-    TraitItemFn, Type, parse_macro_input,
+    FnArg, GenericArgument, Ident, ItemTrait, Pat, PathArguments, ReturnType, Token, TraitItem,
+    TraitItemFn, Type, parse::Parse, parse_macro_input,
 };
+
+struct ServiceArgs {
+    config: Option<Type>,
+}
+
+impl Parse for ServiceArgs {
+    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        if input.is_empty() {
+            return Ok(Self { config: None });
+        }
+
+        let ident: Ident = input.parse()?;
+
+        if ident != "config" {
+            return Err(syn::Error::new_spanned(
+                ident,
+                "expected `config = Type` in #[canopy_plugin::service(...)]",
+            ));
+        }
+
+        input.parse::<Token![=]>()?;
+
+        let config: Type = input.parse()?;
+
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+        }
+
+        if !input.is_empty() {
+            return Err(input.error("unexpected token in #[canopy_plugin::service(...)]"));
+        }
+
+        Ok(Self {
+            config: Some(config),
+        })
+    }
+}
 
 enum MethodReturnKind {
     Infallible(Box<Type>),
@@ -25,27 +62,24 @@ struct ParsedMethod {
 }
 
 pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
-    if !attr.is_empty() {
-        return syn::Error::new_spanned(
-            proc_macro2::TokenStream::from(attr),
-            "#[canopy_plugin::service] does not accept arguments",
-        )
-        .to_compile_error()
-        .into();
-    }
-
+    let args = parse_macro_input!(attr as ServiceArgs);
     let trait_item = parse_macro_input!(item as ItemTrait);
 
-    match expand_inner(&trait_item) {
+    match expand_inner(&args, &trait_item) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
 }
 
-fn expand_inner(trait_item: &ItemTrait) -> syn::Result<TokenStream2> {
+fn expand_inner(args: &ServiceArgs, trait_item: &ItemTrait) -> syn::Result<TokenStream2> {
     let vis = &trait_item.vis;
     let trait_ident = &trait_item.ident;
     let client_ident = format_ident!("{trait_ident}Client");
+
+    let config_ty = match &args.config {
+        Some(ty) => quote! { #ty },
+        None => quote! { ::canopy_plugin::__private::serde_json::Value },
+    };
 
     let mut methods = Vec::new();
 
@@ -117,7 +151,7 @@ fn expand_inner(trait_item: &ItemTrait) -> syn::Result<TokenStream2> {
                 .collect();
 
             quote! {
-                async fn #ident(ctx: &mut ::canopy_plugin::RpcContext #(#params)*) -> #ret_ty;
+                async fn #ident(ctx: &mut ::canopy_plugin::RpcContext<#config_ty> #(#params)*) -> #ret_ty;
             }
         })
         .collect();
@@ -218,7 +252,7 @@ fn expand_inner(trait_item: &ItemTrait) -> syn::Result<TokenStream2> {
                 name: ::std::string::String,
                 args: ::std::string::String,
             ) -> ::std::result::Result<::canopy_plugin::InvokeResponse, ::canopy_plugin::PluginError> {
-                let mut ctx = ::canopy_plugin::RpcContext::new(request_context);
+                let mut ctx = <::canopy_plugin::RpcContext<#config_ty> as ::std::convert::TryFrom<_>>::try_from(request_context)?;
 
                 match name.as_str() {
                     #(#dispatch_arms)*

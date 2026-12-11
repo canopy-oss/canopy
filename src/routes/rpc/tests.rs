@@ -1,6 +1,5 @@
 use std::{path::PathBuf, process::Command, sync::Arc, sync::OnceLock};
 
-use async_trait::async_trait;
 use axum::{
     Extension, Router,
     body::Body,
@@ -9,9 +8,8 @@ use axum::{
 use canopy_plugin_cache::MockPluginCache;
 use canopy_protocol::rpc::{PluginStatus, RpcCode};
 use canopy_server_event_bus::MockEventBus;
-use canopy_server_repositories::{
-    object_store::{CompositeKey, Object, ObjectRepository, ObjectRepositoryError, Put, Query},
-    plugin_instance::MockPluginInstanceRepository,
+use canopy_server_repositories::plugin::{
+    MockPluginRepository, MockPluginRepositoryTransaction, PluginRepositoryTransaction,
 };
 use canopy_services::auth::{SessionTokenConfig, SessionTokenIssuer};
 use http_body_util::BodyExt;
@@ -28,28 +26,6 @@ const PUBLIC_KEY: &[u8] =
     include_bytes!("../../../canopy-services/src/auth/testdata/session_public.pem");
 
 const USER_ID: Uuid = Uuid::from_u128(4);
-
-struct UnusedObjects;
-
-#[async_trait]
-impl ObjectRepository for UnusedObjects {
-    async fn put(&self, _: &str, _: Put) -> Result<Object, ObjectRepositoryError> {
-        unreachable!()
-    }
-    async fn get(&self, _: &str, _: CompositeKey) -> Result<Option<Object>, ObjectRepositoryError> {
-        unreachable!()
-    }
-    async fn query(&self, _: &str, _: Query) -> Result<Vec<Object>, ObjectRepositoryError> {
-        unreachable!()
-    }
-    async fn delete(
-        &self,
-        _: &str,
-        _: CompositeKey,
-    ) -> Result<Option<Object>, ObjectRepositoryError> {
-        unreachable!()
-    }
-}
 
 fn component() -> &'static Vec<u8> {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
@@ -100,7 +76,7 @@ fn component() -> &'static Vec<u8> {
     })
 }
 
-fn app(instances: MockPluginInstanceRepository, cache: MockPluginCache) -> Router {
+fn app(plugins: MockPluginRepository, cache: MockPluginCache) -> Router {
     let issuer = SessionTokenIssuer::new(
         SessionTokenConfig {
             issuer: "https://canopy.example".into(),
@@ -114,9 +90,8 @@ fn app(instances: MockPluginInstanceRepository, cache: MockPluginCache) -> Route
     .unwrap();
 
     let rpc = PluginService::new(
-        Arc::new(instances),
+        Arc::new(plugins),
         Arc::new(cache),
-        Arc::new(UnusedObjects),
         Arc::new(MockEventBus::new()),
     )
     .unwrap();
@@ -190,10 +165,10 @@ async fn call(
     (status, headers, bytes)
 }
 
-fn instances() -> MockPluginInstanceRepository {
-    let mut instances = MockPluginInstanceRepository::new();
+fn instances() -> MockPluginRepository {
+    let mut plugins = MockPluginRepository::new();
 
-    instances.expect_get().returning(|tenant_id, id| {
+    plugins.expect_get_instance().returning(|tenant_id, id| {
         Ok(Some(
             serde_json::from_value(json!({
                 "id": id,
@@ -210,12 +185,20 @@ fn instances() -> MockPluginInstanceRepository {
         ))
     });
 
-    instances
+    plugins.expect_begin_transaction().returning(|_| {
+        let mut tx = MockPluginRepositoryTransaction::new();
+        tx.expect_commit().returning(|| Ok(()));
+        tx.expect_cancel().returning(|| Ok(()));
+
+        Ok(Box::new(tx) as Box<dyn PluginRepositoryTransaction>)
+    });
+
+    plugins
 }
 
 #[tokio::test]
 async fn requires_authentication_and_valid_instance_before_repository_access() {
-    let app = app(MockPluginInstanceRepository::new(), MockPluginCache::new());
+    let app = app(MockPluginRepository::new(), MockPluginCache::new());
 
     let (status, _, _) = call(
         app.clone(),
@@ -332,9 +315,9 @@ async fn authenticated_rpc_sets_status_headers_and_preserves_payloads() {
 
 #[tokio::test]
 async fn unknown_instances_and_private_engine_errors_are_mapped_to_http_errors() {
-    let mut missing = MockPluginInstanceRepository::new();
+    let mut missing = MockPluginRepository::new();
 
-    missing.expect_get().returning(|_, _| Ok(None));
+    missing.expect_get_instance().returning(|_, _| Ok(None));
 
     let (status, _, _) = call(
         app(missing, MockPluginCache::new()),

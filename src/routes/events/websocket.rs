@@ -251,7 +251,7 @@ impl Transport for WebSocketTransport {
 mod tests {
     use std::task::{Context, Poll};
 
-    use canopy_server_repositories::plugin_instance::PluginInstanceId;
+    use canopy_server_repositories::plugin::PluginInstanceId;
     use canopy_services::events::{Event, EventSource};
     use serde_json::{Value, json};
     use uuid::Uuid;

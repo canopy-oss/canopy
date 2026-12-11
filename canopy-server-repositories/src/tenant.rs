@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub use canopy_protocol::TenantId;
 
-use crate::plugin_instance::PluginInstanceId;
+use crate::plugin::PluginInstanceId;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantOidcConfig {

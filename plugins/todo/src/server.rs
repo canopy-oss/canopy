@@ -1,7 +1,7 @@
-use canopy_plugin::canopy::server_plugin::storage::{
-    self, CompositeKey, Direction, Key, Object, Put, Query,
-};
 use canopy_plugin::prelude::*;
+use canopy_plugin::runtime::{
+    CollectionKey, CompositeKey, Direction, ObjectQuery, RangeKey, StoredObject,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{Todo, TodoApi, TodoError};
@@ -15,11 +15,8 @@ struct Value {
     completed: bool,
 }
 
-fn collection() -> Key {
-    let key = Key::new("canopy");
-    key.push("todo");
-
-    key
+fn collection() -> CollectionKey {
+    CollectionKey::new("tasks").expect("static collection key")
 }
 
 fn key(id: &str) -> RpcResult<CompositeKey, TodoError> {
@@ -32,34 +29,26 @@ fn key(id: &str) -> RpcResult<CompositeKey, TodoError> {
         return Err(TodoError::InvalidTaskId.into());
     }
 
-    Ok(CompositeKey {
-        collection_key: collection(),
-        range_key: Some(Key::new(id)),
-    })
+    Ok(CompositeKey::new(collection(), Some(RangeKey::new(id)?)))
 }
 
-fn task(object: Object) -> RpcResult<Todo, TodoError> {
-    let value: Value = serde_json::from_str(&object.value)?;
-
-    Ok(Todo {
-        id: value.id,
-        title: value.title,
-        completed: value.completed,
-        revision: object.revision,
-        created_at: object.created_at,
-        updated_at: object.updated_at,
-    })
+impl From<StoredObject<Value>> for Todo {
+    fn from(object: StoredObject<Value>) -> Self {
+        Self {
+            id: object.value.id,
+            title: object.value.title,
+            completed: object.value.completed,
+            revision: object.revision,
+            created_at: object.created_at.to_rfc3339(),
+            updated_at: object.updated_at.map(|time| time.to_rfc3339()),
+        }
+    }
 }
 
-async fn put(value: Value) -> RpcResult<Todo, TodoError> {
-    let object = Put {
-        key: key(&value.id)?,
-        value: serde_json::to_string(&value)?,
-    };
+async fn put(runtime: &PluginRuntimeService, value: Value) -> RpcResult<Todo, TodoError> {
+    let object = runtime.put_object(key(&value.id)?, &value).await?;
 
-    let object = storage::put_object(object).await?;
-
-    task(object)
+    Ok(object.into())
 }
 
 impl TodoApi for TodoPlugin {
@@ -70,15 +59,20 @@ impl TodoApi for TodoPlugin {
             return Err(TodoError::InvalidTitle.into());
         }
 
-        if storage::get_object(key(&id)?).await?.is_some() {
+        let runtime = ctx.runtime();
+
+        if runtime.get_object::<Value>(key(&id)?).await?.is_some() {
             return Err(TodoError::AlreadyExists.into());
         }
 
-        let todo = put(Value {
-            id,
-            title: title.into(),
-            completed: false,
-        })
+        let todo = put(
+            runtime,
+            Value {
+                id,
+                title: title.into(),
+                completed: false,
+            },
+        )
         .await?;
 
         ctx.emit("todo.created", &todo)?;
@@ -86,14 +80,14 @@ impl TodoApi for TodoPlugin {
         Ok(todo)
     }
 
-    async fn get(_ctx: &mut RpcContext, id: String) -> RpcResult<Option<Todo>, TodoError> {
-        let object = storage::get_object(key(&id)?).await?;
+    async fn get(ctx: &mut RpcContext, id: String) -> RpcResult<Option<Todo>, TodoError> {
+        let object = ctx.runtime().get_object::<Value>(key(&id)?).await?;
 
-        object.map(task).transpose()
+        Ok(object.map(Into::into))
     }
 
     async fn list(
-        _ctx: &mut RpcContext,
+        ctx: &mut RpcContext,
         limit: u64,
         descending: bool,
     ) -> RpcResult<Vec<Todo>, TodoError> {
@@ -101,20 +95,21 @@ impl TodoApi for TodoPlugin {
             return Err(TodoError::InvalidLimit.into());
         }
 
-        let query = Query {
-            collection_key: collection(),
-            range: None,
-            limit,
-            direction: if descending {
-                Direction::Desc
-            } else {
-                Direction::Asc
-            },
-        };
+        let objects = ctx
+            .runtime()
+            .query_objects::<Value>(ObjectQuery {
+                collection_key: collection(),
+                range: None,
+                limit,
+                direction: if descending {
+                    Direction::Desc
+                } else {
+                    Direction::Asc
+                },
+            })
+            .await?;
 
-        let objects = storage::query_objects(query).await?;
-
-        objects.into_iter().map(task).collect()
+        Ok(objects.into_iter().map(Into::into).collect())
     }
 
     async fn complete(
@@ -122,14 +117,17 @@ impl TodoApi for TodoPlugin {
         id: String,
         completed: bool,
     ) -> RpcResult<Todo, TodoError> {
-        let object = storage::get_object(key(&id)?)
-            .await?
-            .ok_or(TodoError::NotFound)?;
+        let runtime = ctx.runtime();
 
-        let mut value: Value = serde_json::from_str(&object.value)?;
+        let mut value = runtime
+            .get_object::<Value>(key(&id)?)
+            .await?
+            .ok_or(TodoError::NotFound)?
+            .value;
+
         value.completed = completed;
 
-        let todo = put(value).await?;
+        let todo = put(runtime, value).await?;
 
         ctx.emit("todo.updated", &todo)?;
 
@@ -137,8 +135,11 @@ impl TodoApi for TodoPlugin {
     }
 
     async fn delete(ctx: &mut RpcContext, id: String) -> RpcResult<Option<Todo>, TodoError> {
-        let object = storage::delete(key(&id)?).await?;
-        let todo = object.map(task).transpose()?;
+        let todo = ctx
+            .runtime()
+            .delete_object::<Value>(key(&id)?)
+            .await?
+            .map(Into::into);
 
         if let Some(todo) = &todo {
             ctx.emit("todo.deleted", todo)?;

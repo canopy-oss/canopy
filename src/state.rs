@@ -5,9 +5,8 @@ use canopy_plugin_cache::{
 use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
 use canopy_server_event_bus::{InMemoryEventBusConfig, LocalEventBus};
 use canopy_server_repositories::surreal_db::{
-    Config as SurrealConfig, SurrealClientPool, object_store::SurrealObjectRepository,
-    pending_login::SurrealPendingLoginRepository, plugin_instance::SurrealPluginInstanceRepository,
-    tenant::SurrealTenantRepository, user::SurrealUserRepository,
+    Config as SurrealConfig, SurrealClientPool, pending_login::SurrealPendingLoginRepository,
+    plugin::SurrealPluginRepository, tenant::SurrealTenantRepository, user::SurrealUserRepository,
 };
 use canopy_services::{
     auth::{AuthService, SessionTokenIssuer, SessionTokenVerifier},
@@ -86,7 +85,7 @@ impl AppState {
 
         let user_repository = Arc::new(SurrealUserRepository::new(client.clone()));
         let tenant_repository = Arc::new(SurrealTenantRepository::new(client.clone()));
-        let plugin_instances = Arc::new(SurrealPluginInstanceRepository::new(client.clone()));
+        let plugin_repository = Arc::new(SurrealPluginRepository::new(client.clone()));
 
         let events_bus = Arc::new(LocalEventBus::new(InMemoryEventBusConfig::default()));
 
@@ -95,7 +94,7 @@ impl AppState {
         let mut auth = AuthService::new(
             user_repository.clone(),
             tenant_repository.clone(),
-            Arc::new(SurrealPendingLoginRepository::new(client.clone())),
+            Arc::new(SurrealPendingLoginRepository::new(client)),
             Arc::new(session_tokens),
         );
 
@@ -103,19 +102,16 @@ impl AppState {
             auth = auth.with_insecure_loopback_for_development();
         }
 
-        let objects = Arc::new(SurrealObjectRepository::new(client));
-
         let rpc = Arc::new(PluginRpcService::new(
-            plugin_instances.clone(),
+            plugin_repository.clone(),
             plugins.clone(),
-            objects,
             events_bus.clone(),
         )?);
 
         let bootstrap = Arc::new(BootstrapService::new(
             user_repository,
             tenant_repository,
-            plugin_instances,
+            plugin_repository,
         ));
 
         tracing::info!("connected to object repository at {url}");

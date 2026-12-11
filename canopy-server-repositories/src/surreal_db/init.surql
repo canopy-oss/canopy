@@ -4,9 +4,12 @@
 
 DEFINE TABLE IF NOT EXISTS object SCHEMALESS;
 
--- Collection and range keys
-DEFINE FIELD IF NOT EXISTS collection_key ON object TYPE string;
-DEFINE FIELD IF NOT EXISTS range_key ON object TYPE option<string>;
+-- Owning plugin instance, collection, and range keys
+DEFINE FIELD IF NOT EXISTS plugin_instance ON object TYPE record<plugin_instance>;
+DEFINE FIELD IF NOT EXISTS collection_key ON object TYPE string
+    ASSERT string::len($value) > 0;
+DEFINE FIELD IF NOT EXISTS range_key ON object TYPE option<string>
+    ASSERT $value = NONE OR string::len($value) > 0;
 
 -- Timestamps and revision
 DEFINE FIELD IF NOT EXISTS created_at ON object
@@ -22,10 +25,10 @@ DEFINE FIELD IF NOT EXISTS revision ON object
     TYPE int
     VALUE ($before ?? 0) + 1;
 
--- Unique object identity
+-- Unique object identity per plugin instance
 DEFINE INDEX IF NOT EXISTS object_pk_sk
     ON object
-    FIELDS collection_key, range_key
+    FIELDS plugin_instance, collection_key, range_key
     UNIQUE;
 
 --
@@ -50,6 +53,11 @@ DEFINE INDEX IF NOT EXISTS plugin_instance_parent ON plugin_instance FIELDS pare
 DEFINE EVENT IF NOT EXISTS plugin_instance_delete_children ON plugin_instance
     WHEN $event = "DELETE"
     THEN (DELETE plugin_instance WHERE parent = $before.id);
+
+-- Delete objects owned by a removed plugin instance in the same transaction.
+DEFINE EVENT IF NOT EXISTS plugin_instance_delete_objects ON plugin_instance
+    WHEN $event = "DELETE"
+    THEN (DELETE object WHERE plugin_instance = $before.id);
 
 --
 -- User repository

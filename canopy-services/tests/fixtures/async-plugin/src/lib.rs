@@ -1,4 +1,6 @@
-use canopy_plugin::canopy::server_plugin::storage::{self, CompositeKey, Key};
+use canopy_plugin::canopy::server_plugin::plugin_runtime_service::{
+    self, CompositeKey, NewPluginInstance, PluginIdentity, Put,
+};
 use canopy_plugin::{
     CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, PluginStatus, RequestContext,
 };
@@ -24,19 +26,22 @@ impl CanopyServerPlugin for Plugin {
                 r#"{{"tenant_id":"{}","user_id":"{}","instance_id":"{}"}}"#,
                 context.tenant_id, context.user_id, context.instance_id,
             )),
+            "config" => ok(context.config),
             "concurrent" | "tenant" => {
                 let first = CompositeKey {
-                    collection_key: Key::new("first"),
+                    collection_key: "first".into(),
                     range_key: None,
                 };
 
                 let second = CompositeKey {
-                    collection_key: Key::new("second"),
+                    collection_key: "second".into(),
                     range_key: None,
                 };
 
-                let (first, second) =
-                    futures::join!(storage::get_object(first), storage::get_object(second));
+                let (first, second) = futures::join!(
+                    plugin_runtime_service::get_object(first),
+                    plugin_runtime_service::get_object(second),
+                );
 
                 let first =
                     first.map_err(|error| PluginError::RuntimeError(format!("{error:?}")))?;
@@ -51,8 +56,8 @@ impl CanopyServerPlugin for Plugin {
                 }
 
                 let (first, second) = futures::join!(
-                    storage::get_object(first.unwrap().key),
-                    storage::get_object(second.unwrap().key),
+                    plugin_runtime_service::get_object(first.unwrap().key),
+                    plugin_runtime_service::get_object(second.unwrap().key),
                 );
 
                 assert_eq!(first.unwrap().unwrap().revision, 1);
@@ -87,6 +92,47 @@ impl CanopyServerPlugin for Plugin {
                     payload: "{}".into(),
                 }],
             }),
+            "manage-child" => {
+                let created = plugin_runtime_service::create_instance(NewPluginInstance {
+                    plugin: PluginIdentity {
+                        name: "example/child".into(),
+                        version: "1.0.0".into(),
+                    },
+                    config: r#"{"enabled":true}"#.into(),
+                })
+                .await
+                .map_err(|error| PluginError::RuntimeError(format!("{error:?}")))?;
+
+                let fetched = plugin_runtime_service::get_instance(created.id.clone())
+                    .await
+                    .map_err(|error| PluginError::RuntimeError(format!("{error:?}")))?
+                    .expect("created child instance");
+
+                assert_eq!(fetched.id, created.id);
+                assert_eq!(
+                    fetched.parent.as_deref(),
+                    Some(context.instance_id.as_str())
+                );
+
+                plugin_runtime_service::put_object(Put {
+                    key: CompositeKey {
+                        collection_key: "children".into(),
+                        range_key: Some(created.id.clone()),
+                    },
+                    value: r#"{"active":true}"#.into(),
+                })
+                .await
+                .map_err(|error| PluginError::RuntimeError(format!("{error:?}")))?;
+
+                let deleted = plugin_runtime_service::delete_instance(created.id.clone())
+                    .await
+                    .map_err(|error| PluginError::RuntimeError(format!("{error:?}")))?
+                    .expect("deleted child instance");
+
+                assert_eq!(deleted.id, created.id);
+
+                ok(format!(r#"{{"child_id":"{}"}}"#, created.id))
+            }
             _ => Err(PluginError::Status(PluginStatus {
                 code: 12,
                 message: format!("unknown function: {name}"),

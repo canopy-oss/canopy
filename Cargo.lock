@@ -851,6 +851,7 @@ dependencies = [
  "anyhow",
  "async-compression",
  "async-trait",
+ "canopy-protocol",
  "futures",
  "mockall",
  "oci-client",
@@ -868,6 +869,7 @@ name = "canopy-protocol"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "serde",
  "serde_json",
  "surrealdb-types",
