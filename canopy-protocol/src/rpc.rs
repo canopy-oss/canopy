@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::events::HostBusEvent;
+
 /// Standard gRPC status codes (`0..=16`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,6 +162,22 @@ pub struct RpcRequest {
     pub data: Value,
 }
 
+/// Message sent from a plugin to the host over its message port.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum PluginMessage {
+    RpcRequest(RpcRequest),
+    Close,
+}
+
+/// Message sent from the host to a plugin over its message port.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum HostMessage {
+    RpcResponse(RpcResponse),
+    BusEvent(HostBusEvent),
+}
+
 /// Envelope sent back to a plugin over its host bridge channel.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RpcResponse {
@@ -280,6 +298,57 @@ mod tests {
         assert!(matches!(
             mismatched.decode::<String>(request_id),
             Err(RpcError::Other(_))
+        ));
+    }
+
+    #[test]
+    fn plugin_and_host_port_messages_round_trip() {
+        let request_id = Uuid::from_u128(7);
+
+        let rpc_msg = PluginMessage::RpcRequest(RpcRequest {
+            request_id,
+            function: "list".into(),
+            data: serde_json::json!({ "limit": 10 }),
+        });
+
+        let rpc_json = serde_json::to_string(&rpc_msg).unwrap();
+        let decoded_rpc: PluginMessage = serde_json::from_str(&rpc_json).unwrap();
+
+        assert!(matches!(
+            decoded_rpc,
+            PluginMessage::RpcRequest(req) if req.request_id == request_id && req.function == "list"
+        ));
+
+        let close_json = serde_json::to_string(&PluginMessage::Close).unwrap();
+
+        assert!(matches!(
+            serde_json::from_str::<PluginMessage>(&close_json).unwrap(),
+            PluginMessage::Close
+        ));
+
+        let bus_msg = HostMessage::BusEvent(HostBusEvent::HostLinkStateChange {
+            state: crate::events::HostLinkState::Connected,
+        });
+
+        let bus_json = serde_json::to_string(&bus_msg).unwrap();
+
+        assert!(matches!(
+            serde_json::from_str::<HostMessage>(&bus_json).unwrap(),
+            HostMessage::BusEvent(HostBusEvent::HostLinkStateChange {
+                state: crate::events::HostLinkState::Connected,
+            })
+        ));
+
+        let resp_msg = HostMessage::RpcResponse(RpcResponse {
+            request_id,
+            result: Ok(serde_json::json!("ok")),
+        });
+
+        let resp_json = serde_json::to_string(&resp_msg).unwrap();
+
+        assert!(matches!(
+            serde_json::from_str::<HostMessage>(&resp_json).unwrap(),
+            HostMessage::RpcResponse(resp) if resp.request_id == request_id
         ));
     }
 }

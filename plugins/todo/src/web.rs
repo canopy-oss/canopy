@@ -1,7 +1,85 @@
+use std::collections::BTreeMap;
+
 use canopy_plugin::prelude::*;
 use dioxus::prelude::*;
 
-use crate::protocol::{Todo, TodoApiClient, TodoError};
+use crate::protocol::{Todo, TodoApiClient, TodoError, TodoEvent};
+
+#[derive(Clone, Default)]
+struct TodoList {
+    items: BTreeMap<String, Todo>,
+    selected_id: Option<String>,
+}
+
+impl From<Vec<Todo>> for TodoList {
+    fn from(todos: Vec<Todo>) -> Self {
+        let items = todos
+            .into_iter()
+            .map(|todo| (todo.id.clone(), todo))
+            .collect();
+
+        Self {
+            items,
+            selected_id: None,
+        }
+    }
+}
+
+impl TodoList {
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn selected(&self) -> Option<&Todo> {
+        self.selected_id
+            .as_deref()
+            .and_then(|id| self.items.get(id))
+    }
+
+    fn select(&mut self, todo: Option<Todo>) {
+        match todo {
+            Some(todo) => {
+                self.selected_id = Some(todo.id.clone());
+                self.upsert(todo);
+            }
+            None => self.selected_id = None,
+        }
+    }
+
+    fn upsert(&mut self, todo: Todo) {
+        let should_insert = self
+            .items
+            .get(&todo.id)
+            .is_none_or(|existing| todo.revision >= existing.revision);
+
+        if should_insert {
+            self.items.insert(todo.id.clone(), todo);
+        }
+    }
+
+    fn remove(&mut self, id: &str) {
+        self.items.remove(id);
+
+        if self.selected_id.as_deref() == Some(id) {
+            self.selected_id = None;
+        }
+    }
+
+    fn apply_event(&mut self, event: TodoEvent) {
+        match event {
+            TodoEvent::Created(todo) | TodoEvent::Updated(todo) => self.upsert(todo),
+            TodoEvent::Deleted(todo) => self.remove(&todo.id),
+        }
+    }
+
+    fn ordered(&self, descending: bool) -> Vec<Todo> {
+        if descending {
+            self.items.values().rev().cloned().collect()
+        } else {
+            self.items.values().cloned().collect()
+        }
+    }
+}
 
 #[component]
 pub fn App() -> Element {
@@ -10,23 +88,43 @@ pub fn App() -> Element {
     let mut descending = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    let mut selected = use_signal(|| None::<Todo>);
-    let query_client = client.clone();
+    let mut tasks = use_signal(|| None::<Result<TodoList, String>>);
 
-    let mut tasks = use_resource(move || {
-        let client = query_client.clone();
+    let fetch_client = client.clone();
+
+    use_on_host_link_change(move |state| {
         let descending = descending();
 
-        async move {
-            client
+        if state != HostLinkState::Connected {
+            return;
+        }
+
+        let client = fetch_client.clone();
+
+        spawn(async move {
+            let result = client
                 .list(100, descending)
                 .await
-                .map_err(|error| error.to_string())
+                .map(TodoList::from)
+                .map_err(|error| error.to_string());
+
+            tasks.set(Some(result));
+        });
+    });
+
+    use_events::<TodoEvent>(move |event| {
+        if let Some(Ok(list)) = tasks.write().as_mut() {
+            list.apply_event(event);
         }
     });
 
     let result = tasks.read().clone();
+    let selected = result
+        .as_ref()
+        .and_then(|res| res.as_ref().ok())
+        .and_then(|list| list.selected().cloned());
     let create_client = client.clone();
+    let refresh_client = client.clone();
 
     rsx! {
         style { {include_str!("style.css")} }
@@ -52,13 +150,7 @@ pub fn App() -> Element {
                         error.set(None);
 
                         match client.create(uuid::Uuid::new_v4().to_string(), value).await {
-                            Ok(todo) => {
-                                title.set(String::new());
-
-                                if let Some(Ok(items)) = tasks.write().as_mut() {
-                                    items.push(todo);
-                                }
-                            }
+                            Ok(_) => title.set(String::new()),
                             Err(err) => error.set(Some(err.to_string())),
                         }
 
@@ -83,110 +175,124 @@ pub fn App() -> Element {
                             option { value: "asc", "ID ascending" }
                             option { value: "desc", "ID descending" }
                         }
-                        button { class: "secondary", disabled: busy(), onclick: move |_| tasks.restart(), "Refresh" }
+                        button {
+                            class: "secondary",
+                            disabled: busy(),
+                            onclick: move |_| {
+                                let client = refresh_client.clone();
+                                let descending = descending();
+
+                                async move {
+                                    let result = client
+                                        .list(100, descending)
+                                        .await
+                                        .map(TodoList::from)
+                                        .map_err(|error| error.to_string());
+
+                                    tasks.set(Some(result));
+                                }
+                            },
+                            "Refresh"
+                        }
                     }
                 }
                 if let Some(message) = error() { p { class: "error", role: "alert", "{message}" } }
                 match result {
                     None => rsx! { p { class: "empty", role: "status", "Loading your tasks…" } },
                     Some(Err(message)) => rsx! { p { class: "error", role: "alert", "Couldn’t load tasks: {message}" } },
-                    Some(Ok(items)) if items.is_empty() => rsx! { div { class: "empty",
+                    Some(Ok(list)) if list.is_empty() => rsx! { div { class: "empty",
                         h3 { "A clear slate." }
                         p { "Add your first task above. It will still be here after a refresh." }
                     } },
-                    Some(Ok(items)) => rsx! {
-                        p { class: "count", "{items.len()} tasks · showing up to 100" }
-                        ul {
-                            for task in items {
-                                {
-                                    let toggle_client = client.clone();
-                                    let delete_client = client.clone();
-                                    let read_client = client.clone();
-                                    let toggle_id = task.id.clone();
-                                    let delete_id = task.id.clone();
-                                    let read_id = task.id.clone();
-                                    let completed = task.completed;
+                    Some(Ok(list)) => {
+                        let ordered = list.ordered(descending());
 
-                                    rsx! { li { key: "{task.id}",
-                                        input { r#type: "checkbox", aria_label: "Complete {task.title}", checked: completed, disabled: busy(),
-                                            onchange: move |_| {
-                                                let client = toggle_client.clone();
-                                                let id = toggle_id.clone();
+                        rsx! {
+                            p { class: "count", "{ordered.len()} tasks · showing up to 100" }
+                            ul {
+                                for task in ordered {
+                                    {
+                                        let toggle_client = client.clone();
+                                        let delete_client = client.clone();
+                                        let read_client = client.clone();
+                                        let toggle_id = task.id.clone();
+                                        let delete_id = task.id.clone();
+                                        let read_id = task.id.clone();
+                                        let completed = task.completed;
 
-                                                async move {
-                                                    busy.set(true);
-                                                    error.set(None);
+                                        rsx! { li { key: "{task.id}",
+                                            input { r#type: "checkbox", aria_label: "Complete {task.title}", checked: completed, disabled: busy(),
+                                                onchange: move |_| {
+                                                    let client = toggle_client.clone();
+                                                    let id = toggle_id.clone();
 
-                                                    match client.complete(id.clone(), !completed).await {
-                                                        Ok(updated) => {
-                                                            if let Some(Ok(items)) = tasks.write().as_mut()
-                                                                && let Some(item) = items.iter_mut().find(|item| item.id == updated.id)
-                                                            {
-                                                                *item = updated;
+                                                    async move {
+                                                        busy.set(true);
+                                                        error.set(None);
+
+                                                        match client.complete(id.clone(), !completed).await {
+                                                            Ok(_) => {}
+                                                            Err(RpcError::Plugin(TodoError::NotFound)) => {
+                                                                if let Some(Ok(list)) = tasks.write().as_mut() {
+                                                                    list.remove(&id);
+                                                                }
+
+                                                                error.set(Some(TodoError::NotFound.to_string()));
                                                             }
+                                                            Err(err) => error.set(Some(err.to_string())),
                                                         }
-                                                        Err(RpcError::Plugin(TodoError::NotFound)) => {
-                                                            if let Some(Ok(items)) = tasks.write().as_mut() {
-                                                                items.retain(|item| item.id != id);
+
+                                                        busy.set(false);
+                                                    }
+                                                },
+                                            }
+                                            div { class: "task-text",
+                                                span { class: if completed { "done" } else { "" }, "{task.title}" }
+                                                small { "Revision {task.revision}" }
+                                            }
+                                            button { class: "secondary", disabled: busy(),
+                                                onclick: move |_| {
+                                                    let client = read_client.clone();
+                                                    let id = read_id.clone();
+
+                                                    async move {
+                                                        match client.get(id).await {
+                                                            Ok(task) => {
+                                                                if let Some(Ok(list)) = tasks.write().as_mut() {
+                                                                    list.select(task);
+                                                                }
                                                             }
-
-                                                            error.set(Some(TodoError::NotFound.to_string()));
+                                                            Err(message) => error.set(Some(message.to_string())),
                                                         }
-                                                        Err(err) => error.set(Some(err.to_string())),
                                                     }
+                                                }, "Details"
+                                            }
+                                            button { class: "delete", disabled: busy(), aria_label: "Delete {task.title}",
+                                                onclick: move |_| {
+                                                    let client = delete_client.clone();
+                                                    let id = delete_id.clone();
 
-                                                    busy.set(false);
-                                                }
-                                            },
-                                        }
-                                        div { class: "task-text",
-                                            span { class: if completed { "done" } else { "" }, "{task.title}" }
-                                            small { "Revision {task.revision}" }
-                                        }
-                                        button { class: "secondary", disabled: busy(),
-                                            onclick: move |_| {
-                                                let client = read_client.clone();
-                                                let id = read_id.clone();
+                                                    async move {
+                                                        busy.set(true);
+                                                        error.set(None);
 
-                                                async move {
-                                                    match client.get(id).await {
-                                                        Ok(task) => selected.set(task),
-                                                        Err(message) => error.set(Some(message.to_string())),
-                                                    }
-                                                }
-                                            }, "Details"
-                                        }
-                                        button { class: "delete", disabled: busy(), aria_label: "Delete {task.title}",
-                                            onclick: move |_| {
-                                                let client = delete_client.clone();
-                                                let id = delete_id.clone();
-                                                selected.set(None);
-
-                                                async move {
-                                                    busy.set(true);
-                                                    error.set(None);
-
-                                                    match client.delete(id.clone()).await {
-                                                        Ok(_) => {
-                                                            if let Some(Ok(items)) = tasks.write().as_mut() {
-                                                                items.retain(|item| item.id != id);
-                                                            }
+                                                        if let Err(err) = client.delete(id).await {
+                                                            error.set(Some(err.to_string()));
                                                         }
-                                                        Err(err) => error.set(Some(err.to_string())),
-                                                    }
 
-                                                    busy.set(false);
-                                                }
-                                            }, "Delete"
-                                        }
-                                    } }
+                                                        busy.set(false);
+                                                    }
+                                                }, "Delete"
+                                            }
+                                        } }
+                                    }
                                 }
                             }
                         }
                     },
                 }
             }
-            if let Some(task) = selected() {
+            if let Some(task) = selected {
                 aside { class: "details",
                     h2 { "Last loaded task" }
                     p { "{task.title}" }

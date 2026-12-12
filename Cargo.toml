@@ -15,6 +15,7 @@ serde = { version = "1", features = ["derive"] }
 anyhow = { version = "1", optional = true }
 async-trait = { version = "0.1.92", optional = true }
 axum = { version = "0.8", features = ["ws"], optional = true }
+backon = { version = "1", default-features = false, features = ["gloo-timers-sleep"], optional = true }
 canopy-server-event-bus = { path = "canopy-server-event-bus", features = ["in-memory"], optional = true }
 canopy-server-repositories = { path = "canopy-server-repositories", optional = true }
 canopy-plugin = { path = "canopy-plugin", optional = true }
@@ -28,7 +29,6 @@ time = { version = "0.3", optional = true }
 futures-channel = { version = "0.3", optional = true }
 futures-util = { version = "0.3", optional = true }
 gloo-net = { version = "0.6", default-features = false, features = ["http", "websocket"], optional = true }
-gloo-timers = { version = "0.3", features = ["futures"], optional = true }
 serde-wasm-bindgen = { version = "0.6.5", optional = true }
 thiserror = { version = "2", optional = true }
 wasm-bindgen-futures = { version = "0.4.79", optional = true }
@@ -42,10 +42,10 @@ web = [
     "dioxus/web",
     "dep:anyhow",
     "dep:async-trait",
+    "dep:backon",
     "dep:futures-channel",
     "dep:futures-util",
     "dep:gloo-net",
-    "dep:gloo-timers",
     "dep:serde-wasm-bindgen",
     "dep:thiserror",
     "dep:tracing",

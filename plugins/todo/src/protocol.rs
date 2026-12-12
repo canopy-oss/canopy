@@ -26,6 +26,17 @@ pub enum TodoError {
     NotFound,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "name", content = "payload")]
+pub enum TodoEvent {
+    #[serde(rename = "todo.created")]
+    Created(Todo),
+    #[serde(rename = "todo.updated")]
+    Updated(Todo),
+    #[serde(rename = "todo.deleted")]
+    Deleted(Todo),
+}
+
 #[canopy_plugin::service]
 pub trait TodoApi {
     async fn create(id: String, title: String) -> Result<Todo, TodoError>;

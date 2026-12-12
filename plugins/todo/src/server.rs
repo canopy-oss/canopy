@@ -4,7 +4,7 @@ use canopy_plugin::runtime::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{Todo, TodoApi, TodoError};
+use crate::protocol::{Todo, TodoApi, TodoError, TodoEvent};
 
 struct TodoPlugin;
 
@@ -75,7 +75,7 @@ impl TodoApi for TodoPlugin {
         )
         .await?;
 
-        ctx.emit("todo.created", &todo)?;
+        ctx.emit_event(&TodoEvent::Created(todo.clone()))?;
 
         Ok(todo)
     }
@@ -129,20 +129,20 @@ impl TodoApi for TodoPlugin {
 
         let todo = put(runtime, value).await?;
 
-        ctx.emit("todo.updated", &todo)?;
+        ctx.emit_event(&TodoEvent::Updated(todo.clone()))?;
 
         Ok(todo)
     }
 
     async fn delete(ctx: &mut RpcContext, id: String) -> RpcResult<Option<Todo>, TodoError> {
-        let todo = ctx
+        let todo: Option<Todo> = ctx
             .runtime()
             .delete_object::<Value>(key(&id)?)
             .await?
             .map(Into::into);
 
         if let Some(todo) = &todo {
-            ctx.emit("todo.deleted", todo)?;
+            ctx.emit_event(&TodoEvent::Deleted(todo.clone()))?;
         }
 
         Ok(todo)

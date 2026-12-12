@@ -4,10 +4,14 @@ use std::{
 };
 
 use anyhow::anyhow;
-use canopy_protocol::rpc::{
-    PluginConnectionEstablish, PluginConnectionOpen, RpcError, RpcRequest, RpcResponse,
+use canopy_protocol::{
+    events::HostBusEvent,
+    rpc::{
+        HostMessage, PluginConnectionEstablish, PluginConnectionOpen, PluginMessage, RpcError,
+        RpcRequest, RpcResponse,
+    },
 };
-use futures_channel::oneshot;
+use futures_channel::{mpsc, oneshot};
 use serde::{Serialize, de::DeserializeOwned};
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -64,56 +68,105 @@ impl PluginRpcClient {
         origin: String,
         host_window: Window,
     ) -> Result<Self, PluginConnectError> {
+        let (client, _events) = Self::connect_with_events(instance_id, origin, host_window).await?;
+
+        Ok(client)
+    }
+
+    /// Connect to the main host and return both the RPC client and host bus event receiver.
+    pub async fn connect_with_events(
+        instance_id: Uuid,
+        origin: String,
+        host_window: Window,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<HostBusEvent>), PluginConnectError> {
         let connection_id = instance_id;
+
         let channel = MessageChannel::new().map_err(|error| {
             error!(?error, "failed to create message channel");
             PluginConnectError::ChannelCreationFailed
         })?;
+
         let host_response_port = channel.port1();
         let host_receiver_port = channel.port2();
 
-        info!(?connection_id, "opening upstream rpc connection");
+        info!(?connection_id, "opening upstream connection");
 
         let connection_request = PluginConnectionOpen { connection_id };
-        let (sender, receiver) = oneshot::channel();
+        let (handshake_tx, handshake_rx) = oneshot::channel();
+        let (event_tx, event_rx) = mpsc::unbounded();
+        let active_requests = ActiveRequestCache::default();
+        let active_requests_clone = active_requests.clone();
+        let mut handshake_sender = Some(handshake_tx);
 
-        let on_handshake = Closure::once(move |event: MessageEvent| {
-            let Ok(establish) =
-                serde_wasm_bindgen::from_value::<PluginConnectionEstablish>(event.data())
-            else {
-                let _ = sender
-                    .send(Err(PluginConnectError::InvalidHandshakeResponse))
-                    .inspect_err(|e| {
+        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+            if let Some(sender) = handshake_sender.take() {
+                let Ok(establish) =
+                    serde_wasm_bindgen::from_value::<PluginConnectionEstablish>(event.data())
+                else {
+                    let _ = sender
+                        .send(Err(PluginConnectError::InvalidHandshakeResponse))
+                        .inspect_err(|e| {
+                            error!(?e, "failed to report plugin load status");
+                        });
+
+                    return;
+                };
+
+                if establish.connection_id != connection_id {
+                    warn!(
+                        ?connection_id,
+                        ?establish.connection_id,
+                        "ignoring handshake for mismatched connection id"
+                    );
+
+                    handshake_sender = Some(sender);
+                    return;
+                }
+
+                if establish.connected {
+                    let _ = sender.send(Ok(())).inspect_err(|e| {
                         error!(?e, "failed to report plugin load status");
                     });
+                } else {
+                    let _ = sender
+                        .send(Err(PluginConnectError::Rejected))
+                        .inspect_err(|e| {
+                            error!(?e, "failed to report rejected plugin load status");
+                        });
+                }
 
+                return;
+            }
+
+            let Ok(message) = serde_wasm_bindgen::from_value::<HostMessage>(event.data()) else {
+                warn!("unable to decode host message from host");
                 return;
             };
 
-            if establish.connection_id != connection_id {
-                warn!(
-                    ?connection_id,
-                    ?establish.connection_id,
-                    "ignoring handshake for mismatched connection id"
-                );
+            match message {
+                HostMessage::RpcResponse(response) => {
+                    let Some(request_completion) = active_requests_clone
+                        .lock()
+                        .unwrap()
+                        .remove(&response.request_id)
+                    else {
+                        warn!("unable to find request in cache, dropping response");
+                        return;
+                    };
 
-                return;
-            }
+                    let _ = request_completion
+                        .send(response)
+                        .inspect_err(|e| warn!(?e, "unable to complete request"));
+                }
 
-            if establish.connected {
-                let _ = sender.send(Ok(())).inspect_err(|e| {
-                    error!(?e, "failed to report plugin load status");
-                });
-            } else {
-                let _ = sender
-                    .send(Err(PluginConnectError::Rejected))
-                    .inspect_err(|e| {
-                        error!(?e, "failed to report rejected plugin load status");
-                    });
+                HostMessage::BusEvent(bus_event) => {
+                    let _ = event_tx.unbounded_send(bus_event);
+                }
             }
         });
 
-        host_response_port.set_onmessage(Some(on_handshake.as_ref().unchecked_ref()));
+        host_response_port.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        on_message.forget();
         host_response_port.start();
 
         let transfer_array = Array::new();
@@ -133,38 +186,25 @@ impl PluginRpcClient {
                 PluginConnectError::HandshakeSendFailed
             })?;
 
-        receiver.await.map_err(|_| PluginConnectError::Canceled)??;
+        handshake_rx
+            .await
+            .map_err(|_| PluginConnectError::Canceled)??;
 
-        let active_requests = ActiveRequestCache::default();
-        let active_requests_clone = active_requests.clone();
-
-        let on_response = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-            let Ok(response) = serde_wasm_bindgen::from_value::<RpcResponse>(event.data()) else {
-                warn!("unable to decode rpc response from host");
-                return;
-            };
-
-            let Some(request_completion) = active_requests_clone
-                .lock()
-                .unwrap()
-                .remove(&response.request_id)
-            else {
-                warn!("unable to find request in cache, dropping response");
-                return;
-            };
-
-            let _ = request_completion
-                .send(response)
-                .inspect_err(|e| warn!(?e, "unable to complete request"));
-        });
-
-        host_response_port.set_onmessage(Some(on_response.as_ref().unchecked_ref()));
-        on_response.forget();
-
-        Ok(Self {
+        let client = Self {
             upstream_connection: host_response_port,
             active_requests,
-        })
+        };
+
+        Ok((client, event_rx))
+    }
+
+    /// Notify the host that this plugin instance is unloading.
+    pub fn close(&self) {
+        let Ok(message) = serde_wasm_bindgen::to_value(&PluginMessage::Close) else {
+            return;
+        };
+
+        let _ = self.upstream_connection.post_message(&message);
     }
 
     /// Call a named function through the main host and decode its response.
@@ -211,7 +251,10 @@ impl PluginRpcClient {
     }
 
     async fn send_envelope(&self, request: RpcRequest) -> Result<RpcResponse, RpcError> {
-        let message = serde_wasm_bindgen::to_value(&request)
+        let request_id = request.request_id;
+        let envelope = PluginMessage::RpcRequest(request);
+
+        let message = serde_wasm_bindgen::to_value(&envelope)
             .map_err(|error| RpcError::Other(anyhow!("{error}")))?;
 
         let (sender, receiver) = oneshot::channel();
@@ -219,10 +262,10 @@ impl PluginRpcClient {
         self.active_requests
             .lock()
             .unwrap()
-            .insert(request.request_id, sender);
+            .insert(request_id, sender);
 
         let _pending = PendingRequest {
-            request_id: request.request_id,
+            request_id,
             active_requests: self.active_requests.clone(),
         };
 

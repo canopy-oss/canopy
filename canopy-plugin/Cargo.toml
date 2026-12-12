@@ -11,18 +11,20 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 dioxus = { version = "0.7", features = ["web"], optional = true }
 futures-channel = { version = "0.3", optional = true }
+futures-util = { version = "0.3", optional = true }
 serde-wasm-bindgen = { version = "0.6.5", optional = true }
 thiserror = { version = "2", optional = true }
 tracing = { version = "0.1.44", optional = true }
 uuid = { version = "1.28.0", features = ["v4", "js", "serde"], optional = true }
 wasm-bindgen-futures = { version = "0.4.79", optional = true }
-web-sys = { version = "0.3.106", features = ["Window", "Location", "MessageChannel", "MessageEvent", "MessagePort"], optional = true }
+web-sys = { version = "0.3.106", features = ["EventTarget", "Window", "Location", "MessageChannel", "MessageEvent", "MessagePort"], optional = true }
 wit-bindgen = { version = "0.62.0", optional = true }
 
 [features]
 web = [
     "dep:dioxus",
     "dep:futures-channel",
+    "dep:futures-util",
     "dep:serde-wasm-bindgen",
     "dep:thiserror",
     "dep:tracing",

@@ -43,6 +43,15 @@ pub enum WorkspaceError {
     InvalidEntryId,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", content = "payload")]
+pub enum WorkspaceEvent {
+    #[serde(rename = "workspace.entry_created")]
+    EntryCreated(WorkspaceEntry),
+    #[serde(rename = "workspace.entry_deleted")]
+    EntryDeleted(WorkspaceEntry),
+}
+
 #[canopy_plugin::service(config = WorkspaceConfig)]
 pub trait WorkspaceApi {
     async fn list() -> Result<WorkspaceState, WorkspaceError>;

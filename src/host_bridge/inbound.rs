@@ -3,10 +3,13 @@ use std::{
     task::{Context, Poll},
 };
 
-use canopy_host_bridge::{InboundRpcRequest, RpcRequest, RpcResponse};
-use canopy_protocol::rpc::{PluginConnectionEstablish, PluginConnectionOpen};
+use canopy_host_bridge::{HostBridgeEvent, InboundRpcRequest, RpcResponse};
+use canopy_protocol::{
+    PluginInstanceId,
+    rpc::{HostMessage, PluginConnectionEstablish, PluginConnectionOpen, PluginMessage},
+};
 use futures_channel::{mpsc, oneshot};
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt};
 use tracing::warn;
 use web_sys::{
     MessageEvent, MessagePort, Window,
@@ -18,15 +21,15 @@ use web_sys::{
 #[error("failed to attach inbound bridge listener: {0}")]
 pub struct InboundBridgeError(String);
 
-/// Host-side listener that accepts plugin `MessagePort` handshakes and yields RPC requests.
-pub struct PluginInboundRequestHandler {
-    request_receiver: mpsc::UnboundedReceiver<InboundRpcRequest>,
+/// Host-side listener that accepts plugin `MessagePort` handshakes and yields [`HostBridgeEvent`]s.
+pub struct PluginHostBridgeConnection {
+    event_receiver: mpsc::UnboundedReceiver<HostBridgeEvent>,
     window: Window,
     on_handshake: Closure<dyn FnMut(MessageEvent)>,
 }
 
-impl PluginInboundRequestHandler {
-    /// Listen on `window` for plugin RPC connection handshakes.
+impl PluginHostBridgeConnection {
+    /// Listen on `window` for plugin connection handshakes.
     pub fn listen(window: Window) -> Result<Self, InboundBridgeError> {
         let (sender, receiver) = mpsc::unbounded();
 
@@ -43,11 +46,22 @@ impl PluginInboundRequestHandler {
                 return;
             };
 
-            let sender = sender.clone();
+            let instance_id = PluginInstanceId::from(request_open.connection_id);
+            let (event_tx, mut event_rx) = mpsc::unbounded();
+
+            if let Err(e) = sender.unbounded_send(HostBridgeEvent::PluginConnected {
+                instance_id,
+                event_sender: event_tx,
+            }) {
+                warn!(?e, "failed to notify host bridge of connected plugin");
+                return;
+            }
+
+            let msg_sender = sender.clone();
 
             let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-                let Ok(request) = serde_wasm_bindgen::from_value::<RpcRequest>(event.data())
-                    .inspect_err(|e| warn!(?e, "unable to parse request"))
+                let Ok(message) = serde_wasm_bindgen::from_value::<PluginMessage>(event.data())
+                    .inspect_err(|e| warn!(?e, "unable to parse plugin message"))
                 else {
                     return;
                 };
@@ -56,43 +70,57 @@ impl PluginInboundRequestHandler {
                     .target()
                     .and_then(|t| t.dyn_into::<MessagePort>().ok())
                 else {
-                    warn!("unable to acquire response port for request, dropping");
+                    warn!("unable to acquire response port for message, dropping");
                     return;
                 };
 
-                let request_id = request.request_id;
-                let (response_sender, response_receiver) = oneshot::channel();
+                match message {
+                    PluginMessage::Close => {
+                        let _ = msg_sender
+                            .unbounded_send(HostBridgeEvent::PluginDisconnected { instance_id });
 
-                let inbound_request = InboundRpcRequest {
-                    connection_id: request_open.connection_id.to_string(),
-                    request,
-                    respond: response_sender,
-                };
-
-                if let Err(e) = sender.unbounded_send(inbound_request) {
-                    warn!(?e, "failed to send request to request handler");
-                }
-
-                wasm_bindgen_futures::spawn_local(async move {
-                    let Ok(result) = response_receiver
-                        .await
-                        .inspect_err(|e| warn!(?e, "no response for request"))
-                    else {
-                        return;
-                    };
-
-                    let response = RpcResponse { request_id, result };
-
-                    let Ok(response_value) = serde_wasm_bindgen::to_value(&response)
-                        .inspect_err(|e| warn!(?e, "unable to encode response"))
-                    else {
-                        return;
-                    };
-
-                    if let Err(e) = response_port.post_message(&response_value) {
-                        warn!(?e, "failed to post response to message port");
+                        response_port.close();
                     }
-                });
+
+                    PluginMessage::RpcRequest(request) => {
+                        let request_id = request.request_id;
+                        let (response_sender, response_receiver) = oneshot::channel();
+
+                        let inbound_request = InboundRpcRequest {
+                            connection_id: request_open.connection_id.to_string(),
+                            request,
+                            respond: response_sender,
+                        };
+
+                        if let Err(e) =
+                            msg_sender.unbounded_send(HostBridgeEvent::RpcRequest(inbound_request))
+                        {
+                            warn!(?e, "failed to send request to request handler");
+                        }
+
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let Ok(result) = response_receiver
+                                .await
+                                .inspect_err(|e| warn!(?e, "no response for request"))
+                            else {
+                                return;
+                            };
+
+                            let response =
+                                HostMessage::RpcResponse(RpcResponse { request_id, result });
+
+                            let Ok(response_value) = serde_wasm_bindgen::to_value(&response)
+                                .inspect_err(|e| warn!(?e, "unable to encode response"))
+                            else {
+                                return;
+                            };
+
+                            if let Err(e) = response_port.post_message(&response_value) {
+                                warn!(?e, "failed to post response to message port");
+                            }
+                        });
+                    }
+                }
             });
 
             let complete_handshake = PluginConnectionEstablish {
@@ -102,13 +130,33 @@ impl PluginInboundRequestHandler {
 
             let Ok(value) = serde_wasm_bindgen::to_value(&complete_handshake) else {
                 warn!("unable to convert handshake packet to value, dropping");
+                let _ = sender.unbounded_send(HostBridgeEvent::PluginDisconnected { instance_id });
                 return;
             };
 
             if let Err(e) = port.post_message(&value) {
                 warn!(?e, "failed to post handshake message back to sender");
+                let _ = sender.unbounded_send(HostBridgeEvent::PluginDisconnected { instance_id });
                 return;
             }
+
+            let forward_port = port.clone();
+
+            wasm_bindgen_futures::spawn_local(async move {
+                while let Some(host_event) = event_rx.next().await {
+                    let message = HostMessage::BusEvent(host_event);
+
+                    let Ok(value) = serde_wasm_bindgen::to_value(&message)
+                        .inspect_err(|e| warn!(?e, "unable to encode host bus event"))
+                    else {
+                        continue;
+                    };
+
+                    if let Err(e) = forward_port.post_message(&value) {
+                        warn!(?e, ?instance_id, "failed to post host bus event to plugin");
+                    }
+                }
+            });
 
             port.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
             on_message.forget();
@@ -120,14 +168,14 @@ impl PluginInboundRequestHandler {
             .map_err(|value| InboundBridgeError(format!("{value:?}")))?;
 
         Ok(Self {
-            request_receiver: receiver,
+            event_receiver: receiver,
             window,
             on_handshake,
         })
     }
 }
 
-impl Drop for PluginInboundRequestHandler {
+impl Drop for PluginHostBridgeConnection {
     fn drop(&mut self) {
         let _ = self.window.remove_event_listener_with_callback(
             "message",
@@ -136,10 +184,10 @@ impl Drop for PluginInboundRequestHandler {
     }
 }
 
-impl Stream for PluginInboundRequestHandler {
-    type Item = InboundRpcRequest;
+impl Stream for PluginHostBridgeConnection {
+    type Item = HostBridgeEvent;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Pin::new(&mut self.request_receiver).poll_next(cx)
+        Pin::new(&mut self.event_receiver).poll_next(cx)
     }
 }

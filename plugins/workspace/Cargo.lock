@@ -183,6 +183,7 @@ dependencies = [
  "canopy-protocol",
  "dioxus",
  "futures-channel",
+ "futures-util",
  "serde",
  "serde-wasm-bindgen",
  "serde_json",

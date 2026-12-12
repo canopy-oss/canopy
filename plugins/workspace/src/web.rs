@@ -1,7 +1,69 @@
+use std::collections::BTreeMap;
+
 use canopy_plugin::prelude::*;
 use dioxus::prelude::*;
 
-use crate::protocol::{AvailablePlugin, WorkspaceApiClient, WorkspaceEntry};
+use crate::protocol::{
+    AvailablePlugin, WorkspaceApiClient, WorkspaceEntry, WorkspaceEvent, WorkspaceState,
+};
+
+#[derive(Clone, Default)]
+struct WorkspaceView {
+    available_plugins: Vec<AvailablePlugin>,
+    entries: BTreeMap<String, WorkspaceEntry>,
+    selected_id: Option<String>,
+}
+
+impl From<WorkspaceState> for WorkspaceView {
+    fn from(state: WorkspaceState) -> Self {
+        let entries = state
+            .entries
+            .into_iter()
+            .map(|entry| (entry.id.clone(), entry))
+            .collect();
+
+        Self {
+            available_plugins: state.available_plugins,
+            entries,
+            selected_id: None,
+        }
+    }
+}
+
+impl WorkspaceView {
+    fn select(&mut self, id: String) {
+        self.selected_id = Some(id);
+    }
+
+    fn apply_event(&mut self, event: WorkspaceEvent) {
+        match event {
+            WorkspaceEvent::EntryCreated(entry) => {
+                self.entries.insert(entry.id.clone(), entry);
+            }
+            WorkspaceEvent::EntryDeleted(entry) => {
+                self.entries.remove(&entry.id);
+
+                if self.selected_id.as_deref() == Some(entry.id.as_str()) {
+                    self.selected_id = None;
+                }
+            }
+        }
+    }
+
+    fn ordered_entries(&self) -> Vec<WorkspaceEntry> {
+        let mut entries: Vec<WorkspaceEntry> = self.entries.values().cloned().collect();
+
+        entries.sort_by(|left, right| left.created_at.cmp(&right.created_at));
+        entries
+    }
+
+    fn active_entry(&self, ordered: &[WorkspaceEntry]) -> Option<WorkspaceEntry> {
+        self.selected_id
+            .as_deref()
+            .and_then(|id| self.entries.get(id).cloned())
+            .or_else(|| ordered.first().cloned())
+    }
+}
 
 fn plugin_option_value(plugin: &AvailablePlugin) -> String {
     format!("{}@{}", plugin.name, plugin.version)
@@ -14,26 +76,49 @@ fn plugin_display_name(plugin: &AvailablePlugin) -> &str {
 #[component]
 pub fn App() -> Element {
     let client = use_client::<WorkspaceApiClient>();
-    let mut selected_id = use_signal(|| None::<String>);
     let mut creating = use_signal(|| false);
     let mut new_name = use_signal(String::new);
     let mut selected_plugin_key = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let mut workspace = use_signal(|| None::<Result<WorkspaceView, String>>);
 
     let load_client = client.clone();
 
-    let mut workspace = use_resource(move || {
+    use_on_host_link_change(move |state| {
+        if state != HostLinkState::Connected {
+            return;
+        }
+
         let client = load_client.clone();
 
-        async move { client.list().await.map_err(|error| error.to_string()) }
+        spawn(async move {
+            let result = client
+                .list()
+                .await
+                .map(WorkspaceView::from)
+                .map_err(|error| error.to_string());
+
+            workspace.set(Some(result));
+        });
+    });
+
+    use_events::<WorkspaceEvent>(move |event| {
+        if let Some(Ok(view)) = workspace.write().as_mut() {
+            view.apply_event(event);
+        }
     });
 
     let state = workspace.read().clone();
 
-    let (available_plugins, entries) = match &state {
-        Some(Ok(state)) => (state.available_plugins.clone(), state.entries.clone()),
-        _ => (Vec::new(), Vec::new()),
+    let (available_plugins, entries, active_entry) = match &state {
+        Some(Ok(view)) => {
+            let ordered = view.ordered_entries();
+            let active = view.active_entry(&ordered);
+
+            (view.available_plugins.clone(), ordered, active)
+        }
+        _ => (Vec::new(), Vec::new(), None),
     };
 
     if selected_plugin_key().is_empty()
@@ -41,10 +126,6 @@ pub fn App() -> Element {
     {
         selected_plugin_key.set(plugin_option_value(first));
     }
-
-    let active_entry = selected_id()
-        .and_then(|id| entries.iter().find(|entry| entry.id == id).cloned())
-        .or_else(|| entries.first().cloned());
 
     let active_id = active_entry.as_ref().map(|entry| entry.id.clone());
 
@@ -104,14 +185,11 @@ pub fn App() -> Element {
                                     .await
                                 {
                                     Ok(entry) => {
-                                        let id = entry.id.clone();
-
                                         new_name.set(String::new());
                                         creating.set(false);
-                                        selected_id.set(Some(id));
 
-                                        if let Some(Ok(current)) = workspace.write().as_mut() {
-                                            current.entries.push(entry);
+                                        if let Some(Ok(view)) = workspace.write().as_mut() {
+                                            view.select(entry.id);
                                         }
                                     }
                                     Err(err) => error.set(Some(err.to_string())),
@@ -191,7 +269,11 @@ pub fn App() -> Element {
                                                 button {
                                                     r#type: "button",
                                                     class: "entry-select",
-                                                    onclick: move |_| selected_id.set(Some(select_id.clone())),
+                                                    onclick: move |_| {
+                                                        if let Some(Ok(view)) = workspace.write().as_mut() {
+                                                            view.select(select_id.clone());
+                                                        }
+                                                    },
                                                     span { class: "entry-name", "{entry.name}" }
                                                     span { class: "entry-meta", "{entry.plugin_name}" }
                                                 }
@@ -212,17 +294,8 @@ pub fn App() -> Element {
                                                             busy.set(true);
                                                             error.set(None);
 
-                                                            match client.delete(id.clone()).await {
-                                                                Ok(_) => {
-                                                                    if let Some(Ok(current)) = workspace.write().as_mut() {
-                                                                        current.entries.retain(|item| item.id != id);
-                                                                    }
-
-                                                                    if selected_id().as_deref() == Some(id.as_str()) {
-                                                                        selected_id.set(None);
-                                                                    }
-                                                                }
-                                                                Err(err) => error.set(Some(err.to_string())),
+                                                            if let Err(err) = client.delete(id).await {
+                                                                error.set(Some(err.to_string()));
                                                             }
 
                                                             busy.set(false);

@@ -137,7 +137,10 @@ pub use plugin_instance::PluginInstance;
 pub mod web;
 
 #[cfg(feature = "web")]
-pub use web::{PluginConnectError, PluginRpcClient, launch, use_client};
+pub use web::{
+    Event, HostBusEvent, HostLinkState, PluginConnectError, PluginRpcClient, launch, use_client,
+    use_events, use_host_link_state, use_on_host_link_change, use_raw_events,
+};
 
 /// Common traits, macros, and types for building Canopy plugins.
 pub mod prelude {
@@ -150,5 +153,9 @@ pub mod prelude {
     };
 
     #[cfg(feature = "web")]
-    pub use crate::{PluginConnectError, PluginInstance, PluginRpcClient, launch, use_client};
+    pub use crate::{
+        Event, HostBusEvent, HostLinkState, PluginConnectError, PluginInstance, PluginRpcClient,
+        launch, use_client, use_events, use_host_link_state, use_on_host_link_change,
+        use_raw_events,
+    };
 }

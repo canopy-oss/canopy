@@ -61,6 +61,21 @@ impl<C> RpcContext<C> {
         Ok(())
     }
 
+    /// Buffer a tagged JSON event (`{ "name": ..., "payload": ... }`) to be published if the handler returns `Ok`.
+    pub fn emit_event<T: Serialize>(&mut self, event: &T) -> Result<(), serde_json::Error> {
+        #[derive(serde::Deserialize)]
+        struct TaggedEvent {
+            name: String,
+            #[serde(default)]
+            payload: serde_json::Value,
+        }
+
+        let value = serde_json::to_value(event)?;
+        let tagged: TaggedEvent = serde_json::from_value(value)?;
+
+        self.emit(tagged.name, &tagged.payload)
+    }
+
     pub fn into_events(self) -> Vec<PluginEvent> {
         self.events
     }

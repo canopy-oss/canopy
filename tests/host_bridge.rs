@@ -1,9 +1,9 @@
 #![cfg(all(target_arch = "wasm32", feature = "web"))]
 
 use anyhow::anyhow;
-use canopy::PluginInboundRequestHandler;
+use canopy::PluginHostBridgeConnection;
 use canopy_host_bridge::{
-    CanopyRpcHandler, MockRpcOutboundConnection, PluginStatus, RpcCode, RpcError,
+    MockOutboundConnection, PluginHostBridge, PluginStatus, RpcCode, RpcError,
 };
 use canopy_plugin::PluginRpcClient;
 use futures_util::future::{AbortHandle, Abortable};
@@ -21,9 +21,11 @@ fn test_window() -> (web_sys::Window, String) {
     (window, origin)
 }
 
-fn spawn_host(window: web_sys::Window, outbound: MockRpcOutboundConnection) -> AbortHandle {
-    let handler = CanopyRpcHandler::new(outbound);
-    let inbound = PluginInboundRequestHandler::listen(window).expect("listen on window");
+fn spawn_host(window: web_sys::Window, outbound: MockOutboundConnection) -> AbortHandle {
+    let handler = PluginHostBridge::new(outbound);
+
+    let inbound = PluginHostBridgeConnection::listen(window).expect("listen on window");
+
     let (abort_handle, abort_reg) = AbortHandle::new_pair();
 
     wasm_bindgen_futures::spawn_local(async move {
@@ -38,7 +40,7 @@ async fn handshake_and_rpc_round_trip() {
     let (window, origin) = test_window();
     let instance_id = Uuid::new_v4();
     let expected_connection_id = instance_id.to_string();
-    let mut outbound = MockRpcOutboundConnection::new();
+    let mut outbound = MockOutboundConnection::new();
 
     outbound
         .expect_send_request()
@@ -84,7 +86,7 @@ async fn routes_requests_across_multiple_plugins() {
     let (window, origin) = test_window();
     let first_id = Uuid::new_v4();
     let second_id = Uuid::new_v4();
-    let mut outbound = MockRpcOutboundConnection::new();
+    let mut outbound = MockOutboundConnection::new();
 
     outbound
         .expect_send_request()
@@ -138,7 +140,7 @@ async fn surfaces_plugin_and_host_errors_to_plugin() {
 
     let (window, origin) = test_window();
     let instance_id = Uuid::new_v4();
-    let mut outbound = MockRpcOutboundConnection::new();
+    let mut outbound = MockOutboundConnection::new();
 
     outbound
         .expect_send_request()
@@ -193,7 +195,7 @@ async fn surfaces_plugin_and_host_errors_to_plugin() {
 async fn ignores_unrelated_window_messages_before_handshake() {
     let (window, origin) = test_window();
     let instance_id = Uuid::new_v4();
-    let mut outbound = MockRpcOutboundConnection::new();
+    let mut outbound = MockOutboundConnection::new();
 
     outbound
         .expect_send_request()

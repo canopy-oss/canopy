@@ -1,12 +1,26 @@
 #[cfg(feature = "web")]
-use canopy_host_bridge::CanopyRpcHandler;
+use std::pin::pin;
+
+#[cfg(feature = "web")]
+use canopy_host_bridge::PluginHostBridge;
 #[cfg(feature = "web")]
 use canopy_plugin::PluginInstance;
 use dioxus::prelude::*;
+#[cfg(feature = "web")]
+use futures_util::future;
 
 #[cfg(feature = "web")]
-use crate::host_bridge::{HostRequestBus, PluginInboundRequestHandler};
+use crate::host_bridge::{
+    OutboundHostConnection, PluginHostBridgeConnection, WebsocketEventStream, WebsocketUrl,
+};
 use crate::routes::bootstrap::{RootPluginResponse, client_bootstrap};
+
+#[cfg(feature = "web")]
+pub fn launch(app: fn() -> Element) {
+    dioxus::logger::initialize_default();
+
+    LaunchBuilder::new().launch(app);
+}
 
 #[component]
 pub fn App() -> Element {
@@ -32,7 +46,6 @@ pub fn App() -> Element {
             let tenant = &bootstrap.tenant_info;
 
             rsx! {
-                EventStream { session_expired }
                 header {
                     id: "logged-in-user",
                     style: "position:fixed;top:0;left:0;right:0;height:48px;display:flex;align-items:center;gap:12px;padding:0 20px;box-sizing:border-box;background:#f5f6f8;color:#172033;font:14px system-ui;z-index:1;border-bottom:1px solid #ddd;",
@@ -106,34 +119,28 @@ fn LoginForm() -> Element {
 }
 
 #[component]
-fn EventStream(session_expired: SyncSignal<bool>) -> Element {
-    #[cfg(feature = "web")]
-    use_future(move || crate::bootstrap::run_event_stream(session_expired));
-
-    #[cfg(not(feature = "web"))]
-    let _ = session_expired;
-
-    rsx! {}
-}
-
-#[component]
-fn CanopyHost(root_plugin: RootPluginResponse, session_expired: SyncSignal<bool>) -> Element {
+fn CanopyHost(root_plugin: RootPluginResponse, mut session_expired: SyncSignal<bool>) -> Element {
     #[cfg(feature = "web")]
     {
         let mut mounted = use_signal(|| false);
 
-        use_effect(move || {
+        use_future(move || async move {
             let window = web_sys::window().expect("app must be launched from a valid window");
-            let host_rpc_client = CanopyRpcHandler::new(HostRequestBus::new(session_expired));
+            let url = WebsocketUrl::try_from(&window).expect("valid event websocket url");
+            let bridge = PluginHostBridge::new(OutboundHostConnection::new(session_expired));
 
-            let inbound_rpc_requests = PluginInboundRequestHandler::listen(window)
-                .expect("failed to initialize plugin rpc request handler");
-
-            wasm_bindgen_futures::spawn_local(async move {
-                host_rpc_client.serve_connection(inbound_rpc_requests).await;
-            });
+            let inbound_connection = PluginHostBridgeConnection::listen(window)
+                .expect("failed to initialize plugin host bridge connection");
 
             mounted.set(true);
+
+            let event_stream = WebsocketEventStream::new(url);
+            let rpc = pin!(bridge.serve_connection(inbound_connection));
+            let events = pin!(event_stream.run(&bridge));
+
+            future::select(rpc, events).await;
+
+            session_expired.set(true);
         });
 
         if mounted() {

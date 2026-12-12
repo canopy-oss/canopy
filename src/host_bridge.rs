@@ -1,5 +1,7 @@
+mod event_websocket;
 mod inbound;
 mod outbound;
 
-pub use inbound::{InboundBridgeError, PluginInboundRequestHandler};
-pub use outbound::HostRequestBus;
+pub use event_websocket::{WebsocketEventStream, WebsocketUrl};
+pub use inbound::{InboundBridgeError, PluginHostBridgeConnection};
+pub use outbound::OutboundHostConnection;

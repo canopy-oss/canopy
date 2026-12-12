@@ -1,14 +1,12 @@
 mod app;
 pub use app::App;
+#[cfg(feature = "web")]
+pub use app::launch;
 
-#[cfg(feature = "web")]
-mod bootstrap;
-#[cfg(feature = "web")]
-pub use bootstrap::launch;
 #[cfg(feature = "web")]
 mod host_bridge;
 #[cfg(feature = "web")]
-pub use host_bridge::{HostRequestBus, InboundBridgeError, PluginInboundRequestHandler};
+pub use host_bridge::{InboundBridgeError, OutboundHostConnection, PluginHostBridgeConnection};
 
 #[cfg(feature = "server")]
 mod config;

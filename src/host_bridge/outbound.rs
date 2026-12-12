@@ -1,6 +1,6 @@
 use anyhow::anyhow;
 use async_trait::async_trait;
-use canopy_host_bridge::{PluginStatus, RpcCode, RpcError, RpcOutboundConnection, RpcRequest};
+use canopy_host_bridge::{OutboundConnection, PluginStatus, RpcCode, RpcError, RpcRequest};
 use dioxus::prelude::*;
 use gloo_net::http::Request;
 use serde_json::Value;
@@ -9,18 +9,18 @@ use crate::routes::rpc::{RPC_MESSAGE_HEADER, RPC_STATUS_HEADER};
 
 /// Sends host requests to a plugin instance over the HTTP RPC endpoint.
 #[derive(Clone)]
-pub struct HostRequestBus {
+pub struct OutboundHostConnection {
     session_expired: SyncSignal<bool>,
 }
 
-impl HostRequestBus {
+impl OutboundHostConnection {
     pub fn new(session_expired: SyncSignal<bool>) -> Self {
         Self { session_expired }
     }
 }
 
 #[async_trait(?Send)]
-impl RpcOutboundConnection for HostRequestBus {
+impl OutboundConnection for OutboundHostConnection {
     async fn send_request(
         &self,
         connection_id: &str,

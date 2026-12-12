@@ -12,20 +12,19 @@ use futures::{
 };
 
 use crate::{
-    EventBusError, HostBusEvent, HostLinkState, InboundRpcRequest, RpcOutboundConnection,
+    EventBusError, HostBridgeEvent, HostBusEvent, HostLinkState, OutboundConnection,
     event_bus::{ConnectedEventStream, EventBusState},
 };
 
-/// Dispatches inbound plugin RPC requests to an [`RpcOutboundConnection`] and routes host bus events.
-#[derive(Clone)]
-pub struct CanopyRpcHandler<O: RpcOutboundConnection> {
+/// Dispatches inbound plugin RPC requests to an [`OutboundConnection`] and routes host bus events.
+pub struct PluginHostBridge<O: OutboundConnection> {
     outbound_connection: O,
     event_bus_state: EventBusState,
 }
 
-impl<O> CanopyRpcHandler<O>
+impl<O> PluginHostBridge<O>
 where
-    O: RpcOutboundConnection,
+    O: OutboundConnection,
 {
     pub fn new(outbound_connection: O) -> Self {
         Self {
@@ -105,19 +104,34 @@ where
         result.map_err(EventBusError::from)
     }
 
-    /// Serves an inbound request stream until it closes, dispatching requests concurrently.
-    pub async fn serve_connection<S>(&self, requests: S)
+    /// Serves an inbound host bridge event stream until it closes, dispatching RPC requests concurrently.
+    pub async fn serve_connection<S>(&self, events: S)
     where
-        S: Stream<Item = InboundRpcRequest>,
+        S: Stream<Item = HostBridgeEvent>,
     {
-        requests
-            .for_each_concurrent(None, |inbound| async move {
-                let result = self
-                    .outbound_connection
-                    .send_request(&inbound.connection_id, inbound.request)
-                    .await;
+        events
+            .for_each_concurrent(None, |event| async move {
+                match event {
+                    HostBridgeEvent::PluginConnected {
+                        instance_id,
+                        event_sender,
+                    } => {
+                        self.event_bus_state.subscribe(instance_id, event_sender);
+                    }
 
-                let _ = inbound.respond.send(result);
+                    HostBridgeEvent::PluginDisconnected { instance_id } => {
+                        self.event_bus_state.unsubscribe(instance_id);
+                    }
+
+                    HostBridgeEvent::RpcRequest(inbound) => {
+                        let result = self
+                            .outbound_connection
+                            .send_request(&inbound.connection_id, inbound.request)
+                            .await;
+
+                        let _ = inbound.respond.send(result);
+                    }
+                }
             })
             .await;
     }
@@ -145,10 +159,10 @@ mod tests {
     use serde_json::{Value, json};
     use uuid::Uuid;
 
-    use super::CanopyRpcHandler;
+    use super::PluginHostBridge;
     use crate::{
-        EventBusError, HostBusEvent, HostLinkState, InboundRpcRequest, MockRpcOutboundConnection,
-        PluginStatus, RpcCode, RpcError, RpcRequest,
+        EventBusError, HostBridgeEvent, HostBusEvent, HostLinkState, InboundRpcRequest,
+        MockOutboundConnection, PluginStatus, RpcCode, RpcError, RpcRequest,
     };
 
     struct MockEventBus {
@@ -215,10 +229,7 @@ mod tests {
         request_id: Uuid,
         function: &str,
         data: Value,
-    ) -> (
-        InboundRpcRequest,
-        oneshot::Receiver<Result<Value, RpcError>>,
-    ) {
+    ) -> (HostBridgeEvent, oneshot::Receiver<Result<Value, RpcError>>) {
         let (respond, rx) = oneshot::channel();
 
         let request = InboundRpcRequest {
@@ -231,7 +242,7 @@ mod tests {
             respond,
         };
 
-        (request, rx)
+        (HostBridgeEvent::RpcRequest(request), rx)
     }
 
     #[tokio::test]
@@ -248,7 +259,7 @@ mod tests {
 
         let (second_req, resp_rx_2) = inbound_request("instance-b", second_id, "list", json!(null));
 
-        let mut outbound = MockRpcOutboundConnection::new();
+        let mut outbound = MockOutboundConnection::new();
 
         outbound
             .expect_send_request()
@@ -288,7 +299,7 @@ mod tests {
                 })
             });
 
-        let handler = CanopyRpcHandler::new(outbound);
+        let handler = PluginHostBridge::new(outbound);
 
         handler
             .serve_connection(stream::iter([first_req, second_req]))
@@ -313,7 +324,7 @@ mod tests {
         let (second_req, second_rx) =
             inbound_request("instance-a", Uuid::new_v4(), "validate", json!(null));
 
-        let mut outbound = MockRpcOutboundConnection::new();
+        let mut outbound = MockOutboundConnection::new();
 
         outbound
             .expect_send_request()
@@ -334,7 +345,7 @@ mod tests {
                 })
             });
 
-        let handler = CanopyRpcHandler::new(outbound);
+        let handler = PluginHostBridge::new(outbound);
 
         handler
             .serve_connection(stream::iter([first_req, second_req]))
@@ -361,14 +372,14 @@ mod tests {
         let (second_req, ok_rx) =
             inbound_request("instance-a", Uuid::new_v4(), "second", json!("ok"));
 
-        let mut outbound = MockRpcOutboundConnection::new();
+        let mut outbound = MockOutboundConnection::new();
 
         outbound
             .expect_send_request()
             .times(2)
             .returning(|_, request| Box::pin(async move { Ok(request.data) }));
 
-        let handler = CanopyRpcHandler::new(outbound);
+        let handler = PluginHostBridge::new(outbound);
 
         handler
             .serve_connection(stream::iter([first_req, second_req]))
@@ -387,7 +398,7 @@ mod tests {
         let (fast_req, fast_rx) =
             inbound_request("instance-a", Uuid::new_v4(), "fast", json!(null));
 
-        let mut outbound = MockRpcOutboundConnection::new();
+        let mut outbound = MockOutboundConnection::new();
 
         outbound
             .expect_send_request()
@@ -407,7 +418,7 @@ mod tests {
             .once()
             .return_once(|_, _| Box::pin(async move { Ok(json!("fast")) }));
 
-        let handler = CanopyRpcHandler::new(outbound);
+        let handler = PluginHostBridge::new(outbound);
 
         let ((), (fast_response, slow_response)) = tokio::join!(
             handler.serve_connection(stream::iter([slow_req, fast_req])),
@@ -428,7 +439,7 @@ mod tests {
 
     #[tokio::test]
     async fn replays_existing_subscriptions_on_connect_and_notifies_disconnected_on_drop() {
-        let handler = CanopyRpcHandler::new(MockRpcOutboundConnection::new());
+        let handler = PluginHostBridge::new(MockOutboundConnection::new());
 
         let first_instance = PluginInstanceId::from(Uuid::new_v4());
         let second_instance = PluginInstanceId::from(Uuid::new_v4());
@@ -504,7 +515,7 @@ mod tests {
 
     #[tokio::test]
     async fn replays_remaining_subscriptions_on_reconnect() {
-        let handler = CanopyRpcHandler::new(MockRpcOutboundConnection::new());
+        let handler = PluginHostBridge::new(MockOutboundConnection::new());
 
         let kept_instance = PluginInstanceId::from(Uuid::new_v4());
         let removed_instance = PluginInstanceId::from(Uuid::new_v4());
@@ -566,7 +577,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_concurrent_broadcast_event_stream() {
-        let handler = CanopyRpcHandler::new(MockRpcOutboundConnection::new());
+        let handler = PluginHostBridge::new(MockOutboundConnection::new());
         let instance_id = PluginInstanceId::from(Uuid::new_v4());
         let (tx, mut rx) = mpsc::unbounded();
 
@@ -617,7 +628,7 @@ mod tests {
 
     #[tokio::test]
     async fn replays_existing_subscriptions_before_live_subscription_updates() {
-        let handler = CanopyRpcHandler::new(MockRpcOutboundConnection::new());
+        let handler = PluginHostBridge::new(MockOutboundConnection::new());
 
         let existing_instance = PluginInstanceId::from(Uuid::new_v4());
         let live_instance = PluginInstanceId::from(Uuid::new_v4());

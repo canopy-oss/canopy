@@ -6,7 +6,7 @@ use canopy_plugin::runtime::{
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{
-    WorkspaceApi, WorkspaceConfig, WorkspaceEntry, WorkspaceError, WorkspaceState,
+    WorkspaceApi, WorkspaceConfig, WorkspaceEntry, WorkspaceError, WorkspaceEvent, WorkspaceState,
 };
 
 struct WorkspacePlugin;
@@ -117,7 +117,7 @@ impl WorkspaceApi for WorkspacePlugin {
         let object = runtime.put_object(entry_key(&created_id)?, &stored).await?;
         let entry: WorkspaceEntry = object.into();
 
-        ctx.emit("workspace.entry_created", &entry)?;
+        ctx.emit_event(&WorkspaceEvent::EntryCreated(entry.clone()))?;
 
         Ok(entry)
     }
@@ -139,7 +139,7 @@ impl WorkspaceApi for WorkspacePlugin {
 
         if let Some(entry) = &entry {
             runtime.delete_instance(instance_id).await?;
-            ctx.emit("workspace.entry_deleted", entry)?;
+            ctx.emit_event(&WorkspaceEvent::EntryDeleted(entry.clone()))?;
         }
 
         Ok(entry)

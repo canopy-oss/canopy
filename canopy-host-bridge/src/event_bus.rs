@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use canopy_protocol::{
     PluginInstanceId,
-    events::{ClientMessage, Event, EventStreamError},
+    events::{ClientMessage, EventStreamError, HostBusEvent, HostLinkState},
 };
 use futures::channel::mpsc;
 use parking_lot::Mutex;
@@ -17,40 +17,26 @@ pub enum EventBusError {
     Stream(#[from] EventStreamError),
 }
 
-/// Connection state of the host event bus link for a plugin instance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HostLinkState {
-    Connected,
-    Disconnected,
-}
-
-/// Event delivered from the host event bus to a subscribed plugin instance.
-#[derive(Clone, Debug, PartialEq)]
-pub enum HostBusEvent {
-    HostLinkStateChange { state: HostLinkState },
-    PluginEvent { event: Event },
-}
-
 /// Active event bus connection returned by [`EventBusState::connect`].
-pub struct ConnectedEventStream<'a> {
-    pub handle: EventStreamHandle<'a>,
-    pub outbound_rx: mpsc::UnboundedReceiver<ClientMessage>,
-    pub existing_subscribers: Vec<PluginInstanceId>,
+pub(crate) struct ConnectedEventStream<'a> {
+    pub(crate) handle: EventStreamHandle<'a>,
+    pub(crate) outbound_rx: mpsc::UnboundedReceiver<ClientMessage>,
+    pub(crate) existing_subscribers: Vec<PluginInstanceId>,
 }
 
 /// Thread-safe subscription state for the host event bus.
 #[derive(Clone, Default)]
-pub struct EventBusState {
+pub(crate) struct EventBusState {
     inner: Arc<Mutex<EventBusStateInner>>,
 }
 
 impl EventBusState {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Subscribes a plugin instance to host bus events.
-    pub fn subscribe(
+    pub(crate) fn subscribe(
         &self,
         instance_id: PluginInstanceId,
         sender: mpsc::UnboundedSender<HostBusEvent>,
@@ -59,12 +45,12 @@ impl EventBusState {
     }
 
     /// Unsubscribes a plugin instance from host bus events.
-    pub fn unsubscribe(&self, instance_id: PluginInstanceId) {
+    pub(crate) fn unsubscribe(&self, instance_id: PluginInstanceId) {
         self.inner.lock().unsubscribe(instance_id);
     }
 
     /// Attaches a new outbound channel and snapshots current subscribers, failing if already connected.
-    pub fn connect(&self) -> Result<ConnectedEventStream<'_>, EventBusError> {
+    pub(crate) fn connect(&self) -> Result<ConnectedEventStream<'_>, EventBusError> {
         let mut guard = self.inner.lock();
 
         if guard.outbound_messages.is_some() {
@@ -85,13 +71,13 @@ impl EventBusState {
 }
 
 /// Guard for an active event bus connection that dispatches subscriber events and broadcasts disconnect on drop.
-pub struct EventStreamHandle<'a> {
+pub(crate) struct EventStreamHandle<'a> {
     state: &'a Mutex<EventBusStateInner>,
 }
 
 impl EventStreamHandle<'_> {
     /// Sends an event to a single subscribed plugin instance.
-    pub fn send_to_subscriber(&self, instance_id: PluginInstanceId, message: HostBusEvent) {
+    pub(crate) fn send_to_subscriber(&self, instance_id: PluginInstanceId, message: HostBusEvent) {
         self.state.lock().send_to_subscriber(instance_id, message);
     }
 }
