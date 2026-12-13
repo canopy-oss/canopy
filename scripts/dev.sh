@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-for tool in docker cargo rustup dx wasm-tools surreal openssl python3; do
+for tool in docker cargo rustup dx wasm-tools openssl python3; do
     command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 1; }
 done
 docker compose version >/dev/null
@@ -100,43 +100,10 @@ run openssl pkey -in "$dev_dir/session-private.pem" -pubout -out "$dev_dir/sessi
 compose_started=true
 run "${compose[@]}" up -d --wait --wait-timeout 180
 
-echo 'Applying SurrealDB schemas and creating the acme tenant...'
-bootstrap_sql() {
-    local namespace="$1" database="$2" file="$3"
-    # Keep Bash job notifications out of the SQL command's stderr log.
-    run bash -c '
-        exec surreal sql --endpoint http://127.0.0.1:8000 --namespace "$1" --database "$2" --hide-welcome --multi --json \
-            < "$3" > "$4/schema-result.json" 2> "$4/schema-error.txt"
-    ' _ "$namespace" "$database" "$file" "$dev_dir"
-    if [[ -s "$dev_dir/schema-error.txt" ]]; then
-        cat "$dev_dir/schema-error.txt" >&2
-        return 1
-    fi
-    # The SQL shell can report per-statement errors while exiting successfully.
-    python3 - "$dev_dir/schema-result.json" "$namespace/$database> " <<'PY'
-import json, pathlib, sys
-prompt = sys.argv[2]
-lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
-# The CLI can prefix its JSON output with the namespace/database prompt.
-text = "\n".join(line[len(prompt):] if line.startswith(prompt) else line for line in lines).strip()
-decoder = json.JSONDecoder()
-def check(value):
-    if isinstance(value, list):
-        for item in value:
-            check(item)
-    elif isinstance(value, str) or (isinstance(value, dict) and (value.get("status") == "ERR" or "error" in value or "Err" in value)):
-        raise SystemExit(f"SurrealDB bootstrap failed: {value}")
-while text:
-    value, end = decoder.raw_decode(text)
-    check(value)
-    text = text[end:].strip()
-PY
-    echo "Applied $file"
-}
-bootstrap_sql sys_admin tenants canopy-server-repositories/src/surreal_db/init_tenants.surql
-bootstrap_sql sys_admin tenants dev/tenant.surql
-bootstrap_sql 00000000-0000-0000-0000-000000000001 app canopy-server-repositories/src/surreal_db/init.surql
-bootstrap_sql 00000000-0000-0000-0000-000000000001 app dev/workspace.surql
+export CANOPY_DATABASE_URL="${CANOPY_DATABASE_URL:-sqlite://$dev_dir/canopy.db}"
+
+echo 'Applying database schema and seeding the acme tenant...'
+run cargo run --locked -p canopy-server-repositories-seaorm --example seed_dev
 run cargo run --locked -p canopy-cli -- plugin build \
     --manifest-path plugins/todo/Cargo.toml --name canopy/todo --output "$dev_dir/todo.plugin"
 run cargo run --locked -p canopy-cli -- plugin push \
@@ -148,7 +115,6 @@ run cargo run --locked -p canopy-cli -- plugin push \
 
 # Dioxus builds both targets and manages the native server and hot reload.
 export CANOPY_CONFIG="$dev_dir/canopy.toml"
-export CANOPY_SURREAL_URL=ws://127.0.0.1:8000
 echo 'Starting Canopy Workspace at http://localhost:3000/ (Ctrl-C to stop).'
 echo 'Sign in with tenant acme, Keycloak user alice, password alice-dev-password.'
 run dx serve --web --fullstack true --package canopy --bin canopy \

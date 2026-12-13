@@ -8,7 +8,7 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use canopy_server_repositories::{tenant::TenantId, users::UserId};
-use canopy_services::auth::{SessionTokenVerifier, VerifiedSession};
+use canopy_services::authn::{SessionTokenVerifier, VerifiedSession};
 use dioxus::prelude::HttpError;
 
 /// A verified Canopy session.
@@ -79,22 +79,22 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
 }
 
 fn unauthorized() -> AuthHttpError {
-    canopy_services::auth::AuthServiceError::InvalidSessionToken.into()
+    canopy_services::authn::AuthenticationServiceError::InvalidSessionToken.into()
 }
 
 #[cfg(test)]
 pub(in crate::routes) mod tests {
     use axum::http::{HeaderValue, Request};
-    use canopy_services::auth::{SessionTokenConfig, SessionTokenIssuer};
+    use canopy_services::authn::{SessionTokenConfig, SessionTokenIssuer};
     use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
     use serde_json::{Value, json};
 
     use super::*;
 
     const PRIVATE_KEY: &[u8] =
-        include_bytes!("../../../canopy-services/src/auth/testdata/session_private.pem");
+        include_bytes!("../../../canopy-services/src/authn/testdata/session_private.pem");
     const PUBLIC_KEY: &[u8] =
-        include_bytes!("../../../canopy-services/src/auth/testdata/session_public.pem");
+        include_bytes!("../../../canopy-services/src/authn/testdata/session_public.pem");
 
     pub(in crate::routes) fn verifier() -> Arc<SessionTokenVerifier> {
         Arc::new(

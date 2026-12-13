@@ -4,17 +4,19 @@ use canopy_plugin_cache::{
 };
 use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
 use canopy_server_event_bus::{InMemoryEventBusConfig, LocalEventBus};
-use canopy_server_repositories::surreal_db::{
-    Config as SurrealConfig, SurrealClientPool, pending_login::SurrealPendingLoginRepository,
-    plugin::SurrealPluginRepository, tenant::SurrealTenantRepository, user::SurrealUserRepository,
+use canopy_server_repositories_seaorm::{
+    SeaOrmPendingLoginRepository, SeaOrmPluginRepository, SeaOrmTenantRepository,
+    SeaOrmUserRepository,
 };
 use canopy_services::{
-    auth::{AuthService, SessionTokenIssuer, SessionTokenVerifier},
+    authn::{AuthenticationService, SessionTokenIssuer, SessionTokenVerifier},
+    authz::AuthorizationService,
     bootstrap::BootstrapService,
     events::{EventService, EventServiceConfig},
     health::HealthCheckService,
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
+    tenant::TenantService,
     user::UserService,
 };
 use oci_client::secrets::RegistryAuth;
@@ -23,9 +25,10 @@ use std::{sync::Arc, time::Duration};
 #[derive(Clone)]
 pub struct AppState {
     pub auth_cookies: AuthCookies,
-    pub auth: Arc<AuthService>,
+    pub auth: Arc<AuthenticationService>,
     pub sessions: Arc<SessionTokenVerifier>,
     pub users: Arc<UserService>,
+    pub tenants: Arc<TenantService>,
     pub plugins: Arc<PluginAssetService>,
     pub events: Arc<EventService>,
     pub health_check: Arc<HealthCheckService>,
@@ -72,29 +75,28 @@ impl AppState {
         ));
 
         let url =
-            std::env::var("CANOPY_SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());
+            std::env::var("CANOPY_DATABASE_URL").unwrap_or_else(|_| config.database.url.clone());
 
-        let client = SurrealClientPool::connect(
-            &url,
-            SurrealConfig {
-                max_capacity: 10,
-                idle_time: Duration::from_secs(3600),
-            },
-        )
-        .await?;
+        let db = canopy_server_repositories_seaorm::connect(&url).await?;
 
-        let user_repository = Arc::new(SurrealUserRepository::new(client.clone()));
-        let tenant_repository = Arc::new(SurrealTenantRepository::new(client.clone()));
-        let plugin_repository = Arc::new(SurrealPluginRepository::new(client.clone()));
+        if config.database.migrate_on_startup {
+            canopy_server_repositories_seaorm::migrate(&db).await?;
+        } else {
+            canopy_server_repositories_seaorm::validate(&db).await?;
+        }
+
+        let user_repository = Arc::new(SeaOrmUserRepository::new(db.clone()));
+        let tenant_repository = Arc::new(SeaOrmTenantRepository::new(db.clone()));
+        let plugin_repository = Arc::new(SeaOrmPluginRepository::new(db.clone()));
 
         let events_bus = Arc::new(LocalEventBus::new(InMemoryEventBusConfig::default()));
 
         let users = UserService::new(user_repository.clone());
 
-        let mut auth = AuthService::new(
+        let mut auth = AuthenticationService::new(
             user_repository.clone(),
             tenant_repository.clone(),
-            Arc::new(SurrealPendingLoginRepository::new(client)),
+            Arc::new(SeaOrmPendingLoginRepository::new(db)),
             Arc::new(session_tokens),
         );
 
@@ -102,11 +104,23 @@ impl AppState {
             auth = auth.with_insecure_loopback_for_development();
         }
 
+        let authorization = Arc::new(AuthorizationService::new(
+            user_repository.clone(),
+            tenant_repository.clone(),
+            plugin_repository.clone(),
+        ));
+
         let rpc = Arc::new(PluginRpcService::new(
             plugin_repository.clone(),
+            authorization.clone(),
             plugins.clone(),
             events_bus.clone(),
         )?);
+
+        let tenants = Arc::new(TenantService::new(
+            tenant_repository.clone(),
+            authorization.clone(),
+        ));
 
         let bootstrap = Arc::new(BootstrapService::new(
             user_repository,
@@ -114,7 +128,7 @@ impl AppState {
             plugin_repository,
         ));
 
-        tracing::info!("connected to object repository at {url}");
+        tracing::info!("connected to database repositories");
 
         Ok(Self {
             auth_cookies: AuthCookies::for_origin(
@@ -124,12 +138,17 @@ impl AppState {
             auth: Arc::new(auth),
             sessions,
             users: Arc::new(users),
+            tenants,
             rpc,
             plugins: Arc::new(PluginAssetService::new(
                 plugins,
                 config.public_origin.clone(),
             )),
-            events: Arc::new(EventService::new(events_bus, EventServiceConfig::default())),
+            events: Arc::new(EventService::new(
+                authorization,
+                events_bus,
+                EventServiceConfig::default(),
+            )),
             health_check: Arc::new(HealthCheckService),
             bootstrap,
             public_origin: config.public_origin.clone(),

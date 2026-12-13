@@ -4,16 +4,21 @@ use canopy_plugin_cache::{
     PluginCache, PluginCacheError, PluginFilePath, PluginName, PluginVersion,
 };
 use canopy_protocol::rpc::{PluginStatus, RpcCode, RpcRequest};
+use canopy_server_event_bus::{Event, EventBus, EventBusMessage, EventSource};
 use canopy_server_repositories::{
     plugin::{
-        PluginInstance, PluginRepository, PluginRepositoryError, PluginRepositoryTransaction,
+        AccessScope, PluginInstance, PluginPolicy, PluginRepository, PluginRepositoryError,
+        PluginRepositoryTransaction,
     },
     tenant::TenantId,
     users::UserId,
 };
 
-use canopy_server_event_bus::{Event, EventBus, EventSource};
-use tokio::{io::AsyncReadExt, sync::Semaphore};
+use crate::authz::{AccessRequirement, AuthorizationError, AuthorizationService};
+use tokio::{
+    io::AsyncReadExt,
+    sync::{Mutex, Semaphore},
+};
 use wasmtime::{
     Cache, Inlining, OptLevel,
     component::{Component, Linker, ResourceTable},
@@ -106,7 +111,7 @@ impl From<wasmtime::Error> for PluginServiceError {
 
 struct ExecutionState {
     instance_id: PluginInstanceId,
-    transaction: Arc<Box<dyn PluginRepositoryTransaction>>,
+    transaction: Arc<Mutex<Box<dyn PluginRepositoryTransaction>>>,
     table: ResourceTable,
     clocks: WasiClocksCtx,
     random: WasiRandomCtx,
@@ -142,6 +147,7 @@ fn create_linker(engine: &Engine) -> wasmtime::Result<Linker<ExecutionState>> {
 
 pub struct PluginService {
     plugins: Arc<dyn PluginRepository>,
+    authorization: Arc<AuthorizationService>,
     data: Arc<dyn PluginCache>,
     events: Arc<dyn EventBus>,
     engine: Engine,
@@ -152,6 +158,7 @@ pub struct PluginService {
 impl PluginService {
     pub fn new(
         plugins: Arc<dyn PluginRepository>,
+        authorization: Arc<AuthorizationService>,
         data: Arc<dyn PluginCache>,
         events: Arc<dyn EventBus>,
     ) -> Result<Self, PluginServiceError> {
@@ -173,6 +180,7 @@ impl PluginService {
 
         Ok(Self {
             plugins,
+            authorization,
             data,
             events,
             engine,
@@ -200,6 +208,24 @@ impl PluginService {
             .permits
             .try_acquire()
             .map_err(|_| PluginServiceError::Busy)?;
+
+        match self
+            .authorization
+            .authorize(
+                tenant_id,
+                user_id,
+                &AccessRequirement::PluginInstance(instance_id),
+            )
+            .await
+        {
+            Ok(()) => {}
+            Err(AuthorizationError::Forbidden) => {
+                return Err(PluginServiceError::PluginInstanceNotFound);
+            }
+            Err(AuthorizationError::Internal(error)) => {
+                return Err(PluginServiceError::InternalEngineError(error));
+            }
+        }
 
         let instance = self
             .plugins
@@ -232,18 +258,26 @@ impl PluginService {
                 .await
                 .map_err(|error| PluginServiceError::InternalEngineError(error.into()))??;
 
-        let transaction = self.plugins.begin_transaction(tenant_id).await?;
+        let mut transaction = self.plugins.begin_transaction(tenant_id, user_id).await?;
+
+        let path = transaction
+            .access(instance_id, AccessScope::Ancestors)
+            .await?;
+
+        if AuthorizationService::evaluate_access(&path, AccessScope::Ancestors).is_err() {
+            return Err(PluginServiceError::PluginInstanceNotFound);
+        }
 
         let context = RequestContext {
             tenant_id: tenant_id.to_string(),
             user_id: user_id.to_string(),
             instance_id: instance.id.to_string(),
-            config: instance.config.to_string(),
+            config: serde_json::Value::Object(instance.config).to_string(),
         };
 
         let state = ExecutionState {
             instance_id: instance.id,
-            transaction: Arc::new(transaction),
+            transaction: Arc::new(Mutex::new(transaction)),
             table: ResourceTable::new(),
             clocks: WasiClocksCtx::default(),
             random: WasiRandomCtx::default(),
@@ -343,16 +377,41 @@ impl PluginService {
             ))
         })?;
 
+        let mut transaction = transaction.into_inner();
+
         match invocation {
-            Ok((data, events)) => {
+            Ok((data, mut events)) => {
+                if events
+                    .iter()
+                    .any(|published| published.access == PluginPolicy::Inherited)
+                {
+                    let instance_policy = match transaction.effective_policy(instance.id).await {
+                        Ok(policy) => policy,
+                        Err(error) => {
+                            if let Err(rollback_error) = transaction.rollback().await {
+                                tracing::warn!(%rollback_error, "failed to roll back plugin transaction");
+                            }
+
+                            return Err(error.into());
+                        }
+                    };
+
+                    for published in &mut events {
+                        if published.access == PluginPolicy::Inherited {
+                            published.access = instance_policy.clone();
+                        }
+                    }
+                }
+
                 transaction.commit().await?;
+
                 self.announce(tenant_id, events).await;
 
                 Ok(data)
             }
             Err(error) => {
-                if let Err(cancel_error) = transaction.cancel().await {
-                    tracing::warn!(%cancel_error, "failed to cancel plugin transaction");
+                if let Err(rollback_error) = transaction.rollback().await {
+                    tracing::warn!(%rollback_error, "failed to roll back plugin transaction");
                 }
 
                 Err(error)
@@ -361,11 +420,11 @@ impl PluginService {
     }
 
     /// Publishes events returned by a successful invocation.
-    async fn announce(&self, tenant_id: TenantId, events: Vec<Event>) {
-        for event in events {
-            let source = event.source;
+    async fn announce(&self, tenant_id: TenantId, events: Vec<EventBusMessage>) {
+        for published in events {
+            let source = published.event.source;
 
-            if let Err(error) = self.events.publish(tenant_id, event).await {
+            if let Err(error) = self.events.publish(tenant_id, published).await {
                 tracing::warn!(tenant_id = %tenant_id, ?source, %error, "plugin event was not published");
             }
         }
@@ -375,7 +434,7 @@ impl PluginService {
 fn parse_plugin_events(
     instance_id: PluginInstanceId,
     raw_events: Vec<PluginEvent>,
-) -> Result<Vec<Event>, PluginServiceError> {
+) -> Result<Vec<EventBusMessage>, PluginServiceError> {
     if raw_events.len() > MAX_EVENTS_PER_INVOCATION {
         return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
             "plugin emitted more than {MAX_EVENTS_PER_INVOCATION} events"
@@ -407,10 +466,19 @@ fn parse_plugin_events(
             ))
         })?;
 
-        events.push(Event {
-            name: event.name,
-            source,
-            payload,
+        let access = PluginPolicy::try_from(event.access).map_err(|error| {
+            PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
+                "plugin event access policy is invalid: {error:?}"
+            ))
+        })?;
+
+        events.push(EventBusMessage {
+            event: Event {
+                name: event.name,
+                source,
+                payload,
+            },
+            access,
         });
     }
 

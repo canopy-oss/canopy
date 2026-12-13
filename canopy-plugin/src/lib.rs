@@ -1,5 +1,6 @@
 pub use canopy_plugin_macros::{CanopyPluginError, service};
 pub use canopy_protocol::rpc::{RpcCode, RpcError};
+pub use canopy_protocol::{ChildCursor, GroupId, PluginPolicy, UserId};
 
 #[doc(hidden)]
 pub mod __private {

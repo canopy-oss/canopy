@@ -11,7 +11,7 @@ use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::plugin::{
     MockPluginRepository, MockPluginRepositoryTransaction, PluginRepositoryTransaction,
 };
-use canopy_services::auth::{SessionTokenConfig, SessionTokenIssuer};
+use canopy_services::authn::{SessionTokenConfig, SessionTokenIssuer};
 use http_body_util::BodyExt;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde_json::{Value, json};
@@ -19,15 +19,16 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::*;
+use canopy_server_repositories::plugin::{AccessMode, InstanceAccess};
 
 const PRIVATE_KEY: &[u8] =
-    include_bytes!("../../../canopy-services/src/auth/testdata/session_private.pem");
+    include_bytes!("../../../canopy-services/src/authn/testdata/session_private.pem");
 const PUBLIC_KEY: &[u8] =
-    include_bytes!("../../../canopy-services/src/auth/testdata/session_public.pem");
+    include_bytes!("../../../canopy-services/src/authn/testdata/session_public.pem");
 
 const USER_ID: Uuid = Uuid::from_u128(4);
 
-fn component() -> &'static Vec<u8> {
+pub(in crate::routes) fn component() -> &'static Vec<u8> {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
 
     BYTES.get_or_init(|| {
@@ -89,8 +90,17 @@ fn app(plugins: MockPluginRepository, cache: MockPluginCache) -> Router {
     )
     .unwrap();
 
+    let plugins = Arc::new(plugins);
+
+    let authz = Arc::new(canopy_services::authz::AuthorizationService::new(
+        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
+        Arc::new(canopy_server_repositories::tenant::MockTenantRepository::new()),
+        plugins.clone(),
+    ));
+
     let rpc = PluginService::new(
-        Arc::new(plugins),
+        plugins,
+        authz,
         Arc::new(cache),
         Arc::new(MockEventBus::new()),
     )
@@ -123,7 +133,7 @@ fn token(user_id: Uuid) -> String {
     .unwrap()
 }
 
-async fn call(
+pub(in crate::routes) async fn call(
     app: Router,
     auth: Option<&str>,
     instance_id: &str,
@@ -168,6 +178,14 @@ async fn call(
 fn instances() -> MockPluginRepository {
     let mut plugins = MockPluginRepository::new();
 
+    plugins.expect_access_path().returning(|_, _, id| {
+        Ok(vec![InstanceAccess {
+            id,
+            mode: AccessMode::Public,
+            member: false,
+        }])
+    });
+
     plugins.expect_get_instance().returning(|tenant_id, id| {
         Ok(Some(
             serde_json::from_value(json!({
@@ -178,17 +196,29 @@ fn instances() -> MockPluginRepository {
                     "version": "1.0.0",
                 },
                 "config": {},
+                "metadata": {},
                 "created_at": "2026-11-13T00:00:00Z",
                 "updated_at": "2026-11-13T00:00:00Z",
+                "created_by": Uuid::from_u128(5),
+                "updated_by": Uuid::from_u128(5),
             }))
             .unwrap(),
         ))
     });
 
-    plugins.expect_begin_transaction().returning(|_| {
+    plugins.expect_begin_transaction().returning(|_, _| {
         let mut tx = MockPluginRepositoryTransaction::new();
+
+        tx.expect_access().returning(|id, _| {
+            Ok(vec![InstanceAccess {
+                id,
+                mode: AccessMode::Public,
+                member: false,
+            }])
+        });
+
         tx.expect_commit().returning(|| Ok(()));
-        tx.expect_cancel().returning(|| Ok(()));
+        tx.expect_rollback().returning(|| Ok(()));
 
         Ok(Box::new(tx) as Box<dyn PluginRepositoryTransaction>)
     });
@@ -317,7 +347,7 @@ async fn authenticated_rpc_sets_status_headers_and_preserves_payloads() {
 async fn unknown_instances_and_private_engine_errors_are_mapped_to_http_errors() {
     let mut missing = MockPluginRepository::new();
 
-    missing.expect_get_instance().returning(|_, _| Ok(None));
+    missing.expect_access_path().returning(|_, _, _| Ok(vec![]));
 
     let (status, _, _) = call(
         app(missing, MockPluginCache::new()),

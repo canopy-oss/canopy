@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use canopy_protocol::{PluginInstanceId, TenantId};
-use canopy_server_event_bus::{Event, EventBus, EventSource};
+use canopy_protocol::{PluginInstanceId, PluginPolicy, TenantId};
+use canopy_server_event_bus::{Event, EventBus, EventBusMessage, EventSource};
 use futures::StreamExt;
 use serde_json::json;
 use tokio::time::timeout;
@@ -27,11 +27,14 @@ fn source_b() -> EventSource {
     }
 }
 
-fn sample_event(source: EventSource, name: &str) -> Event {
-    Event {
-        name: name.into(),
-        source,
-        payload: json!({ "id": "a" }),
+fn sample_event(source: EventSource, name: &str) -> EventBusMessage {
+    EventBusMessage {
+        event: Event {
+            name: name.into(),
+            source,
+            payload: json!({ "id": "a" }),
+        },
+        access: PluginPolicy::Public,
     }
 }
 

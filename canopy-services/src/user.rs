@@ -5,12 +5,15 @@ use canopy_server_repositories::{
     users::{User, UserId, UserRepository, UserRepositoryError, UserStatus},
 };
 
+pub use canopy_server_repositories::users::UserRole;
+
 #[cfg(test)]
 mod tests;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublicUserProfile {
     pub user_id: UserId,
+    pub role: UserRole,
     pub display_name: String,
     pub email: String,
     pub email_verified: bool,
@@ -21,6 +24,7 @@ impl From<User> for PublicUserProfile {
     fn from(user: User) -> Self {
         Self {
             user_id: user.id,
+            role: user.role,
             display_name: user.profile.display_name,
             email: user.profile.email,
             email_verified: user.profile.email_verified,

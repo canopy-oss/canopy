@@ -1,0 +1,35 @@
+mod m20261212_000001_initial;
+
+use anyhow::{Result, ensure};
+use sea_orm::DatabaseConnection;
+use sea_orm_migration::prelude::*;
+
+struct Migrator;
+
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![Box::new(m20261212_000001_initial::Migration)]
+    }
+}
+
+/// Applies pending migrations and checks applied migration versions.
+pub async fn migrate(db: &DatabaseConnection) -> Result<()> {
+    Migrator::up(db, None).await?;
+
+    Ok(())
+}
+
+/// Checks migration history without creating or changing tables.
+pub async fn validate(db: &DatabaseConnection) -> Result<()> {
+    let pending = Migrator::get_pending_migrations_read_only(db).await?;
+
+    ensure!(
+        pending.is_empty(),
+        "database migrations pending; run canopy-migrate-seaorm"
+    );
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

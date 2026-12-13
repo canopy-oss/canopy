@@ -1,10 +1,10 @@
 use canopy_plugin::prelude::*;
 use canopy_plugin::runtime::{
-    CollectionKey, CompositeKey, Direction, ObjectQuery, RangeKey, StoredObject,
+    CollectionKey, CompositeKey, Direction, ObjectCursor, ObjectQuery, RangeKey, StoredObject,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{Todo, TodoApi, TodoError, TodoEvent};
+use crate::protocol::{Todo, TodoApi, TodoError, TodoEvent, TodoPage};
 
 struct TodoPlugin;
 
@@ -88,18 +88,24 @@ impl TodoApi for TodoPlugin {
 
     async fn list(
         ctx: &mut RpcContext,
-        limit: u64,
+        limit: std::num::NonZeroU16,
         descending: bool,
-    ) -> RpcResult<Vec<Todo>, TodoError> {
-        if limit == 0 || limit > 200 {
-            return Err(TodoError::InvalidLimit.into());
-        }
+        after: Option<String>,
+    ) -> RpcResult<TodoPage, TodoError> {
+        let after = after
+            .as_deref()
+            .map(key)
+            .transpose()?
+            .map(|key| ObjectCursor {
+                range_key: key.range_key,
+            });
 
-        let objects = ctx
+        let page = ctx
             .runtime()
             .query_objects::<Value>(ObjectQuery {
                 collection_key: collection(),
                 range: None,
+                after,
                 limit,
                 direction: if descending {
                     Direction::Desc
@@ -109,7 +115,13 @@ impl TodoApi for TodoPlugin {
             })
             .await?;
 
-        Ok(objects.into_iter().map(Into::into).collect())
+        Ok(TodoPage {
+            items: page.objects.into_iter().map(Into::into).collect(),
+            next: page
+                .next
+                .and_then(|cursor| cursor.range_key)
+                .map(Into::into),
+        })
     }
 
     async fn complete(

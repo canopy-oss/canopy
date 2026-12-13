@@ -1,3 +1,5 @@
+use std::num::NonZeroU16;
+
 use canopy_plugin_cache::{InvalidName, InvalidVersion, PluginIdentity, PluginName, PluginVersion};
 use canopy_server_repositories::plugin::{
     self as repository, CollectionKey, NewPluginInstance, PluginInstance, PluginInstanceId,
@@ -9,7 +11,15 @@ use super::{ExecutionState, canopy::server_plugin::plugin_runtime_service as bin
 
 impl From<PluginRepositoryError> for bindings::RuntimeError {
     fn from(error: PluginRepositoryError) -> Self {
-        Self::Engine(error.to_string())
+        match error {
+            repository::PluginRepositoryError::NotFound => {
+                Self::InvalidArgument("plugin instance not found".to_owned())
+            }
+            repository::PluginRepositoryError::InvalidRequest(error) => {
+                Self::InvalidArgument(error.to_string())
+            }
+            other => Self::Engine(other.to_string()),
+        }
     }
 }
 
@@ -97,6 +107,22 @@ impl TryFrom<bindings::RangeFilter> for repository::RangeFilter {
     }
 }
 
+fn page_limit(limit: u16) -> Result<NonZeroU16, bindings::RuntimeError> {
+    NonZeroU16::new(limit).ok_or_else(|| {
+        bindings::RuntimeError::InvalidArgument("page limit must be positive".into())
+    })
+}
+
+impl TryFrom<bindings::ObjectCursor> for repository::ObjectCursor {
+    type Error = bindings::RuntimeError;
+
+    fn try_from(cursor: bindings::ObjectCursor) -> Result<Self, Self::Error> {
+        Ok(Self {
+            range_key: cursor.range_key.map(RangeKey::try_from).transpose()?,
+        })
+    }
+}
+
 impl TryFrom<bindings::Query> for repository::Query {
     type Error = bindings::RuntimeError;
 
@@ -107,9 +133,21 @@ impl TryFrom<bindings::Query> for repository::Query {
         Ok(Self {
             collection_key,
             range,
-            limit: query.limit,
+            after: query.after.map(TryInto::try_into).transpose()?,
+            limit: page_limit(query.limit)?,
             direction: query.direction.into(),
         })
+    }
+}
+
+impl From<repository::ObjectPage> for bindings::ObjectPage {
+    fn from(page: repository::ObjectPage) -> Self {
+        Self {
+            objects: page.objects.into_iter().map(Into::into).collect(),
+            next: page.next.map(|cursor| bindings::ObjectCursor {
+                range_key: cursor.range_key.map(Into::into),
+            }),
+        }
     }
 }
 
@@ -120,6 +158,8 @@ impl From<repository::Object> for bindings::Object {
             revision: object.revision,
             created_at: object.created_at.to_rfc3339(),
             updated_at: object.updated_at.map(|time| time.to_rfc3339()),
+            created_by: object.created_by.to_string(),
+            updated_by: object.updated_by.to_string(),
             value: object.value.to_string(),
         }
     }
@@ -151,14 +191,114 @@ impl From<PluginInstance> for bindings::PluginInstance {
             id: instance.id.to_string(),
             plugin: instance.identity.into(),
             parent: instance.parent.map(|id| id.to_string()),
-            config: instance.config.to_string(),
+            config: serde_json::Value::Object(instance.config).to_string(),
+            metadata: serde_json::Value::Object(instance.metadata).to_string(),
             created_at: instance.created_at.to_rfc3339(),
             updated_at: instance.updated_at.to_rfc3339(),
+            created_by: instance.created_by.to_string(),
+            updated_by: instance.updated_by.to_string(),
+        }
+    }
+}
+
+impl TryFrom<bindings::ChildCursor> for repository::ChildCursor {
+    type Error = bindings::RuntimeError;
+
+    fn try_from(cursor: bindings::ChildCursor) -> Result<Self, Self::Error> {
+        let created_at = cursor
+            .created_at
+            .parse()
+            .map_err(|_| Self::Error::InvalidArgument("invalid child cursor timestamp".into()))?;
+
+        Ok(Self {
+            created_at,
+            id: cursor.id.parse()?,
+        })
+    }
+}
+
+impl TryFrom<bindings::ChildQuery> for repository::ChildQuery {
+    type Error = bindings::RuntimeError;
+
+    fn try_from(query: bindings::ChildQuery) -> Result<Self, Self::Error> {
+        Ok(Self {
+            plugin: query.plugin.map(TryInto::try_into).transpose()?,
+            after: query.after.map(TryInto::try_into).transpose()?,
+            limit: page_limit(query.limit)?,
+        })
+    }
+}
+
+impl From<repository::ChildPage> for bindings::ChildPage {
+    fn from(page: repository::ChildPage) -> Self {
+        Self {
+            children: page.children.into_iter().map(Into::into).collect(),
+            next: page.next.map(|cursor| bindings::ChildCursor {
+                created_at: cursor.created_at.to_rfc3339(),
+                id: cursor.id.to_string(),
+            }),
+        }
+    }
+}
+
+impl TryFrom<bindings::AccessPolicy> for repository::PluginPolicy {
+    type Error = bindings::RuntimeError;
+
+    fn try_from(policy: bindings::AccessPolicy) -> Result<Self, Self::Error> {
+        match policy {
+            bindings::AccessPolicy::Inherited => Ok(Self::Inherited),
+            bindings::AccessPolicy::Public => Ok(Self::Public),
+            bindings::AccessPolicy::Membership(membership) => {
+                let users = membership
+                    .users
+                    .into_iter()
+                    .map(|id| id.parse())
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                let groups = membership
+                    .groups
+                    .into_iter()
+                    .map(|id| id.parse())
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                Ok(Self::Membership { users, groups })
+            }
         }
     }
 }
 
 impl bindings::Host for ExecutionState {}
+
+/// Returns a visible direct child of `caller`.
+pub(super) async fn direct_child(
+    transaction: &mut Box<dyn repository::PluginRepositoryTransaction>,
+    caller: PluginInstanceId,
+    target: PluginInstanceId,
+) -> Result<Option<PluginInstance>, bindings::RuntimeError> {
+    let instance = transaction
+        .get_instance(target)
+        .await
+        .map_err(bindings::RuntimeError::from)?;
+
+    let Some(instance) = instance.filter(|instance| instance.parent == Some(caller)) else {
+        return Ok(None);
+    };
+
+    let path = transaction
+        .access(target, repository::AccessScope::Ancestors)
+        .await?;
+
+    Ok(crate::authz::AuthorizationService::evaluate_access(
+        &path,
+        repository::AccessScope::Ancestors,
+    )
+    .is_ok()
+    .then_some(instance))
+}
+
+pub(super) fn not_found() -> bindings::RuntimeError {
+    PluginRepositoryError::NotFound.into()
+}
 
 impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
     async fn put_object(
@@ -177,6 +317,8 @@ impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
         });
 
         Ok(transaction
+            .lock()
+            .await
             .put_object(instance_id, put)
             .await
             .map(Into::into)
@@ -199,6 +341,8 @@ impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
         });
 
         Ok(transaction
+            .lock()
+            .await
             .get_object(instance_id, key)
             .await
             .map(|object| object.map(Into::into))
@@ -208,7 +352,7 @@ impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
     async fn query_objects(
         accessor: &Accessor<ExecutionState, Self>,
         query: bindings::Query,
-    ) -> wasmtime::Result<Result<Vec<bindings::Object>, bindings::RuntimeError>> {
+    ) -> wasmtime::Result<Result<bindings::ObjectPage, bindings::RuntimeError>> {
         let query = match repository::Query::try_from(query) {
             Ok(query) => query,
             Err(error) => return Ok(Err(error)),
@@ -221,9 +365,11 @@ impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
         });
 
         Ok(transaction
+            .lock()
+            .await
             .query_objects(instance_id, query)
             .await
-            .map(|objects| objects.into_iter().map(Into::into).collect())
+            .map(Into::into)
             .map_err(Into::into))
     }
 
@@ -243,6 +389,8 @@ impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
         });
 
         Ok(transaction
+            .lock()
+            .await
             .delete_object(instance_id, key)
             .await
             .map(|object| object.map(Into::into))
@@ -263,6 +411,40 @@ impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
             Err(error) => return Ok(Err(error.into())),
         };
 
+        let metadata = match serde_json::from_str(&instance.metadata) {
+            Ok(metadata) => metadata,
+            Err(error) => return Ok(Err(error.into())),
+        };
+
+        let (transaction, parent) = accessor.with(|mut access| {
+            let state = access.get();
+
+            (state.transaction.clone(), state.instance_id)
+        });
+
+        let created = transaction
+            .lock()
+            .await
+            .create_instance(NewPluginInstance {
+                plugin,
+                parent: Some(parent),
+                config,
+                metadata,
+            })
+            .await;
+
+        Ok(created.map(Into::into).map_err(Into::into))
+    }
+
+    async fn list_children(
+        accessor: &Accessor<ExecutionState, Self>,
+        request: bindings::ChildQuery,
+    ) -> wasmtime::Result<Result<bindings::ChildPage, bindings::RuntimeError>> {
+        let query = match repository::ChildQuery::try_from(request) {
+            Ok(query) => query,
+            Err(error) => return Ok(Err(error)),
+        };
+
         let (transaction, parent) = accessor.with(|mut access| {
             let state = access.get();
 
@@ -270,17 +452,15 @@ impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
         });
 
         Ok(transaction
-            .create_instance(NewPluginInstance {
-                plugin,
-                parent: Some(parent),
-                config,
-            })
+            .lock()
+            .await
+            .list_children(parent, query)
             .await
             .map(Into::into)
             .map_err(Into::into))
     }
 
-    async fn get_instance(
+    async fn get_child_instance(
         accessor: &Accessor<ExecutionState, Self>,
         id: String,
     ) -> wasmtime::Result<Result<Option<bindings::PluginInstance>, bindings::RuntimeError>> {
@@ -289,30 +469,159 @@ impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
             Err(error) => return Ok(Err(error.into())),
         };
 
-        let transaction = accessor.with(|mut access| access.get().transaction.clone());
+        let (transaction, caller) = accessor.with(|mut access| {
+            let state = access.get();
 
-        Ok(transaction
-            .get_instance(id)
+            (state.transaction.clone(), state.instance_id)
+        });
+
+        let mut transaction = transaction.lock().await;
+
+        Ok(direct_child(&mut transaction, caller, id)
             .await
+            .map(|instance| instance.map(Into::into)))
+    }
+
+    async fn delete_child_instance(
+        accessor: &Accessor<ExecutionState, Self>,
+        id: String,
+    ) -> wasmtime::Result<Result<Option<bindings::PluginInstance>, bindings::RuntimeError>> {
+        let id = match id.parse::<PluginInstanceId>() {
+            Ok(id) => id,
+            Err(error) => return Ok(Err(error.into())),
+        };
+
+        let (transaction, caller) = accessor.with(|mut access| {
+            let state = access.get();
+
+            (state.transaction.clone(), state.instance_id)
+        });
+
+        let mut transaction = transaction.lock().await;
+
+        match direct_child(&mut transaction, caller, id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(Err(not_found())),
+            Err(error) => return Ok(Err(error)),
+        }
+
+        let subtree = match transaction
+            .access(id, repository::AccessScope::Subtree)
+            .await
+        {
+            Ok(subtree) => subtree,
+            Err(error) => return Ok(Err(error.into())),
+        };
+
+        if crate::authz::AuthorizationService::evaluate_access(
+            &subtree,
+            repository::AccessScope::Subtree,
+        )
+        .is_err()
+        {
+            return Ok(Err(not_found()));
+        }
+
+        let deleted = transaction.delete_instance(id).await;
+
+        Ok(deleted
             .map(|instance| instance.map(Into::into))
             .map_err(Into::into))
     }
 
-    async fn delete_instance(
+    async fn update_metadata(
+        accessor: &Accessor<ExecutionState, Self>,
+        patch: String,
+    ) -> wasmtime::Result<Result<bindings::PluginInstance, bindings::RuntimeError>> {
+        let patch = match serde_json::from_str(&patch) {
+            Ok(patch) => patch,
+            Err(error) => return Ok(Err(error.into())),
+        };
+
+        let (transaction, instance_id) = accessor.with(|mut access| {
+            let state = access.get();
+
+            (state.transaction.clone(), state.instance_id)
+        });
+
+        let updated = transaction
+            .lock()
+            .await
+            .update_metadata(instance_id, patch)
+            .await;
+
+        Ok(updated.map(Into::into).map_err(Into::into))
+    }
+
+    async fn update_child_config(
         accessor: &Accessor<ExecutionState, Self>,
         id: String,
-    ) -> wasmtime::Result<Result<Option<bindings::PluginInstance>, bindings::RuntimeError>> {
+        patch: String,
+    ) -> wasmtime::Result<Result<bindings::PluginInstance, bindings::RuntimeError>> {
         let id = match id.parse::<PluginInstanceId>() {
             Ok(id) => id,
             Err(error) => return Ok(Err(error.into())),
         };
 
-        let transaction = accessor.with(|mut access| access.get().transaction.clone());
+        let patch = match serde_json::from_str(&patch) {
+            Ok(patch) => patch,
+            Err(error) => return Ok(Err(error.into())),
+        };
+
+        let (transaction, caller) = accessor.with(|mut access| {
+            let state = access.get();
+
+            (state.transaction.clone(), state.instance_id)
+        });
+
+        let mut transaction = transaction.lock().await;
+
+        match direct_child(&mut transaction, caller, id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(Err(not_found())),
+            Err(error) => return Ok(Err(error)),
+        }
 
         Ok(transaction
-            .delete_instance(id)
+            .update_config(id, patch)
             .await
-            .map(|instance| instance.map(Into::into))
+            .map(Into::into)
+            .map_err(Into::into))
+    }
+
+    async fn update_child_access_policy(
+        accessor: &Accessor<ExecutionState, Self>,
+        id: String,
+        policy: bindings::AccessPolicy,
+    ) -> wasmtime::Result<Result<bindings::PluginInstance, bindings::RuntimeError>> {
+        let id = match id.parse::<PluginInstanceId>() {
+            Ok(id) => id,
+            Err(error) => return Ok(Err(error.into())),
+        };
+
+        let policy = match repository::PluginPolicy::try_from(policy) {
+            Ok(policy) => policy,
+            Err(error) => return Ok(Err(error)),
+        };
+
+        let (transaction, caller) = accessor.with(|mut access| {
+            let state = access.get();
+
+            (state.transaction.clone(), state.instance_id)
+        });
+
+        let mut transaction = transaction.lock().await;
+
+        match direct_child(&mut transaction, caller, id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(Err(not_found())),
+            Err(error) => return Ok(Err(error)),
+        }
+
+        Ok(transaction
+            .update_access_policy(id, policy)
+            .await
+            .map(Into::into)
             .map_err(Into::into))
     }
 }

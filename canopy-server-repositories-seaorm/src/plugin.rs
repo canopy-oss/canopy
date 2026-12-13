@@ -1,0 +1,305 @@
+use std::num::NonZeroU16;
+
+use async_trait::async_trait;
+use canopy_server_repositories::{plugin::*, tenant::TenantId, users::UserId};
+use sea_orm::{DatabaseConnection, DatabaseTransaction};
+
+use crate::{connection::begin_transaction, error::plugin_error};
+
+mod queries;
+
+const DEFAULT_MAX_PAGE_SIZE: NonZeroU16 = NonZeroU16::new(100).unwrap();
+
+pub struct SeaOrmPluginRepository {
+    db: DatabaseConnection,
+    max_page_size: NonZeroU16,
+}
+
+impl SeaOrmPluginRepository {
+    pub fn new(db: DatabaseConnection) -> Self {
+        Self {
+            db,
+            max_page_size: DEFAULT_MAX_PAGE_SIZE,
+        }
+    }
+
+    pub fn with_max_page_size(mut self, max_page_size: NonZeroU16) -> Self {
+        self.max_page_size = max_page_size;
+
+        self
+    }
+}
+
+#[async_trait]
+impl PluginRepository for SeaOrmPluginRepository {
+    async fn access_path(
+        &self,
+        tenant_id: TenantId,
+        actor_id: UserId,
+        id: PluginInstanceId,
+    ) -> Result<Vec<InstanceAccess>, PluginRepositoryError> {
+        queries::access(&self.db, tenant_id, actor_id, id, AccessScope::Ancestors).await
+    }
+
+    async fn create_instance(
+        &self,
+        tenant_id: TenantId,
+        actor_id: UserId,
+        instance: NewPluginInstance,
+    ) -> Result<PluginInstance, PluginRepositoryError> {
+        queries::create_instance(&self.db, tenant_id, actor_id, instance).await
+    }
+
+    async fn get_instance(
+        &self,
+        tenant_id: TenantId,
+        id: PluginInstanceId,
+    ) -> Result<Option<PluginInstance>, PluginRepositoryError> {
+        queries::get_instance(&self.db, tenant_id, id).await
+    }
+
+    async fn delete_instance(
+        &self,
+        tenant_id: TenantId,
+        id: PluginInstanceId,
+    ) -> Result<Option<PluginInstance>, PluginRepositoryError> {
+        queries::delete_instance(&self.db, tenant_id, id).await
+    }
+
+    async fn update_config(
+        &self,
+        tenant_id: TenantId,
+        actor_id: UserId,
+        id: PluginInstanceId,
+        patch: JsonObject,
+    ) -> Result<PluginInstance, PluginRepositoryError> {
+        let mut transaction = self.begin_transaction(tenant_id, actor_id).await?;
+
+        let updated = transaction.update_config(id, patch).await?;
+
+        transaction.commit().await?;
+
+        Ok(updated)
+    }
+
+    async fn update_metadata(
+        &self,
+        tenant_id: TenantId,
+        actor_id: UserId,
+        id: PluginInstanceId,
+        patch: JsonObject,
+    ) -> Result<PluginInstance, PluginRepositoryError> {
+        let mut transaction = self.begin_transaction(tenant_id, actor_id).await?;
+
+        let updated = transaction.update_metadata(id, patch).await?;
+
+        transaction.commit().await?;
+
+        Ok(updated)
+    }
+
+    async fn put_object(
+        &self,
+        tenant_id: TenantId,
+        instance_id: PluginInstanceId,
+        actor_id: UserId,
+        object: Put,
+    ) -> Result<Object, PluginRepositoryError> {
+        queries::put_object(&self.db, tenant_id, instance_id, actor_id, object).await
+    }
+
+    async fn get_object(
+        &self,
+        tenant_id: TenantId,
+        instance_id: PluginInstanceId,
+        key: CompositeKey,
+    ) -> Result<Option<Object>, PluginRepositoryError> {
+        queries::get_object(&self.db, tenant_id, instance_id, key).await
+    }
+
+    async fn query_objects(
+        &self,
+        tenant_id: TenantId,
+        instance_id: PluginInstanceId,
+        query: Query,
+    ) -> Result<ObjectPage, PluginRepositoryError> {
+        queries::query_objects(&self.db, tenant_id, instance_id, query, self.max_page_size).await
+    }
+
+    async fn delete_object(
+        &self,
+        tenant_id: TenantId,
+        instance_id: PluginInstanceId,
+        key: CompositeKey,
+    ) -> Result<Option<Object>, PluginRepositoryError> {
+        queries::delete_object(&self.db, tenant_id, instance_id, key).await
+    }
+
+    async fn begin_transaction(
+        &self,
+        tenant_id: TenantId,
+        actor_id: UserId,
+    ) -> Result<Box<dyn PluginRepositoryTransaction>, PluginRepositoryError> {
+        let tx = begin_transaction(&self.db).await.map_err(plugin_error)?;
+
+        Ok(Box::new(SeaOrmPluginTransaction {
+            tenant_id,
+            actor_id,
+            max_page_size: self.max_page_size,
+            tx,
+        }))
+    }
+}
+
+struct SeaOrmPluginTransaction {
+    tenant_id: TenantId,
+    actor_id: UserId,
+    max_page_size: NonZeroU16,
+    tx: DatabaseTransaction,
+}
+
+#[async_trait]
+impl PluginRepositoryTransaction for SeaOrmPluginTransaction {
+    async fn access(
+        &mut self,
+        id: PluginInstanceId,
+        scope: AccessScope,
+    ) -> Result<Vec<InstanceAccess>, PluginRepositoryError> {
+        queries::access(&self.tx, self.tenant_id, self.actor_id, id, scope).await
+    }
+
+    async fn effective_policy(
+        &mut self,
+        id: PluginInstanceId,
+    ) -> Result<PluginPolicy, PluginRepositoryError> {
+        queries::effective_policy(&self.tx, self.tenant_id, id).await
+    }
+
+    async fn list_children(
+        &mut self,
+        parent: PluginInstanceId,
+        query: ChildQuery,
+    ) -> Result<ChildPage, PluginRepositoryError> {
+        queries::list_children(
+            &self.tx,
+            self.tenant_id,
+            self.actor_id,
+            parent,
+            query,
+            self.max_page_size,
+        )
+        .await
+    }
+
+    async fn update_access_policy(
+        &mut self,
+        id: PluginInstanceId,
+        policy: PluginPolicy,
+    ) -> Result<PluginInstance, PluginRepositoryError> {
+        queries::update_access_policy(&self.tx, self.tenant_id, self.actor_id, id, policy).await
+    }
+
+    async fn create_instance(
+        &mut self,
+        instance: NewPluginInstance,
+    ) -> Result<PluginInstance, PluginRepositoryError> {
+        queries::create_instance(&self.tx, self.tenant_id, self.actor_id, instance).await
+    }
+
+    async fn get_instance(
+        &mut self,
+        id: PluginInstanceId,
+    ) -> Result<Option<PluginInstance>, PluginRepositoryError> {
+        queries::get_instance(&self.tx, self.tenant_id, id).await
+    }
+
+    async fn delete_instance(
+        &mut self,
+        id: PluginInstanceId,
+    ) -> Result<Option<PluginInstance>, PluginRepositoryError> {
+        queries::delete_instance(&self.tx, self.tenant_id, id).await
+    }
+
+    async fn update_config(
+        &mut self,
+        id: PluginInstanceId,
+        patch: JsonObject,
+    ) -> Result<PluginInstance, PluginRepositoryError> {
+        queries::patch_instance(
+            &self.tx,
+            self.tenant_id,
+            self.actor_id,
+            id,
+            queries::Document::Config,
+            patch,
+        )
+        .await
+    }
+
+    async fn update_metadata(
+        &mut self,
+        id: PluginInstanceId,
+        patch: JsonObject,
+    ) -> Result<PluginInstance, PluginRepositoryError> {
+        queries::patch_instance(
+            &self.tx,
+            self.tenant_id,
+            self.actor_id,
+            id,
+            queries::Document::Metadata,
+            patch,
+        )
+        .await
+    }
+
+    async fn put_object(
+        &mut self,
+        instance_id: PluginInstanceId,
+        object: Put,
+    ) -> Result<Object, PluginRepositoryError> {
+        queries::put_object(&self.tx, self.tenant_id, instance_id, self.actor_id, object).await
+    }
+
+    async fn get_object(
+        &mut self,
+        instance_id: PluginInstanceId,
+        key: CompositeKey,
+    ) -> Result<Option<Object>, PluginRepositoryError> {
+        queries::get_object(&self.tx, self.tenant_id, instance_id, key).await
+    }
+
+    async fn query_objects(
+        &mut self,
+        instance_id: PluginInstanceId,
+        query: Query,
+    ) -> Result<ObjectPage, PluginRepositoryError> {
+        queries::query_objects(
+            &self.tx,
+            self.tenant_id,
+            instance_id,
+            query,
+            self.max_page_size,
+        )
+        .await
+    }
+
+    async fn delete_object(
+        &mut self,
+        instance_id: PluginInstanceId,
+        key: CompositeKey,
+    ) -> Result<Option<Object>, PluginRepositoryError> {
+        queries::delete_object(&self.tx, self.tenant_id, instance_id, key).await
+    }
+
+    async fn commit(self: Box<Self>) -> Result<(), PluginRepositoryError> {
+        self.tx.commit().await.map_err(plugin_error)?;
+
+        Ok(())
+    }
+
+    async fn rollback(self: Box<Self>) -> Result<(), PluginRepositoryError> {
+        self.tx.rollback().await.map_err(plugin_error)?;
+
+        Ok(())
+    }
+}

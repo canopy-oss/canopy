@@ -18,6 +18,7 @@ axum = { version = "0.8", features = ["ws"], optional = true }
 backon = { version = "1", default-features = false, features = ["gloo-timers-sleep"], optional = true }
 canopy-server-event-bus = { path = "canopy-server-event-bus", features = ["in-memory"], optional = true }
 canopy-server-repositories = { path = "canopy-server-repositories", optional = true }
+canopy-server-repositories-seaorm = { path = "canopy-server-repositories-seaorm", optional = true }
 canopy-plugin = { path = "canopy-plugin", optional = true }
 canopy-host-bridge = { path = "canopy-host-bridge", optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
@@ -57,7 +58,7 @@ web = [
 ]
 server = [
     "dioxus/server", "dep:canopy-services", "dep:canopy-plugin-cache", "dep:canopy-plugin-registry", "dep:oci-client",
-    "dep:anyhow", "dep:async-trait", "dep:axum", "dep:canopy-server-event-bus", "dep:canopy-server-repositories",
+    "dep:anyhow", "dep:async-trait", "dep:axum", "dep:canopy-server-event-bus", "dep:canopy-server-repositories", "dep:canopy-server-repositories-seaorm",
     "dep:futures-util", "dep:tokio", "dep:tokio-util", "dep:toml", "dep:tower-http", "dep:tracing", "dep:time", "dep:axum-extra", "dep:uuid",
 ]
 
@@ -90,6 +91,7 @@ members = [
     "canopy-services",
     "canopy-server-event-bus",
     "canopy-server-repositories",
+    "canopy-server-repositories-seaorm",
     "canopy-plugin-cache",
     "canopy-plugin-registry",
 ]

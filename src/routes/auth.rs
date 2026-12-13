@@ -13,7 +13,7 @@ use {
         http::{HeaderValue, header},
     },
     axum_extra::extract::cookie::CookieJar,
-    canopy_services::auth::AuthService,
+    canopy_services::authn::AuthenticationService,
     std::sync::Arc,
 };
 
@@ -31,7 +31,7 @@ pub struct LoginResponse {
 }
 
 /// Provider redirect endpoint. Tenant selection and all callback values are untrusted input.
-#[get("/api/auth/callback", auth: Extension<Arc<AuthService>>, query: Query<CallbackQuery>, cookies: CookieJar, policy: Extension<AuthCookies>)]
+#[get("/api/auth/callback", auth: Extension<Arc<AuthenticationService>>, query: Query<CallbackQuery>, cookies: CookieJar, policy: Extension<AuthCookies>)]
 pub async fn oidc_callback() -> Result<Response, HttpError> {
     let context = FullstackContext::current().ok_or_else(AuthHttpError::unavailable)?;
 
@@ -56,7 +56,7 @@ pub async fn oidc_callback() -> Result<Response, HttpError> {
 
 /// Start login, then navigate the browser to the returned authorization URL.
 /// Dioxus serializes HttpError as JSON containing `code` and `message`.
-#[post("/api/auth/login?tenant_slug", auth: Extension<Arc<AuthService>>, policy: Extension<AuthCookies>)]
+#[post("/api/auth/login?tenant_slug", auth: Extension<Arc<AuthenticationService>>, policy: Extension<AuthCookies>)]
 pub async fn login_tenant(tenant_slug: String) -> Result<LoginResponse, HttpError> {
     let context = FullstackContext::current().ok_or_else(AuthHttpError::unavailable)?;
     context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

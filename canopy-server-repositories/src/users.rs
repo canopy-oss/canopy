@@ -55,10 +55,19 @@ pub enum UserStatus {
     Inactive,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserRole {
+    Member,
+    Admin,
+    Owner,
+}
+
 #[derive(Debug, Clone)]
 pub struct User {
     pub id: UserId,
     pub status: UserStatus,
+    pub role: UserRole,
     pub revision: u64,
     pub profile: Profile,
     pub created_at: DateTime<Utc>,
@@ -146,6 +155,13 @@ pub trait UserRepository: Send + Sync {
         status: UserStatus,
     ) -> Result<User, UserRepositoryError>;
 
+    async fn update_role(
+        &self,
+        tenant_id: TenantId,
+        id: UserId,
+        role: UserRole,
+    ) -> Result<User, UserRepositoryError>;
+
     /// Explicit deletion removes the user's identity mappings atomically.
     async fn delete(
         &self,
@@ -159,56 +175,61 @@ pub trait UserRepository: Send + Sync {
     ) -> Result<Box<dyn UserRepositoryTransaction>, UserRepositoryError>;
 }
 
-/// Cancel after any operation fails: explicit SDK transactions can retain partial
-/// statement writes after an error, so a failed transaction must not be committed.
+/// Exclusive transaction for a single tenant's users and identities.
 #[cfg_attr(feature = "mock", mockall::automock)]
 #[async_trait]
-pub trait UserRepositoryTransaction: Send + Sync {
+pub trait UserRepositoryTransaction: Send {
     /// Create a new active user. Email addresses are case-insensitively unique across all statuses.
-    async fn create(&self, profile: Profile) -> Result<User, UserRepositoryError>;
+    async fn create(&mut self, profile: Profile) -> Result<User, UserRepositoryError>;
 
     /// Fetch the current details about a user
-    async fn get(&self, id: UserId) -> Result<Option<User>, UserRepositoryError>;
+    async fn get(&mut self, id: UserId) -> Result<Option<User>, UserRepositoryError>;
 
     /// Find a user based on their current OIDC identity
     async fn find_by_identity(
-        &self,
+        &mut self,
         identity: &OIDCInfo,
     ) -> Result<Option<User>, UserRepositoryError>;
 
     /// Case-insensitive lookup across all statuses, including unverified cached emails.
     /// Uses the current snapshot; concurrent changes to the matching set are permitted.
-    async fn find_by_email(&self, email: &str) -> Result<Option<User>, UserRepositoryError>;
+    async fn find_by_email(&mut self, email: &str) -> Result<Option<User>, UserRepositoryError>;
 
     /// Create an external identity mapping. This is a strict insert: an existing mapping,
     /// including one with the same owner, returns IdentityConflict. The database enforces
     /// one owner per (issuer, subject), one subject per (user, issuer), and owner existence.
     async fn create_identity(
-        &self,
+        &mut self,
         user_id: UserId,
         identity: OIDCInfo,
     ) -> Result<UserIdentity, UserRepositoryError>;
 
     /// Replaces the cached profile data for a User.
     async fn update_profile(
-        &self,
+        &mut self,
         id: UserId,
         profile: Profile,
     ) -> Result<User, UserRepositoryError>;
 
     /// Changes administrative status of a user.
     async fn update_status(
-        &self,
+        &mut self,
         id: UserId,
         status: UserStatus,
     ) -> Result<User, UserRepositoryError>;
 
+    async fn update_role(
+        &mut self,
+        id: UserId,
+        role: UserRole,
+    ) -> Result<User, UserRepositoryError>;
+
     /// Explicit deletion removes the user's identity mappings atomically.
-    async fn delete(&self, id: UserId) -> Result<Option<User>, UserRepositoryError>;
+    async fn delete(&mut self, id: UserId) -> Result<Option<User>, UserRepositoryError>;
 
     /// Commit the transaction
     async fn commit(self: Box<Self>) -> Result<(), UserRepositoryError>;
 
-    /// Cancel the transaction
-    async fn cancel(self: Box<Self>) -> Result<(), UserRepositoryError>;
+    /// Roll back the transaction
+    async fn rollback(self: Box<Self>) -> Result<(), UserRepositoryError>;
 }

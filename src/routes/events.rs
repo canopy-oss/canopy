@@ -61,6 +61,7 @@ async fn events(
     ws: WebSocketUpgrade,
 ) -> Result<Response, AuthHttpError> {
     let tenant_id = session.tenant_id();
+    let user_id = session.user_id();
 
     Ok(ws
         .max_frame_size(MAX_FRAME_BYTES)
@@ -68,6 +69,6 @@ async fn events(
         .on_upgrade(move |socket| async move {
             let transport = WebSocketTransport::new(socket, WebSocketTransportConfig::default());
 
-            service.serve(tenant_id, transport).await;
+            service.serve(tenant_id, user_id, transport).await;
         }))
 }

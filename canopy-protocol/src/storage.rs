@@ -119,13 +119,34 @@ pub enum Direction {
     Desc,
 }
 
-/// Query parameters for listing objects in a collection.
+/// Exclusive position in a collection, including its object without a range key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectCursor {
+    pub range_key: Option<RangeKey>,
+}
+
+impl<T> From<&StoredObject<T>> for ObjectCursor {
+    fn from(object: &StoredObject<T>) -> Self {
+        Self {
+            range_key: object.key.range_key.clone(),
+        }
+    }
+}
+
+/// Query parameters for one page of objects in a collection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectQuery {
     pub collection_key: CollectionKey,
     pub range: Option<RangeFilter>,
-    pub limit: u64,
+    pub after: Option<ObjectCursor>,
+    pub limit: std::num::NonZeroU16,
     pub direction: Direction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectPage<T = serde_json::Value> {
+    pub objects: Vec<StoredObject<T>>,
+    pub next: Option<ObjectCursor>,
 }
 
 /// Stored object with typed payload and metadata.
@@ -135,41 +156,9 @@ pub struct StoredObject<T = serde_json::Value> {
     pub revision: u64,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
+    pub created_by: crate::UserId,
+    pub updated_by: crate::UserId,
     pub value: T,
-}
-
-#[cfg(feature = "surrealdb")]
-mod surreal {
-    use surrealdb_types::{Error, Kind, SurrealValue, Value};
-
-    use super::{CollectionKey, RangeKey};
-
-    macro_rules! impl_surreal_key {
-        ($key:ty, $label:literal) => {
-            impl SurrealValue for $key {
-                fn kind_of() -> Kind {
-                    String::kind_of()
-                }
-
-                fn is_value(value: &Value) -> bool {
-                    matches!(value, Value::String(text) if !text.is_empty())
-                }
-
-                fn into_value(self) -> Value {
-                    String::from(self).into_value()
-                }
-
-                fn from_value(value: Value) -> Result<Self, Error> {
-                    String::from_value(value)?
-                        .try_into()
-                        .map_err(|_| Error::internal(format!("empty {}", $label)))
-                }
-            }
-        };
-    }
-
-    impl_surreal_key!(CollectionKey, "collection key");
-    impl_surreal_key!(RangeKey, "range key");
 }
 
 #[cfg(test)]

@@ -10,12 +10,30 @@ use std::{
 pub struct Config {
     #[serde(default)]
     pub allow_insecure_loopback_auth: bool,
+    #[serde(default)]
+    pub database: Database,
     pub session: Session,
     /// Browser-facing origin when a reverse proxy changes the Host header.
     pub public_origin: Option<String>,
     pub registries: Vec<Registry>,
     #[serde(default)]
     pub plugin_cache: Cache,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Database {
+    pub url: String,
+    pub migrate_on_startup: bool,
+}
+
+impl Default for Database {
+    fn default() -> Self {
+        Self {
+            url: "sqlite://target/canopy.db".into(),
+            migrate_on_startup: true,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -30,8 +48,8 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn token_config(&self) -> canopy_services::auth::SessionTokenConfig {
-        canopy_services::auth::SessionTokenConfig {
+    pub fn token_config(&self) -> canopy_services::authn::SessionTokenConfig {
+        canopy_services::authn::SessionTokenConfig {
             issuer: self.issuer.clone(),
             audience: self.audience.clone(),
             key_id: self.key_id.clone(),
@@ -121,6 +139,23 @@ impl Config {
                 "invalid registry host"
             );
             ensure!(hosts.insert(&registry.host), "duplicate registry host");
+        }
+
+        ensure!(
+            config.database.url.starts_with("sqlite:")
+                || config.database.url.starts_with("postgresql://")
+                || config.database.url.starts_with("postgres://"),
+            "database.url must use a sqlite: or postgresql:// scheme"
+        );
+        if let Some(relative) = config.database.url.strip_prefix("sqlite://")
+            && !relative.starts_with('/')
+            && relative != ":memory:"
+        {
+            let resolved = path
+                .parent()
+                .context("configuration directory")?
+                .join(relative);
+            config.database.url = format!("sqlite://{}", resolved.display());
         }
 
         ensure!(
@@ -215,6 +250,47 @@ mod tests {
         ] {
             std::fs::write(&path, format!("public_origin = '{origin}'\n{text}")).unwrap();
             assert!(Config::load(&path).is_err(), "{origin}");
+        }
+    }
+
+    #[test]
+    fn database_url_validation_and_resolution() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("canopy.toml");
+        let base = format!(
+            "[[registries]]\nhost = 'localhost:5000'\n{}",
+            session_settings()
+        );
+
+        std::fs::write(&path, &base).unwrap();
+        let config = Config::load(&path).unwrap();
+
+        assert_eq!(
+            config.database.url,
+            format!(
+                "sqlite://{}",
+                directory
+                    .path()
+                    .canonicalize()
+                    .unwrap()
+                    .join("target/canopy.db")
+                    .display()
+            )
+        );
+
+        for valid in [
+            "sqlite::memory:",
+            "sqlite:///tmp/canopy.db",
+            "postgresql://canopy:secret@localhost:5432/canopy",
+            "postgres://canopy:secret@localhost:5432/canopy",
+        ] {
+            std::fs::write(&path, format!("{base}\n[database]\nurl = '{valid}'\n")).unwrap();
+            assert_eq!(Config::load(&path).unwrap().database.url, valid);
+        }
+
+        for invalid in ["", "ws://127.0.0.1:8000", "mysql://localhost/canopy"] {
+            std::fs::write(&path, format!("{base}\n[database]\nurl = '{invalid}'\n")).unwrap();
+            assert!(Config::load(&path).is_err(), "{invalid}");
         }
     }
 }

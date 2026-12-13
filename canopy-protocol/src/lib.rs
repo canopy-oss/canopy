@@ -7,13 +7,13 @@ pub mod rpc;
 pub mod storage;
 
 pub use chrono::{self, DateTime, Utc};
-pub use ids::{PluginInstanceId, TenantId, UserId};
+pub use ids::{GroupId, PluginInstanceId, TenantId, UserId};
 pub use plugin::{
-    InvalidName, InvalidVersion, NewPluginInstance, PluginIdentity, PluginInstance, PluginName,
-    PluginVersion,
+    ChildCursor, ChildPage, ChildQuery, InvalidName, InvalidVersion, JsonObject, NewPluginInstance,
+    PluginIdentity, PluginInstance, PluginName, PluginPolicy, PluginVersion,
 };
 pub use storage::{
-    CollectionKey, CompositeKey, Direction, ObjectQuery, RangeFilter, RangeKey, StorageKeyError,
-    StoredObject,
+    CollectionKey, CompositeKey, Direction, ObjectCursor, ObjectPage, ObjectQuery, RangeFilter,
+    RangeKey, StorageKeyError, StoredObject,
 };
 pub use uuid;

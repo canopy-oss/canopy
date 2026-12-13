@@ -1,6 +1,11 @@
 use std::sync::Arc;
 
 use canopy_server_event_bus::MockEventBus;
+use canopy_server_repositories::{
+    plugin::{AccessMode, InstanceAccess, MockPluginRepository},
+    tenant::MockTenantRepository,
+    users::MockUserRepository,
+};
 use futures::stream::unfold;
 use mockall::{Sequence, predicate::eq};
 use serde_json::json;
@@ -38,7 +43,7 @@ fn mock_transport() -> (
 }
 
 fn channel_stream() -> (
-    mpsc::UnboundedSender<Result<Event, EventStreamError>>,
+    mpsc::UnboundedSender<Result<EventBusMessage, EventStreamError>>,
     EventStream,
 ) {
     let (tx, rx) = mpsc::unbounded_channel();
@@ -48,6 +53,31 @@ fn channel_stream() -> (
     }));
 
     (tx, stream)
+}
+
+fn user_id() -> UserId {
+    Uuid::from_u128(2).into()
+}
+
+fn authorization() -> Arc<AuthorizationService> {
+    let mut plugins = MockPluginRepository::new();
+
+    plugins.expect_access_path().returning(|tenant, user, id| {
+        assert_eq!(tenant, tenant_id());
+        assert_eq!(user, user_id());
+
+        Ok(vec![InstanceAccess {
+            id,
+            mode: AccessMode::Public,
+            member: false,
+        }])
+    });
+
+    Arc::new(AuthorizationService::new(
+        Arc::new(MockUserRepository::new()),
+        Arc::new(MockTenantRepository::new()),
+        Arc::new(plugins),
+    ))
 }
 
 fn tenant_id() -> TenantId {
@@ -82,12 +112,13 @@ async fn subscribe_acks_delivers_events_and_unsubscribe_drops_stream() {
 
     let (transport, inbound, mut outbound) = mock_transport();
     let service = Arc::new(EventService::new(
+        authorization(),
         Arc::new(bus),
         EventServiceConfig::default(),
     ));
 
     let session = tokio::spawn(async move {
-        service.serve(tenant_id(), transport).await;
+        service.serve(tenant_id(), user_id(), transport).await;
     });
 
     inbound
@@ -104,7 +135,10 @@ async fn subscribe_acks_delivers_events_and_unsubscribe_drops_stream() {
     );
 
     events_tx
-        .send(Ok(event(instance_id(), "todo.created")))
+        .send(Ok(EventBusMessage {
+            event: event(instance_id(), "todo.created"),
+            access: PluginPolicy::Public,
+        }))
         .unwrap();
 
     assert_eq!(
@@ -140,9 +174,13 @@ async fn transport_error_ends_session() {
         .once()
         .returning(|| Box::pin(async { Some(Err(TransportError::Closed)) }));
 
-    EventService::new(Arc::new(MockEventBus::new()), EventServiceConfig::default())
-        .serve(tenant_id(), transport)
-        .await;
+    EventService::new(
+        authorization(),
+        Arc::new(MockEventBus::new()),
+        EventServiceConfig::default(),
+    )
+    .serve(tenant_id(), user_id(), transport)
+    .await;
 }
 
 #[tokio::test]
@@ -178,9 +216,13 @@ async fn send_error_ends_session() {
         .in_sequence(&mut sequence)
         .returning(|_| Box::pin(async { Err(TransportError::Closed) }));
 
-    EventService::new(Arc::new(bus), EventServiceConfig::default())
-        .serve(tenant_id(), transport)
-        .await;
+    EventService::new(
+        authorization(),
+        Arc::new(bus),
+        EventServiceConfig::default(),
+    )
+    .serve(tenant_id(), user_id(), transport)
+    .await;
 }
 
 #[tokio::test]
@@ -226,9 +268,13 @@ async fn failed_bus_subscription_returns_error_and_keeps_session_open() {
         .in_sequence(&mut sequence)
         .returning(|| Box::pin(async { None }));
 
-    EventService::new(Arc::new(bus), EventServiceConfig::default())
-        .serve(tenant_id(), transport)
-        .await;
+    EventService::new(
+        authorization(),
+        Arc::new(bus),
+        EventServiceConfig::default(),
+    )
+    .serve(tenant_id(), user_id(), transport)
+    .await;
 }
 
 #[tokio::test]
@@ -293,12 +339,13 @@ async fn subscription_limit_returns_error_and_keeps_session_open() {
         .returning(|| Box::pin(async { None }));
 
     EventService::new(
+        authorization(),
         Arc::new(bus),
         EventServiceConfig {
             max_subscriptions: 1,
         },
     )
-    .serve(tenant_id(), transport)
+    .serve(tenant_id(), user_id(), transport)
     .await;
 }
 
@@ -339,12 +386,13 @@ async fn bus_stream_error_closes_session() {
         .returning(|| Box::pin(async {}));
 
     let service = Arc::new(EventService::new(
+        authorization(),
         Arc::new(bus),
         EventServiceConfig::default(),
     ));
 
     let session = tokio::spawn(async move {
-        service.serve(tenant_id(), transport).await;
+        service.serve(tenant_id(), user_id(), transport).await;
     });
 
     in_tx
@@ -359,6 +407,144 @@ async fn bus_stream_error_closes_session() {
             instance_id: instance_id(),
         })
     );
+
+    session.await.unwrap();
+}
+
+#[tokio::test]
+async fn revocation_discards_queued_events_and_prevents_resubscription() {
+    let mut plugins = MockPluginRepository::new();
+    let mut allowed = true;
+
+    plugins.expect_access_path().returning(move |_, _, id| {
+        let member = std::mem::take(&mut allowed);
+
+        Ok(vec![InstanceAccess {
+            id,
+            mode: AccessMode::Membership,
+            member,
+        }])
+    });
+
+    let (events, stream) = channel_stream();
+    let mut bus = MockEventBus::new();
+
+    bus.expect_subscribe()
+        .once()
+        .return_once(move |_, _| Ok(stream));
+
+    let (transport, inbound, mut outbound) = mock_transport();
+
+    let authz = Arc::new(AuthorizationService::new(
+        Arc::new(MockUserRepository::new()),
+        Arc::new(MockTenantRepository::new()),
+        Arc::new(plugins),
+    ));
+
+    let service = EventService::new(authz, Arc::new(bus), EventServiceConfig::default());
+
+    let session = tokio::spawn(async move {
+        service.serve(tenant_id(), user_id(), transport).await;
+    });
+
+    let instance_id = instance_id();
+
+    inbound
+        .send(Ok(ClientMessage::Subscribe { instance_id }))
+        .unwrap();
+
+    assert_eq!(
+        outbound.recv().await,
+        Some(ServerMessage::Subscribed { instance_id })
+    );
+
+    events
+        .send(Ok(EventBusMessage {
+            event: event(instance_id, "secret"),
+            access: PluginPolicy::Public,
+        }))
+        .unwrap();
+
+    assert_eq!(
+        outbound.recv().await,
+        Some(ServerMessage::Unsubscribed { instance_id })
+    );
+
+    inbound
+        .send(Ok(ClientMessage::Subscribe { instance_id }))
+        .unwrap();
+
+    assert_eq!(
+        outbound.recv().await,
+        Some(ServerMessage::Error {
+            message: "subscription failed".into()
+        })
+    );
+
+    drop(inbound);
+
+    session.await.unwrap();
+}
+
+#[tokio::test]
+async fn event_policy_drops_unauthorized_events_without_unsubscribing() {
+    let (events, stream) = channel_stream();
+    let mut bus = MockEventBus::new();
+
+    bus.expect_subscribe()
+        .once()
+        .return_once(move |_, _| Ok(stream));
+
+    let (transport, inbound, mut outbound) = mock_transport();
+
+    let service = EventService::new(
+        authorization(),
+        Arc::new(bus),
+        EventServiceConfig::default(),
+    );
+
+    let session = tokio::spawn(async move {
+        service.serve(tenant_id(), user_id(), transport).await;
+    });
+
+    let instance_id = instance_id();
+    let other_user = UserId::from(Uuid::from_u128(99));
+
+    inbound
+        .send(Ok(ClientMessage::Subscribe { instance_id }))
+        .unwrap();
+
+    assert_eq!(
+        outbound.recv().await,
+        Some(ServerMessage::Subscribed { instance_id })
+    );
+
+    events
+        .send(Ok(EventBusMessage {
+            event: event(instance_id, "hidden"),
+            access: PluginPolicy::Membership {
+                users: vec![other_user],
+                groups: vec![],
+            },
+        }))
+        .unwrap();
+
+    events
+        .send(Ok(EventBusMessage {
+            event: event(instance_id, "visible"),
+            access: PluginPolicy::Membership {
+                users: vec![user_id()],
+                groups: vec![],
+            },
+        }))
+        .unwrap();
+
+    assert_eq!(
+        outbound.recv().await,
+        Some(ServerMessage::Event(event(instance_id, "visible")))
+    );
+
+    drop(inbound);
 
     session.await.unwrap();
 }

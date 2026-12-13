@@ -1,5 +1,5 @@
 use canopy_plugin::canopy::server_plugin::plugin_runtime_service::{
-    self, CompositeKey, NewPluginInstance, PluginIdentity, Put,
+    self, AccessPolicy, ChildQuery, CompositeKey, NewPluginInstance, PluginIdentity, Put,
 };
 use canopy_plugin::{
     CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, PluginStatus, RequestContext,
@@ -76,6 +76,7 @@ impl CanopyServerPlugin for Plugin {
                 events: vec![PluginEvent {
                     name: "todo.created".into(),
                     payload: r#"{"id":"a","title":"Write storage tests"}"#.into(),
+                    access: AccessPolicy::Inherited,
                 }],
             }),
             "emit-invalid" => Ok(InvokeResponse {
@@ -83,6 +84,7 @@ impl CanopyServerPlugin for Plugin {
                 events: vec![PluginEvent {
                     name: "todo.created".into(),
                     payload: "not json".into(),
+                    access: AccessPolicy::Inherited,
                 }],
             }),
             "emit-empty-name" => Ok(InvokeResponse {
@@ -90,20 +92,96 @@ impl CanopyServerPlugin for Plugin {
                 events: vec![PluginEvent {
                     name: String::new(),
                     payload: "{}".into(),
+                    access: AccessPolicy::Inherited,
                 }],
             }),
+            "page-limits" => {
+                use plugin_runtime_service::{Direction, Query, RuntimeError};
+
+                let mut child_cursor = None;
+                let mut object_cursor = None;
+
+                for limit in [0, u16::MAX, 7] {
+                    let children = plugin_runtime_service::list_children(ChildQuery {
+                        plugin: None,
+                        after: child_cursor.take(),
+                        limit,
+                    })
+                    .await;
+
+                    let objects = plugin_runtime_service::query_objects(Query {
+                        collection_key: "tasks".into(),
+                        range: None,
+                        after: object_cursor.take(),
+                        limit,
+                        direction: Direction::Desc,
+                    })
+                    .await;
+
+                    if limit == 0 {
+                        assert!(matches!(children, Err(RuntimeError::InvalidArgument(_))));
+                        assert!(matches!(objects, Err(RuntimeError::InvalidArgument(_))));
+
+                        continue;
+                    }
+
+                    child_cursor = children.unwrap().next;
+                    object_cursor = objects.unwrap().next;
+                }
+
+                ok("true")
+            }
+            "visible-children" => {
+                let page = plugin_runtime_service::list_children(ChildQuery {
+                    plugin: Some(PluginIdentity {
+                        name: "example/child".into(),
+                        version: "1".into(),
+                    }),
+                    after: None,
+                    limit: 1,
+                })
+                .await
+                .unwrap();
+
+                let hidden = args.trim_matches('"').to_owned();
+
+                assert!(
+                    plugin_runtime_service::get_child_instance(hidden.clone())
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+
+                assert!(
+                    plugin_runtime_service::update_child_config(hidden.clone(), "{}".into())
+                        .await
+                        .is_err()
+                );
+
+                assert!(
+                    plugin_runtime_service::delete_child_instance(hidden)
+                        .await
+                        .is_err()
+                );
+
+                assert_eq!(page.children.len(), 1);
+                assert!(page.next.is_none());
+
+                ok(page.children[0].metadata.clone())
+            }
             "manage-child" => {
                 let created = plugin_runtime_service::create_instance(NewPluginInstance {
                     plugin: PluginIdentity {
                         name: "example/child".into(),
                         version: "1.0.0".into(),
                     },
+                    metadata: r#"{"title":"Example"}"#.into(),
                     config: r#"{"enabled":true}"#.into(),
                 })
                 .await
                 .map_err(|error| PluginError::RuntimeError(format!("{error:?}")))?;
 
-                let fetched = plugin_runtime_service::get_instance(created.id.clone())
+                let fetched = plugin_runtime_service::get_child_instance(created.id.clone())
                     .await
                     .map_err(|error| PluginError::RuntimeError(format!("{error:?}")))?
                     .expect("created child instance");
@@ -124,7 +202,7 @@ impl CanopyServerPlugin for Plugin {
                 .await
                 .map_err(|error| PluginError::RuntimeError(format!("{error:?}")))?;
 
-                let deleted = plugin_runtime_service::delete_instance(created.id.clone())
+                let deleted = plugin_runtime_service::delete_child_instance(created.id.clone())
                     .await
                     .map_err(|error| PluginError::RuntimeError(format!("{error:?}")))?
                     .expect("deleted child instance");

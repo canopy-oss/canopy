@@ -4,8 +4,8 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use canopy_server_repositories::tenant::TenantId;
-use canopy_services::auth::{
-    AuthServiceError, LoginCallback, LoginSession, TenantLogin, valid_login_secret,
+use canopy_services::authn::{
+    AuthenticationServiceError, LoginCallback, LoginSession, TenantLogin, valid_login_secret,
     valid_return_path,
 };
 use dioxus::prelude::HttpError;
@@ -39,7 +39,7 @@ impl TryFrom<(CallbackQuery, CookieJar, AuthCookies)> for CallbackHttpRequest {
         let tenant_id = query.tenant_id.parse().map_err(AuthHttpError::from)?;
 
         if !valid_login_secret(&query.state) {
-            return Err(AuthServiceError::InvalidLoginTransaction.into());
+            return Err(AuthenticationServiceError::InvalidLoginTransaction.into());
         }
 
         let browser_binding = cookies
@@ -186,52 +186,59 @@ impl AuthHttpError {
     }
 }
 
-impl From<AuthServiceError> for AuthHttpError {
-    fn from(error: AuthServiceError) -> Self {
+impl From<AuthenticationServiceError> for AuthHttpError {
+    fn from(error: AuthenticationServiceError) -> Self {
         let (status, message) = match error {
-            AuthServiceError::InvalidTenantSlug => (StatusCode::BAD_REQUEST, "Invalid tenant slug"),
-            AuthServiceError::TenantNotFound => (StatusCode::NOT_FOUND, "Tenant was not found"),
-            AuthServiceError::TenantDisabled => {
+            AuthenticationServiceError::InvalidTenantSlug => {
+                (StatusCode::BAD_REQUEST, "Invalid tenant slug")
+            }
+            AuthenticationServiceError::TenantNotFound => {
+                (StatusCode::NOT_FOUND, "Tenant was not found")
+            }
+            AuthenticationServiceError::TenantDisabled => {
                 (StatusCode::FORBIDDEN, "Tenant authentication is disabled")
             }
-            AuthServiceError::InactiveUser | AuthServiceError::UnverifiedEmail => {
+            AuthenticationServiceError::InactiveUser
+            | AuthenticationServiceError::UnverifiedEmail => {
                 (StatusCode::FORBIDDEN, "Login is not permitted")
             }
-            AuthServiceError::ProviderDiscovery => {
+            AuthenticationServiceError::ProviderDiscovery => {
                 tracing::warn!("OIDC provider discovery failed");
 
                 (StatusCode::BAD_GATEWAY, "Identity provider is unavailable")
             }
-            AuthServiceError::InvalidLoginTransaction
-            | AuthServiceError::InvalidAuthorizationResponse => {
+            AuthenticationServiceError::InvalidLoginTransaction
+            | AuthenticationServiceError::InvalidAuthorizationResponse => {
                 (StatusCode::BAD_REQUEST, "Invalid or expired login")
             }
-            AuthServiceError::AuthorizationDenied => {
+            AuthenticationServiceError::AuthorizationDenied => {
                 (StatusCode::FORBIDDEN, "Authorization was declined")
             }
-            AuthServiceError::InvalidIdentityToken => (
+            AuthenticationServiceError::InvalidIdentityToken => (
                 StatusCode::UNAUTHORIZED,
                 "Identity provider response was rejected",
             ),
-            AuthServiceError::InvalidSessionToken => {
+            AuthenticationServiceError::InvalidSessionToken => {
                 (StatusCode::UNAUTHORIZED, "Authentication is required")
             }
-            AuthServiceError::ProviderTokenRequest => {
+            AuthenticationServiceError::ProviderTokenRequest => {
                 (StatusCode::BAD_GATEWAY, "Identity provider is unavailable")
             }
-            AuthServiceError::InvalidSessionConfiguration | AuthServiceError::SessionSigning => {
+            AuthenticationServiceError::InvalidSessionConfiguration
+            | AuthenticationServiceError::SessionSigning => {
                 tracing::error!(%error, "session token issuance failed");
 
                 return Self::unavailable();
             }
-            AuthServiceError::InvalidOidcConfiguration | AuthServiceError::UnsupportedProvider => {
+            AuthenticationServiceError::InvalidOidcConfiguration
+            | AuthenticationServiceError::UnsupportedProvider => {
                 tracing::error!(%error, "tenant authentication configuration is unusable");
 
                 return Self::unavailable();
             }
-            AuthServiceError::Repository(_)
-            | AuthServiceError::TenantRepository(_)
-            | AuthServiceError::PendingLoginRepository(_) => {
+            AuthenticationServiceError::Repository(_)
+            | AuthenticationServiceError::TenantRepository(_)
+            | AuthenticationServiceError::PendingLoginRepository(_) => {
                 tracing::error!(%error, "authentication repository request failed");
 
                 return Self::unavailable();

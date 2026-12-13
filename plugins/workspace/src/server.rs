@@ -1,9 +1,7 @@
-use canopy_plugin::prelude::*;
 use canopy_plugin::runtime::{
-    CollectionKey, CompositeKey, Direction, ObjectQuery, PluginIdentity, PluginInstanceId,
-    PluginName, PluginVersion, RangeKey, StoredObject,
+    ChildQuery, PluginIdentity, PluginInstance, PluginInstanceId, PluginName, PluginVersion,
 };
-use serde::{Deserialize, Serialize};
+use canopy_plugin::{ChildCursor, prelude::*};
 
 use crate::protocol::{
     WorkspaceApi, WorkspaceConfig, WorkspaceEntry, WorkspaceError, WorkspaceEvent, WorkspaceState,
@@ -11,39 +9,21 @@ use crate::protocol::{
 
 struct WorkspacePlugin;
 
-#[derive(Serialize, Deserialize)]
-struct StoredEntry {
-    id: String,
-    name: String,
-    plugin_name: String,
-    plugin_version: String,
-}
+impl From<PluginInstance> for WorkspaceEntry {
+    fn from(instance: PluginInstance) -> Self {
+        let name = instance
+            .metadata
+            .get("title")
+            .and_then(|value| value.as_str())
+            .unwrap_or(instance.identity.name.as_str())
+            .to_owned();
 
-fn collection() -> CollectionKey {
-    CollectionKey::new("entries").expect("static collection key")
-}
-
-fn entry_key(id: &str) -> RpcResult<CompositeKey, WorkspaceError> {
-    if id.is_empty()
-        || id.len() > 64
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    {
-        return Err(WorkspaceError::InvalidEntryId.into());
-    }
-
-    Ok(CompositeKey::new(collection(), Some(RangeKey::new(id)?)))
-}
-
-impl From<StoredObject<StoredEntry>> for WorkspaceEntry {
-    fn from(object: StoredObject<StoredEntry>) -> Self {
         Self {
-            id: object.value.id,
-            name: object.value.name,
-            plugin_name: object.value.plugin_name,
-            plugin_version: object.value.plugin_version,
-            created_at: object.created_at.to_rfc3339(),
+            id: instance.id.to_string(),
+            name,
+            plugin_name: instance.identity.name.to_string(),
+            plugin_version: instance.identity.version.to_string(),
+            created_at: instance.created_at.to_rfc3339(),
         }
     }
 }
@@ -51,24 +31,22 @@ impl From<StoredObject<StoredEntry>> for WorkspaceEntry {
 impl WorkspaceApi for WorkspacePlugin {
     async fn list(
         ctx: &mut RpcContext<WorkspaceConfig>,
+        limit: std::num::NonZeroU16,
+        after: Option<ChildCursor>,
     ) -> RpcResult<WorkspaceState, WorkspaceError> {
-        let objects = ctx
+        let page = ctx
             .runtime()
-            .query_objects::<StoredEntry>(ObjectQuery {
-                collection_key: collection(),
-                range: None,
-                limit: 200,
-                direction: Direction::Asc,
+            .list_children(ChildQuery {
+                plugin: None,
+                after,
+                limit,
             })
             .await?;
 
-        let mut entries: Vec<WorkspaceEntry> = objects.into_iter().map(Into::into).collect();
-
-        entries.sort_by(|left, right| left.created_at.cmp(&right.created_at));
-
         Ok(WorkspaceState {
             available_plugins: ctx.config().plugins.clone(),
-            entries,
+            entries: page.children.into_iter().map(Into::into).collect(),
+            next: page.next,
         })
     }
 
@@ -102,20 +80,14 @@ impl WorkspaceApi for WorkspacePlugin {
         );
 
         let created = runtime
-            .create_instance(identity, &serde_json::json!({}))
+            .create_instance_with_metadata(
+                identity,
+                &serde_json::json!({}),
+                &serde_json::json!({ "title": name }),
+            )
             .await?;
 
-        let created_id = created.id.to_string();
-
-        let stored = StoredEntry {
-            id: created_id.clone(),
-            name: name.to_owned(),
-            plugin_name,
-            plugin_version,
-        };
-
-        let object = runtime.put_object(entry_key(&created_id)?, &stored).await?;
-        let entry: WorkspaceEntry = object.into();
+        let entry: WorkspaceEntry = created.into();
 
         ctx.emit_event(&WorkspaceEvent::EntryCreated(entry.clone()))?;
 
@@ -130,19 +102,17 @@ impl WorkspaceApi for WorkspacePlugin {
             .parse::<PluginInstanceId>()
             .map_err(|_| WorkspaceError::InvalidEntryId)?;
 
-        let runtime = ctx.runtime();
-
-        let entry: Option<WorkspaceEntry> = runtime
-            .delete_object::<StoredEntry>(entry_key(&id)?)
+        let deleted: Option<WorkspaceEntry> = ctx
+            .runtime()
+            .delete_child_instance(instance_id)
             .await?
             .map(Into::into);
 
-        if let Some(entry) = &entry {
-            runtime.delete_instance(instance_id).await?;
+        if let Some(entry) = &deleted {
             ctx.emit_event(&WorkspaceEvent::EntryDeleted(entry.clone()))?;
         }
 
-        Ok(entry)
+        Ok(deleted)
     }
 }
 

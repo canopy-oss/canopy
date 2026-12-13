@@ -9,6 +9,7 @@ fn user() -> User {
     User {
         id: Uuid::from_u128(2).into(),
         status: UserStatus::Active,
+        role: UserRole::Member,
         revision: 7,
         profile: Profile {
             display_name: "Alice".into(),
@@ -40,6 +41,7 @@ async fn reads_only_the_requested_user_within_the_verified_tenant() {
         profile,
         PublicUserProfile {
             user_id: user().id,
+            role: user().role,
             display_name: "Alice".into(),
             email: "alice@example.com".into(),
             email_verified: true,

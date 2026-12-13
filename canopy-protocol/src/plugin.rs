@@ -163,15 +163,51 @@ impl PluginIdentity {
     }
 }
 
+/// Exclusive position in a directory ordered by creation time and instance ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildCursor {
+    pub created_at: DateTime<Utc>,
+    pub id: PluginInstanceId,
+}
+
+impl From<&PluginInstance> for ChildCursor {
+    fn from(instance: &PluginInstance) -> Self {
+        Self {
+            created_at: instance.created_at,
+            id: instance.id,
+        }
+    }
+}
+
+/// A page of direct children, optionally restricted to one plugin identity.
+#[derive(Debug, Clone)]
+pub struct ChildQuery {
+    pub plugin: Option<PluginIdentity>,
+    pub after: Option<ChildCursor>,
+    pub limit: std::num::NonZeroU16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildPage {
+    pub children: Vec<PluginInstance>,
+    pub next: Option<ChildCursor>,
+}
+
+/// JSON object map used for plugin instance configuration and metadata.
+pub type JsonObject = serde_json::Map<String, serde_json::Value>;
+
 /// Installed plugin instance record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginInstance {
     pub id: PluginInstanceId,
     pub identity: PluginIdentity,
     pub parent: Option<PluginInstanceId>,
-    pub config: serde_json::Value,
+    pub config: JsonObject,
+    pub metadata: JsonObject,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub created_by: crate::UserId,
+    pub updated_by: crate::UserId,
 }
 
 /// Parameters for creating a new plugin instance.
@@ -179,7 +215,25 @@ pub struct PluginInstance {
 pub struct NewPluginInstance {
     pub plugin: PluginIdentity,
     pub parent: Option<PluginInstanceId>,
-    pub config: serde_json::Value,
+    #[serde(default)]
+    pub config: JsonObject,
+    #[serde(default)]
+    pub metadata: JsonObject,
+}
+
+/// Access policy for a plugin instance or event.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PluginPolicy {
+    #[default]
+    Inherited,
+    Public,
+    Membership {
+        #[serde(default)]
+        users: Vec<crate::UserId>,
+        #[serde(default)]
+        groups: Vec<crate::GroupId>,
+    },
 }
 
 #[cfg(test)]

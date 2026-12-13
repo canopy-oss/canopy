@@ -1,0 +1,92 @@
+use canopy_server_repositories::{
+    plugin::PluginRepositoryError, tenant::TenantRepositoryError, users::UserRepositoryError,
+};
+use sea_orm::{DbErr, RuntimeErr, sqlx::error::DatabaseError};
+
+fn database_error(error: &DbErr) -> Option<&(dyn DatabaseError + 'static)> {
+    match error {
+        DbErr::Query(RuntimeErr::SqlxError(error)) | DbErr::Exec(RuntimeErr::SqlxError(error)) => {
+            error.as_database_error()
+        }
+        _ => None,
+    }
+}
+
+fn is_transaction_conflict(error: &DbErr) -> bool {
+    let Some(error) = database_error(error) else {
+        return false;
+    };
+
+    match error.code().as_deref() {
+        Some("40001" | "40P01") => true,
+        Some(code) => code
+            .parse::<i32>()
+            .is_ok_and(|code| matches!(code & 0xff, 5 | 6)),
+        None => false,
+    }
+}
+
+fn unique(error: &dyn DatabaseError, constraint: &str, columns: &str) -> bool {
+    error.is_unique_violation()
+        && (error.constraint() == Some(constraint) || error.message().contains(columns))
+}
+
+pub(crate) fn tenant_error(error: DbErr) -> TenantRepositoryError {
+    if is_transaction_conflict(&error) {
+        return TenantRepositoryError::TransactionConflict;
+    }
+
+    if let Some(e) = database_error(&error) {
+        if unique(e, "tenant_slug", "tenants.slug") {
+            return TenantRepositoryError::SlugConflict;
+        }
+
+        if e.is_foreign_key_violation() {
+            return TenantRepositoryError::NotFound;
+        }
+    }
+
+    TenantRepositoryError::EngineError(error.into())
+}
+
+pub(crate) fn user_error(error: DbErr) -> UserRepositoryError {
+    if is_transaction_conflict(&error) {
+        return UserRepositoryError::TransactionConflict;
+    }
+
+    if let Some(e) = database_error(&error) {
+        if unique(e, "user_email", "users.tenant_id, users.email_key") {
+            return UserRepositoryError::EmailConflict;
+        }
+
+        if unique(
+            e,
+            "user_identity_issuer_subject",
+            "user_identities.tenant_id, user_identities.issuer, user_identities.subject",
+        ) || unique(
+            e,
+            "user_identity_user_issuer",
+            "user_identities.tenant_id, user_identities.user_id, user_identities.issuer",
+        ) {
+            return UserRepositoryError::IdentityConflict;
+        }
+
+        if e.is_foreign_key_violation() {
+            return UserRepositoryError::NotFound;
+        }
+    }
+
+    UserRepositoryError::EngineError(error.into())
+}
+
+pub(crate) fn plugin_error(error: DbErr) -> PluginRepositoryError {
+    if is_transaction_conflict(&error) {
+        return PluginRepositoryError::TransactionConflict;
+    }
+
+    if database_error(&error).is_some_and(|error| error.is_foreign_key_violation()) {
+        return PluginRepositoryError::NotFound;
+    }
+
+    PluginRepositoryError::EngineError(error.into())
+}

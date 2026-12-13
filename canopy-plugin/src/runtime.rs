@@ -2,9 +2,10 @@ use anyhow::anyhow;
 use serde::{Serialize, de::DeserializeOwned};
 
 pub use canopy_protocol::{
-    CollectionKey, CompositeKey, DateTime, Direction, InvalidName, InvalidVersion, ObjectQuery,
-    PluginIdentity, PluginInstance, PluginInstanceId, PluginName, PluginVersion, RangeFilter,
-    RangeKey, StorageKeyError, StoredObject, Utc,
+    ChildCursor, ChildPage, ChildQuery, CollectionKey, CompositeKey, DateTime, Direction, GroupId,
+    InvalidName, InvalidVersion, JsonObject, ObjectCursor, ObjectPage, ObjectQuery, PluginIdentity,
+    PluginInstance, PluginInstanceId, PluginName, PluginPolicy, PluginVersion, RangeFilter,
+    RangeKey, StorageKeyError, StoredObject, UserId, Utc,
 };
 
 use crate::{RpcError, canopy::server_plugin::plugin_runtime_service as wit};
@@ -115,9 +116,39 @@ impl From<ObjectQuery> for wit::Query {
         Self {
             collection_key: query.collection_key.into(),
             range: query.range.map(Into::into),
-            limit: query.limit,
+            after: query.after.map(|cursor| wit::ObjectCursor {
+                range_key: cursor.range_key.map(Into::into),
+            }),
+            limit: query.limit.get(),
             direction: query.direction.into(),
         }
+    }
+}
+
+impl TryFrom<wit::ObjectCursor> for ObjectCursor {
+    type Error = RuntimeError;
+
+    fn try_from(cursor: wit::ObjectCursor) -> Result<Self, Self::Error> {
+        Ok(Self {
+            range_key: cursor.range_key.map(TryInto::try_into).transpose()?,
+        })
+    }
+}
+
+impl<T: DeserializeOwned> TryFrom<wit::ObjectPage> for ObjectPage<T> {
+    type Error = RuntimeError;
+
+    fn try_from(page: wit::ObjectPage) -> Result<Self, Self::Error> {
+        let objects = page
+            .objects
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<_, _>>()?;
+
+        Ok(Self {
+            objects,
+            next: page.next.map(TryInto::try_into).transpose()?,
+        })
     }
 }
 
@@ -141,6 +172,47 @@ impl TryFrom<wit::PluginIdentity> for PluginIdentity {
     }
 }
 
+impl From<ChildQuery> for wit::ChildQuery {
+    fn from(query: ChildQuery) -> Self {
+        Self {
+            plugin: query.plugin.map(Into::into),
+            after: query.after.map(|cursor| wit::ChildCursor {
+                created_at: cursor.created_at.to_rfc3339(),
+                id: cursor.id.to_string(),
+            }),
+            limit: query.limit.get(),
+        }
+    }
+}
+
+impl TryFrom<wit::ChildCursor> for ChildCursor {
+    type Error = RuntimeError;
+
+    fn try_from(cursor: wit::ChildCursor) -> Result<Self, Self::Error> {
+        Ok(Self {
+            created_at: cursor.created_at.parse()?,
+            id: cursor.id.parse()?,
+        })
+    }
+}
+
+impl TryFrom<wit::ChildPage> for ChildPage {
+    type Error = RuntimeError;
+
+    fn try_from(page: wit::ChildPage) -> Result<Self, Self::Error> {
+        let children = page
+            .children
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<_, _>>()?;
+
+        Ok(Self {
+            children,
+            next: page.next.map(TryInto::try_into).transpose()?,
+        })
+    }
+}
+
 impl<T: DeserializeOwned> TryFrom<wit::Object> for StoredObject<T> {
     type Error = RuntimeError;
 
@@ -153,6 +225,8 @@ impl<T: DeserializeOwned> TryFrom<wit::Object> for StoredObject<T> {
         Ok(Self {
             key,
             revision: object.revision,
+            created_by: object.created_by.parse()?,
+            updated_by: object.updated_by.parse()?,
             created_at,
             updated_at,
             value,
@@ -167,18 +241,35 @@ impl TryFrom<wit::PluginInstance> for PluginInstance {
         let id = instance.id.parse()?;
         let parent = instance.parent.as_deref().map(str::parse).transpose()?;
         let identity = PluginIdentity::try_from(instance.plugin)?;
-        let config = serde_json::from_str(&instance.config)?;
+        let config: JsonObject = serde_json::from_str(&instance.config)?;
+        let metadata: JsonObject = serde_json::from_str(&instance.metadata)?;
         let created_at = instance.created_at.parse()?;
         let updated_at = instance.updated_at.parse()?;
 
         Ok(Self {
             id,
             identity,
+            created_by: instance.created_by.parse()?,
+            updated_by: instance.updated_by.parse()?,
             parent,
             config,
+            metadata,
             created_at,
             updated_at,
         })
+    }
+}
+
+impl From<PluginPolicy> for wit::AccessPolicy {
+    fn from(policy: PluginPolicy) -> Self {
+        match policy {
+            PluginPolicy::Inherited => Self::Inherited,
+            PluginPolicy::Public => Self::Public,
+            PluginPolicy::Membership { users, groups } => Self::Membership(wit::MembershipPolicy {
+                users: users.into_iter().map(|id| id.to_string()).collect(),
+                groups: groups.into_iter().map(|id| id.to_string()).collect(),
+            }),
+        }
     }
 }
 
@@ -217,10 +308,8 @@ impl PluginRuntimeService {
     pub async fn query_objects<T: DeserializeOwned>(
         &self,
         query: ObjectQuery,
-    ) -> Result<Vec<StoredObject<T>>, RuntimeError> {
-        let objects = wit::query_objects(query.into()).await?;
-
-        objects.into_iter().map(TryInto::try_into).collect()
+    ) -> Result<ObjectPage<T>, RuntimeError> {
+        wit::query_objects(query.into()).await?.try_into()
     }
 
     pub async fn delete_object<T: DeserializeOwned>(
@@ -237,30 +326,85 @@ impl PluginRuntimeService {
         plugin: PluginIdentity,
         config: &C,
     ) -> Result<PluginInstance, RuntimeError> {
+        self.create_instance_with_metadata(plugin, config, &serde_json::json!({}))
+            .await
+    }
+
+    pub async fn create_instance_with_metadata<C: Serialize, M: Serialize>(
+        &self,
+        plugin: PluginIdentity,
+        config: &C,
+        metadata: &M,
+    ) -> Result<PluginInstance, RuntimeError> {
         let instance = wit::create_instance(wit::NewPluginInstance {
             plugin: plugin.into(),
             config: serde_json::to_string(config)?,
+            metadata: serde_json::to_string(metadata)?,
         })
         .await?;
 
         instance.try_into()
     }
 
-    pub async fn get_instance(
+    /// Lists one page of visible direct children in creation and ID order.
+    pub async fn list_children(&self, query: ChildQuery) -> Result<ChildPage, RuntimeError> {
+        wit::list_children(query.into()).await?.try_into()
+    }
+
+    /// Reads `id`, which must be a direct child of the calling instance.
+    pub async fn get_child_instance(
         &self,
         id: PluginInstanceId,
     ) -> Result<Option<PluginInstance>, RuntimeError> {
-        let instance = wit::get_instance(id.to_string()).await?;
+        let instance = wit::get_child_instance(id.to_string()).await?;
 
         instance.map(TryInto::try_into).transpose()
     }
 
-    pub async fn delete_instance(
+    /// Deletes `id` and its descendants, which must be a direct child of the
+    /// calling instance.
+    pub async fn delete_child_instance(
         &self,
         id: PluginInstanceId,
     ) -> Result<Option<PluginInstance>, RuntimeError> {
-        let instance = wit::delete_instance(id.to_string()).await?;
+        let instance = wit::delete_child_instance(id.to_string()).await?;
 
         instance.map(TryInto::try_into).transpose()
+    }
+
+    /// Merges `patch` into the calling instance's metadata. The host supplies
+    /// the instance identifier, so the target cannot be chosen.
+    pub async fn update_metadata<C: Serialize>(
+        &self,
+        patch: &C,
+    ) -> Result<PluginInstance, RuntimeError> {
+        let instance = wit::update_metadata(serde_json::to_string(patch)?).await?;
+
+        instance.try_into()
+    }
+
+    /// Merges `patch` into the config of `id`, which must be a direct child of
+    /// the calling instance.
+    pub async fn update_child_config<C: Serialize>(
+        &self,
+        id: PluginInstanceId,
+        patch: &C,
+    ) -> Result<PluginInstance, RuntimeError> {
+        let instance =
+            wit::update_child_config(id.to_string(), serde_json::to_string(patch)?).await?;
+
+        instance.try_into()
+    }
+
+    /// Replaces the access policy of `id`, which must be a direct child of the
+    /// calling instance.
+    pub async fn update_child_access_policy(
+        &self,
+        id: PluginInstanceId,
+        policy: PluginPolicy,
+    ) -> Result<PluginInstance, RuntimeError> {
+        let instance = wit::update_child_access_policy(id.to_string(), policy.into()).await?;
+
+        instance.try_into()
     }
 }

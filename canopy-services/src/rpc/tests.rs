@@ -3,9 +3,14 @@ use std::{path::PathBuf, process::Command, sync::OnceLock};
 use async_trait::async_trait;
 use canopy_plugin_cache::{MockPluginCache, PluginIdentity};
 use canopy_server_event_bus::MockEventBus;
-use canopy_server_repositories::plugin::{
-    CompositeKey, MockPluginRepository, MockPluginRepositoryTransaction, NewPluginInstance, Object,
-    PluginInstance, PluginRepositoryError, PluginRepositoryTransaction, Put, Query,
+use canopy_server_repositories::{
+    plugin::{
+        AccessMode, AccessScope, CompositeKey, InstanceAccess, JsonObject, MockPluginRepository,
+        MockPluginRepositoryTransaction, NewPluginInstance, Object, ObjectPage, PluginInstance,
+        PluginPolicy, PluginRepositoryError, PluginRepositoryTransaction, Put, Query,
+    },
+    tenant::MockTenantRepository,
+    users::MockUserRepository,
 };
 use chrono::Utc;
 use mockall::{Sequence, predicate::eq};
@@ -13,36 +18,83 @@ use uuid::Uuid;
 
 use super::*;
 
-struct ConcurrentTransaction {
+struct TestTransaction {
     tenant_id: TenantId,
-    barrier: tokio::sync::Barrier,
+    actor_id: UserId,
 }
 
 #[async_trait]
-impl PluginRepositoryTransaction for ConcurrentTransaction {
+impl PluginRepositoryTransaction for TestTransaction {
+    async fn access(
+        &mut self,
+        id: PluginInstanceId,
+        _: AccessScope,
+    ) -> Result<Vec<InstanceAccess>, PluginRepositoryError> {
+        Ok(public_access(id))
+    }
+
+    async fn effective_policy(
+        &mut self,
+        _: PluginInstanceId,
+    ) -> Result<PluginPolicy, PluginRepositoryError> {
+        Ok(PluginPolicy::Public)
+    }
+
+    async fn list_children(
+        &mut self,
+        _: PluginInstanceId,
+        _: canopy_protocol::ChildQuery,
+    ) -> Result<canopy_protocol::ChildPage, PluginRepositoryError> {
+        unreachable!()
+    }
+
+    async fn update_access_policy(
+        &mut self,
+        _: PluginInstanceId,
+        _: PluginPolicy,
+    ) -> Result<PluginInstance, PluginRepositoryError> {
+        unreachable!()
+    }
+
     async fn create_instance(
-        &self,
+        &mut self,
         _: NewPluginInstance,
     ) -> Result<PluginInstance, PluginRepositoryError> {
         unreachable!()
     }
 
     async fn get_instance(
-        &self,
+        &mut self,
         _: PluginInstanceId,
     ) -> Result<Option<PluginInstance>, PluginRepositoryError> {
         unreachable!()
     }
 
     async fn delete_instance(
-        &self,
+        &mut self,
         _: PluginInstanceId,
     ) -> Result<Option<PluginInstance>, PluginRepositoryError> {
         unreachable!()
     }
 
+    async fn update_config(
+        &mut self,
+        _: PluginInstanceId,
+        _: JsonObject,
+    ) -> Result<PluginInstance, PluginRepositoryError> {
+        unreachable!()
+    }
+
+    async fn update_metadata(
+        &mut self,
+        _: PluginInstanceId,
+        _: JsonObject,
+    ) -> Result<PluginInstance, PluginRepositoryError> {
+        unreachable!()
+    }
+
     async fn put_object(
-        &self,
+        &mut self,
         _: PluginInstanceId,
         _: Put,
     ) -> Result<Object, PluginRepositoryError> {
@@ -50,12 +102,13 @@ impl PluginRepositoryTransaction for ConcurrentTransaction {
     }
 
     async fn get_object(
-        &self,
+        &mut self,
         instance_id: PluginInstanceId,
         key: CompositeKey,
     ) -> Result<Option<Object>, PluginRepositoryError> {
         assert!([Uuid::from_u128(1).into(), Uuid::from_u128(4).into()].contains(&self.tenant_id));
         assert_eq!(instance_id, PluginInstanceId::from(Uuid::from_u128(2)));
+        assert_eq!(self.actor_id, UserId::from(Uuid::from_u128(5)));
 
         assert!(matches!(
             key.collection_key.to_string().as_str(),
@@ -64,27 +117,29 @@ impl PluginRepositoryTransaction for ConcurrentTransaction {
 
         assert!(key.range_key.is_none());
 
-        self.barrier.wait().await;
+        tokio::task::yield_now().await;
 
         Ok(Some(Object {
             key,
             revision: 1,
             created_at: Utc::now(),
             updated_at: None,
+            created_by: Uuid::from_u128(5).into(),
+            updated_by: Uuid::from_u128(5).into(),
             value: serde_json::json!({ "found": true, "tenant": self.tenant_id.to_string() }),
         }))
     }
 
     async fn query_objects(
-        &self,
+        &mut self,
         _: PluginInstanceId,
         _: Query,
-    ) -> Result<Vec<Object>, PluginRepositoryError> {
+    ) -> Result<ObjectPage, PluginRepositoryError> {
         unreachable!()
     }
 
     async fn delete_object(
-        &self,
+        &mut self,
         _: PluginInstanceId,
         _: CompositeKey,
     ) -> Result<Option<Object>, PluginRepositoryError> {
@@ -95,7 +150,7 @@ impl PluginRepositoryTransaction for ConcurrentTransaction {
         Ok(())
     }
 
-    async fn cancel(self: Box<Self>) -> Result<(), PluginRepositoryError> {
+    async fn rollback(self: Box<Self>) -> Result<(), PluginRepositoryError> {
         Ok(())
     }
 }
@@ -157,9 +212,12 @@ fn sample_instance(id: PluginInstanceId) -> PluginInstance {
             version: "1.0".parse().unwrap(),
         },
         parent: None,
-        config: serde_json::Value::Null,
+        config: JsonObject::new(),
+        metadata: JsonObject::new(),
         created_at: Utc::now(),
         updated_at: Utc::now(),
+        created_by: Uuid::from_u128(5).into(),
+        updated_by: Uuid::from_u128(5).into(),
     }
 }
 
@@ -175,6 +233,22 @@ fn mock_cache() -> MockPluginCache {
     data
 }
 
+fn public_access(id: PluginInstanceId) -> Vec<InstanceAccess> {
+    vec![InstanceAccess {
+        id,
+        mode: AccessMode::Public,
+        member: false,
+    }]
+}
+
+fn authorization(plugins: Arc<dyn PluginRepository>) -> Arc<AuthorizationService> {
+    Arc::new(AuthorizationService::new(
+        Arc::new(MockUserRepository::new()),
+        Arc::new(MockTenantRepository::new()),
+        plugins,
+    ))
+}
+
 fn service() -> PluginService {
     service_with_events(Arc::new(MockEventBus::new()))
 }
@@ -182,20 +256,34 @@ fn service() -> PluginService {
 fn service_with_events(events: Arc<dyn EventBus>) -> PluginService {
     let mut plugins = MockPluginRepository::new();
 
+    plugins
+        .expect_access_path()
+        .returning(|_, _, id| Ok(public_access(id)));
+
     plugins.expect_get_instance().returning(|tenant, id| {
         assert!([Uuid::from_u128(1).into(), Uuid::from_u128(4).into()].contains(&tenant));
 
         Ok(Some(sample_instance(id)))
     });
 
-    plugins.expect_begin_transaction().returning(|tenant_id| {
-        Ok(Box::new(ConcurrentTransaction {
-            tenant_id,
-            barrier: tokio::sync::Barrier::new(2),
-        }) as Box<dyn PluginRepositoryTransaction>)
-    });
+    plugins
+        .expect_begin_transaction()
+        .returning(|tenant_id, actor_id| {
+            Ok(Box::new(TestTransaction {
+                tenant_id,
+                actor_id,
+            }) as Box<dyn PluginRepositoryTransaction>)
+        });
 
-    PluginService::new(Arc::new(plugins), Arc::new(mock_cache()), events).unwrap()
+    let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
+
+    PluginService::new(
+        plugins.clone(),
+        authorization(plugins),
+        Arc::new(mock_cache()),
+        events,
+    )
+    .unwrap()
 }
 
 fn service_with_transaction(
@@ -205,6 +293,10 @@ fn service_with_transaction(
     let mut plugins = MockPluginRepository::new();
 
     plugins
+        .expect_access_path()
+        .returning(|_, _, id| Ok(public_access(id)));
+
+    plugins
         .expect_get_instance()
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
@@ -212,9 +304,17 @@ fn service_with_transaction(
     plugins
         .expect_begin_transaction()
         .once()
-        .return_once(move |_| Ok(Box::new(transaction) as Box<dyn PluginRepositoryTransaction>));
+        .return_once(move |_, _| Ok(Box::new(transaction) as Box<dyn PluginRepositoryTransaction>));
 
-    PluginService::new(Arc::new(plugins), Arc::new(mock_cache()), events).unwrap()
+    let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
+
+    PluginService::new(
+        plugins.clone(),
+        authorization(plugins),
+        Arc::new(mock_cache()),
+        events,
+    )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -421,14 +521,30 @@ async fn plugin_events_are_published_only_after_transaction_commits() {
     let instance_id: PluginInstanceId = Uuid::from_u128(2).into();
     let mut seq = Sequence::new();
     let mut tx = MockPluginRepositoryTransaction::new();
+
+    tx.expect_access().returning(|id, _| Ok(public_access(id)));
+
     let mut events_bus = MockEventBus::new();
+
+    let policy = PluginPolicy::Membership {
+        users: vec![Uuid::from_u128(5).into()],
+        groups: vec![],
+    };
+
+    let expected_policy = policy.clone();
+
+    tx.expect_effective_policy()
+        .once()
+        .in_sequence(&mut seq)
+        .with(eq(instance_id))
+        .returning(move |_| Ok(policy.clone()));
 
     tx.expect_commit()
         .once()
         .in_sequence(&mut seq)
         .returning(|| Ok(()));
 
-    tx.expect_cancel().never();
+    tx.expect_rollback().never();
 
     events_bus
         .expect_publish()
@@ -436,10 +552,13 @@ async fn plugin_events_are_published_only_after_transaction_commits() {
         .in_sequence(&mut seq)
         .with(
             eq(tenant_id),
-            eq(Event {
-                name: "todo.created".into(),
-                source: EventSource::PluginInstance { instance_id },
-                payload: serde_json::json!({ "id": "a", "title": "Write storage tests" }),
+            eq(EventBusMessage {
+                event: Event {
+                    name: "todo.created".into(),
+                    source: EventSource::PluginInstance { instance_id },
+                    payload: serde_json::json!({ "id": "a", "title": "Write storage tests" }),
+                },
+                access: expected_policy,
             }),
         )
         .returning(|_, _| Ok(()));
@@ -468,13 +587,20 @@ async fn commit_failure_prevents_event_publication() {
     let tenant_id: TenantId = Uuid::from_u128(1).into();
     let instance_id: PluginInstanceId = Uuid::from_u128(2).into();
     let mut tx = MockPluginRepositoryTransaction::new();
+
+    tx.expect_access().returning(|id, _| Ok(public_access(id)));
+
     let mut events_bus = MockEventBus::new();
+
+    tx.expect_effective_policy()
+        .once()
+        .returning(|_| Ok(PluginPolicy::Public));
 
     tx.expect_commit()
         .once()
         .returning(|| Err(PluginRepositoryError::TransactionConflict));
 
-    tx.expect_cancel().never();
+    tx.expect_rollback().never();
     events_bus.expect_publish().never();
 
     let service = service_with_transaction(tx, Arc::new(events_bus));
@@ -510,10 +636,13 @@ async fn invalid_event_payloads_cancel_transaction_without_publishing() {
         "runtime-error",
     ] {
         let mut tx = MockPluginRepositoryTransaction::new();
+
+        tx.expect_access().returning(|id, _| Ok(public_access(id)));
+
         let mut events_bus = MockEventBus::new();
 
         tx.expect_commit().never();
-        tx.expect_cancel().once().returning(|| Ok(()));
+        tx.expect_rollback().once().returning(|| Ok(()));
         events_bus.expect_publish().never();
 
         let service = service_with_transaction(tx, Arc::new(events_bus));
@@ -536,12 +665,88 @@ async fn invalid_event_payloads_cancel_transaction_without_publishing() {
 }
 
 #[tokio::test]
+async fn host_forwards_positive_page_limits_and_preserves_cursors() {
+    use canopy_protocol::{ChildCursor, ChildPage, Direction, ObjectCursor};
+
+    let parent = PluginInstanceId::from(Uuid::new_v4());
+
+    let child_cursor = ChildCursor {
+        created_at: Utc::now(),
+        id: Uuid::new_v4().into(),
+    };
+
+    let object_cursor = ObjectCursor {
+        range_key: Some("task-3".parse().unwrap()),
+    };
+
+    let mut tx = MockPluginRepositoryTransaction::new();
+    let mut sequence = Sequence::new();
+
+    tx.expect_access().returning(|id, _| Ok(public_access(id)));
+
+    for limit in [u16::MAX, 7] {
+        tx.expect_list_children()
+            .once()
+            .in_sequence(&mut sequence)
+            .returning(move |id, query| {
+                assert_eq!(id, parent);
+                assert_eq!(query.limit.get(), limit);
+                assert_eq!(query.after, (limit == 7).then_some(child_cursor));
+
+                Ok(ChildPage {
+                    children: Vec::new(),
+                    next: Some(child_cursor),
+                })
+            });
+
+        let cursor = object_cursor.clone();
+
+        tx.expect_query_objects()
+            .once()
+            .in_sequence(&mut sequence)
+            .returning(move |id, query| {
+                assert_eq!(id, parent);
+                assert_eq!(query.limit.get(), limit);
+                assert_eq!(query.direction, Direction::Desc);
+                assert_eq!(query.after.as_ref(), (limit == 7).then_some(&cursor));
+
+                Ok(ObjectPage {
+                    objects: Vec::new(),
+                    next: Some(cursor.clone()),
+                })
+            });
+    }
+
+    tx.expect_commit().once().returning(|| Ok(()));
+
+    let service = service_with_transaction(tx, Arc::new(MockEventBus::new()));
+
+    let response = service
+        .execute_rpc(
+            Uuid::new_v4().into(),
+            Uuid::new_v4().into(),
+            parent,
+            RpcRequest {
+                request_id: Uuid::new_v4(),
+                function: "page-limits".into(),
+                data: serde_json::Value::Null,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response, true);
+}
+
+#[tokio::test]
 async fn guest_can_manage_child_plugin_instances_and_storage_in_one_transaction() {
     let tenant_id: TenantId = Uuid::from_u128(1).into();
     let parent_id: PluginInstanceId = Uuid::from_u128(2).into();
     let child_id: PluginInstanceId = Uuid::from_u128(99).into();
     let mut seq = Sequence::new();
     let mut tx = MockPluginRepositoryTransaction::new();
+
+    tx.expect_access().returning(|id, _| Ok(public_access(id)));
 
     let child = PluginInstance {
         id: child_id,
@@ -550,9 +755,15 @@ async fn guest_can_manage_child_plugin_instances_and_storage_in_one_transaction(
             version: "1.0.0".parse().unwrap(),
         },
         parent: Some(parent_id),
-        config: serde_json::json!({ "enabled": true }),
+        config: serde_json::json!({ "enabled": true })
+            .as_object()
+            .cloned()
+            .unwrap(),
+        metadata: JsonObject::new(),
         created_at: Utc::now(),
         updated_at: Utc::now(),
+        created_by: Uuid::from_u128(5).into(),
+        updated_by: Uuid::from_u128(5).into(),
     };
 
     let created_child = child.clone();
@@ -564,7 +775,16 @@ async fn guest_can_manage_child_plugin_instances_and_storage_in_one_transaction(
             assert_eq!(new_instance.plugin.name.as_str(), "example/child");
             assert_eq!(new_instance.plugin.version.as_str(), "1.0.0");
             assert_eq!(new_instance.parent, Some(parent_id));
-            assert_eq!(new_instance.config, serde_json::json!({ "enabled": true }));
+
+            assert_eq!(
+                serde_json::Value::Object(new_instance.metadata),
+                serde_json::json!({"title": "Example"})
+            );
+
+            assert_eq!(
+                serde_json::Value::Object(new_instance.config),
+                serde_json::json!({ "enabled": true })
+            );
 
             Ok(created_child.clone())
         });
@@ -594,9 +814,19 @@ async fn guest_can_manage_child_plugin_instances_and_storage_in_one_transaction(
                 revision: 1,
                 created_at: Utc::now(),
                 updated_at: None,
+                created_by: Uuid::from_u128(5).into(),
+                updated_by: Uuid::from_u128(5).into(),
                 value: put.value,
             })
         });
+
+    let checked_child = child.clone();
+
+    tx.expect_get_instance()
+        .once()
+        .in_sequence(&mut seq)
+        .with(eq(child_id))
+        .returning(move |_| Ok(Some(checked_child.clone())));
 
     let deleted_child = child.clone();
 
@@ -611,9 +841,13 @@ async fn guest_can_manage_child_plugin_instances_and_storage_in_one_transaction(
         .in_sequence(&mut seq)
         .returning(|| Ok(()));
 
-    tx.expect_cancel().never();
+    tx.expect_rollback().never();
 
-    let service = service_with_transaction(tx, Arc::new(MockEventBus::new()));
+    let mut events = MockEventBus::new();
+
+    events.expect_publish().never();
+
+    let service = service_with_transaction(tx, Arc::new(events));
 
     let response = service
         .execute_rpc(
@@ -635,6 +869,88 @@ async fn guest_can_manage_child_plugin_instances_and_storage_in_one_transaction(
     );
 }
 
+fn parented(id: PluginInstanceId, parent: Option<PluginInstanceId>) -> PluginInstance {
+    PluginInstance {
+        id,
+        identity: PluginIdentity {
+            name: "example/child".parse().unwrap(),
+            version: "1.0.0".parse().unwrap(),
+        },
+        parent,
+        config: JsonObject::new(),
+        metadata: JsonObject::new(),
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        created_by: Uuid::from_u128(5).into(),
+        updated_by: Uuid::from_u128(5).into(),
+    }
+}
+
+#[tokio::test]
+async fn direct_child_returns_only_instances_parented_to_the_caller() {
+    let caller: PluginInstanceId = Uuid::from_u128(2).into();
+    let child: PluginInstanceId = Uuid::from_u128(99).into();
+    let grandchild: PluginInstanceId = Uuid::from_u128(100).into();
+    let parentless: PluginInstanceId = Uuid::from_u128(101).into();
+    let stranger: PluginInstanceId = Uuid::from_u128(102).into();
+
+    let child_instance = parented(child, Some(caller));
+    let grandchild_instance = parented(grandchild, Some(child));
+    let parentless_instance = parented(parentless, None);
+    let stranger_instance = parented(stranger, Some(Uuid::from_u128(7).into()));
+
+    let mut tx = MockPluginRepositoryTransaction::new();
+
+    tx.expect_access().returning(|id, _| Ok(public_access(id)));
+
+    tx.expect_get_instance().returning(move |id| {
+        if id == child {
+            return Ok(Some(child_instance.clone()));
+        }
+
+        if id == grandchild {
+            return Ok(Some(grandchild_instance.clone()));
+        }
+
+        if id == parentless {
+            return Ok(Some(parentless_instance.clone()));
+        }
+
+        if id == stranger {
+            return Ok(Some(stranger_instance.clone()));
+        }
+
+        Ok(None)
+    });
+
+    let mut transaction: Box<dyn PluginRepositoryTransaction> = Box::new(tx);
+
+    let direct = super::runtime::direct_child(&mut transaction, caller, child)
+        .await
+        .unwrap();
+
+    assert_eq!(direct.map(|instance| instance.id), Some(child));
+
+    for target in [grandchild, parentless, stranger, caller] {
+        assert!(
+            super::runtime::direct_child(&mut transaction, caller, target)
+                .await
+                .unwrap()
+                .is_none(),
+            "{target:?} is not a direct child of {caller:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn not_found_is_reported_as_an_invalid_argument() {
+    use super::canopy::server_plugin::plugin_runtime_service as bindings;
+
+    let error = super::runtime::not_found();
+
+    assert!(matches!(error, bindings::RuntimeError::InvalidArgument(_)));
+}
+
 #[tokio::test]
 async fn plugin_receives_instance_config_in_request_context() {
     let tenant_id: TenantId = Uuid::from_u128(1).into();
@@ -646,7 +962,12 @@ async fn plugin_receives_instance_config_in_request_context() {
     });
 
     let mut plugins = MockPluginRepository::new();
-    let config = expected_config.clone();
+
+    plugins
+        .expect_access_path()
+        .returning(|_, _, id| Ok(public_access(id)));
+
+    let config = expected_config.as_object().cloned().unwrap();
 
     plugins
         .expect_get_instance()
@@ -658,16 +979,22 @@ async fn plugin_receives_instance_config_in_request_context() {
             Ok(Some(instance))
         });
 
-    plugins.expect_begin_transaction().once().returning(|_| {
+    plugins.expect_begin_transaction().once().returning(|_, _| {
         let mut tx = MockPluginRepositoryTransaction::new();
+
+        tx.expect_access().returning(|id, _| Ok(public_access(id)));
+
         tx.expect_commit().once().returning(|| Ok(()));
-        tx.expect_cancel().never();
+        tx.expect_rollback().never();
 
         Ok(Box::new(tx) as Box<dyn PluginRepositoryTransaction>)
     });
 
+    let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
+
     let service = PluginService::new(
-        Arc::new(plugins),
+        plugins.clone(),
+        authorization(plugins),
         Arc::new(mock_cache()),
         Arc::new(MockEventBus::new()),
     )

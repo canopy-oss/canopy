@@ -13,7 +13,7 @@ use futures::Stream;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
 
-use crate::{Event, EventBus, EventBusError, EventSource, EventStream, EventStreamError};
+use crate::{EventBus, EventBusError, EventBusMessage, EventSource, EventStream, EventStreamError};
 
 /// Events buffered per channel before lagging subscribers receive [`EventStreamError::Lagged`].
 const DEFAULT_CHANNEL_CAPACITY: usize = 256;
@@ -33,7 +33,7 @@ impl Default for InMemoryEventBusConfig {
 }
 
 type ChannelKey = (TenantId, EventSource);
-type ChannelMap = Arc<Mutex<HashMap<ChannelKey, broadcast::Sender<Event>>>>;
+type ChannelMap = Arc<Mutex<HashMap<ChannelKey, broadcast::Sender<EventBusMessage>>>>;
 
 /// In-process [`EventBus`] backed by per-`(TenantId, EventSource)` broadcast channels.
 pub struct LocalEventBus {
@@ -65,7 +65,7 @@ impl Default for LocalEventBus {
 }
 
 struct LocalEventStream {
-    stream: Option<BroadcastStream<Event>>,
+    stream: Option<BroadcastStream<EventBusMessage>>,
     channels: ChannelMap,
     key: ChannelKey,
 }
@@ -79,7 +79,7 @@ impl From<BroadcastStreamRecvError> for EventStreamError {
 }
 
 impl Stream for LocalEventStream {
-    type Item = Result<Event, EventStreamError>;
+    type Item = Result<EventBusMessage, EventStreamError>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let Some(stream) = self.stream.as_mut() else {
@@ -112,8 +112,12 @@ impl Drop for LocalEventStream {
 
 #[async_trait]
 impl EventBus for LocalEventBus {
-    async fn publish(&self, tenant_id: TenantId, event: Event) -> Result<(), EventBusError> {
-        let key = (tenant_id, event.source);
+    async fn publish(
+        &self,
+        tenant_id: TenantId,
+        event: EventBusMessage,
+    ) -> Result<(), EventBusError> {
+        let key = (tenant_id, event.event.source);
 
         let sender = {
             let channels = self
@@ -177,11 +181,14 @@ mod tests {
         }
     }
 
-    fn event(index: usize) -> Event {
-        Event {
-            name: "todo.created".into(),
-            source: source(),
-            payload: json!({ "index": index }),
+    fn event(index: usize) -> EventBusMessage {
+        EventBusMessage {
+            event: crate::Event {
+                name: "todo.created".into(),
+                source: source(),
+                payload: json!({ "index": index }),
+            },
+            access: crate::PluginPolicy::Public,
         }
     }
 

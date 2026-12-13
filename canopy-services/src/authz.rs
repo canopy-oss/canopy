@@ -1,0 +1,499 @@
+//! Tenant role, plugin instance, and policy authorization.
+
+use std::sync::Arc;
+
+use canopy_protocol::PluginPolicy;
+use canopy_server_repositories::{
+    plugin::{
+        AccessMode, AccessScope, InstanceAccess, PluginInstanceId, PluginRepository,
+        PluginRepositoryError,
+    },
+    tenant::{TenantId, TenantRepository, TenantRepositoryError},
+    users::{UserId, UserRepository, UserRepositoryError, UserRole, UserStatus},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessRequirement {
+    /// Active tenant user holding one of the listed roles.
+    TenantRole(&'static [UserRole]),
+    /// Active tenant user with access to the plugin instance.
+    PluginInstance(PluginInstanceId),
+    /// Policy check for an active tenant user.
+    Policy(PluginPolicy),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AuthorizationError {
+    #[error("access denied")]
+    Forbidden,
+    #[error("authorization check failed: {0}")]
+    Internal(#[source] anyhow::Error),
+}
+
+impl From<UserRepositoryError> for AuthorizationError {
+    fn from(error: UserRepositoryError) -> Self {
+        Self::Internal(error.into())
+    }
+}
+
+impl From<TenantRepositoryError> for AuthorizationError {
+    fn from(error: TenantRepositoryError) -> Self {
+        Self::Internal(error.into())
+    }
+}
+
+impl From<PluginRepositoryError> for AuthorizationError {
+    fn from(error: PluginRepositoryError) -> Self {
+        Self::Internal(error.into())
+    }
+}
+
+fn allows(access: &InstanceAccess) -> bool {
+    match access.mode {
+        AccessMode::Public => true,
+        AccessMode::Membership => access.member,
+        AccessMode::Inherited => false,
+    }
+}
+
+/// Checks the explicit policy at the end of an inheritance chain.
+fn visible(path: &[InstanceAccess]) -> bool {
+    path.iter().any(allows)
+}
+
+/// Checks a direct child of an authorized instance.
+fn visible_child(access: &InstanceAccess) -> bool {
+    access.mode == AccessMode::Inherited || allows(access)
+}
+
+pub struct AuthorizationService {
+    users: Arc<dyn UserRepository>,
+    tenants: Arc<dyn TenantRepository>,
+    plugins: Arc<dyn PluginRepository>,
+}
+
+impl AuthorizationService {
+    pub fn new(
+        users: Arc<dyn UserRepository>,
+        tenants: Arc<dyn TenantRepository>,
+        plugins: Arc<dyn PluginRepository>,
+    ) -> Self {
+        Self {
+            users,
+            tenants,
+            plugins,
+        }
+    }
+
+    pub async fn authorize(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        requirement: &AccessRequirement,
+    ) -> Result<(), AuthorizationError> {
+        match requirement {
+            AccessRequirement::TenantRole(roles) => {
+                let user = self
+                    .users
+                    .get(tenant_id, user_id)
+                    .await?
+                    .filter(|user| user.status == UserStatus::Active);
+
+                match user {
+                    Some(user) if roles.contains(&user.role) => Ok(()),
+                    _ => Err(AuthorizationError::Forbidden),
+                }
+            }
+            AccessRequirement::PluginInstance(instance_id) => {
+                let path = self
+                    .plugins
+                    .access_path(tenant_id, user_id, *instance_id)
+                    .await?;
+
+                if visible(&path) {
+                    Ok(())
+                } else {
+                    Err(AuthorizationError::Forbidden)
+                }
+            }
+            AccessRequirement::Policy(policy) => match policy {
+                PluginPolicy::Inherited | PluginPolicy::Public => Ok(()),
+                PluginPolicy::Membership { users, groups } => {
+                    if users.contains(&user_id) {
+                        return Ok(());
+                    }
+
+                    if !groups.is_empty()
+                        && self
+                            .tenants
+                            .is_user_in_any_group(tenant_id, user_id, groups)
+                            .await?
+                    {
+                        return Ok(());
+                    }
+
+                    Err(AuthorizationError::Forbidden)
+                }
+            },
+        }
+    }
+
+    /// Evaluates pre-fetched instance access facts for `scope`.
+    pub fn evaluate_access(
+        facts: &[InstanceAccess],
+        scope: AccessScope,
+    ) -> Result<(), AuthorizationError> {
+        let allowed = match scope {
+            AccessScope::Ancestors => visible(facts),
+            AccessScope::Subtree => !facts.is_empty() && facts.iter().all(visible_child),
+        };
+
+        if allowed {
+            Ok(())
+        } else {
+            Err(AuthorizationError::Forbidden)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use canopy_protocol::GroupId;
+    use canopy_server_repositories::{
+        plugin::MockPluginRepository,
+        tenant::MockTenantRepository,
+        users::{MockUserRepository, Profile, User},
+    };
+    use chrono::Utc;
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn tenant_id() -> TenantId {
+        TenantId::from(Uuid::from_u128(1))
+    }
+
+    fn user_id(n: u128) -> UserId {
+        UserId::from(Uuid::from_u128(n))
+    }
+
+    fn instance_id(n: u128) -> PluginInstanceId {
+        PluginInstanceId::from(Uuid::from_u128(n))
+    }
+
+    fn group_id(n: u128) -> GroupId {
+        GroupId::from(Uuid::from_u128(n))
+    }
+
+    fn sample_user(id: UserId, status: UserStatus, role: UserRole) -> User {
+        let now = Utc::now();
+
+        User {
+            id,
+            status,
+            role,
+            revision: 1,
+            profile: Profile {
+                display_name: "Test User".into(),
+                email: "test@example.com".into(),
+                email_verified: true,
+                avatar_url: None,
+            },
+            created_at: now,
+            profile_synced_at: now,
+        }
+    }
+
+    fn service(
+        users: MockUserRepository,
+        tenants: MockTenantRepository,
+        plugins: MockPluginRepository,
+    ) -> AuthorizationService {
+        AuthorizationService::new(Arc::new(users), Arc::new(tenants), Arc::new(plugins))
+    }
+
+    #[tokio::test]
+    async fn tenant_role_allows_active_matching_role() {
+        let mut users = MockUserRepository::new();
+
+        users
+            .expect_get()
+            .returning(|_, id| Ok(Some(sample_user(id, UserStatus::Active, UserRole::Admin))));
+
+        let authz = service(
+            users,
+            MockTenantRepository::new(),
+            MockPluginRepository::new(),
+        );
+
+        let result = authz
+            .authorize(
+                tenant_id(),
+                user_id(10),
+                &AccessRequirement::TenantRole(&[UserRole::Owner, UserRole::Admin]),
+            )
+            .await;
+
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn tenant_role_rejects_wrong_role_inactive_or_missing_user() {
+        for candidate in [
+            Some(sample_user(
+                user_id(10),
+                UserStatus::Active,
+                UserRole::Member,
+            )),
+            Some(sample_user(
+                user_id(10),
+                UserStatus::Inactive,
+                UserRole::Owner,
+            )),
+            None,
+        ] {
+            let mut users = MockUserRepository::new();
+
+            users
+                .expect_get()
+                .returning(move |_, _| Ok(candidate.clone()));
+
+            let authz = service(
+                users,
+                MockTenantRepository::new(),
+                MockPluginRepository::new(),
+            );
+
+            let result = authz
+                .authorize(
+                    tenant_id(),
+                    user_id(10),
+                    &AccessRequirement::TenantRole(&[UserRole::Owner, UserRole::Admin]),
+                )
+                .await;
+
+            assert!(matches!(result, Err(AuthorizationError::Forbidden)));
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_instance_allows_public_and_membership_and_rejects_non_member() {
+        let cases = [
+            (
+                vec![InstanceAccess {
+                    id: instance_id(1),
+                    mode: AccessMode::Public,
+                    member: false,
+                }],
+                true,
+            ),
+            (
+                vec![
+                    InstanceAccess {
+                        id: instance_id(2),
+                        mode: AccessMode::Inherited,
+                        member: false,
+                    },
+                    InstanceAccess {
+                        id: instance_id(1),
+                        mode: AccessMode::Membership,
+                        member: true,
+                    },
+                ],
+                true,
+            ),
+            (
+                vec![InstanceAccess {
+                    id: instance_id(1),
+                    mode: AccessMode::Membership,
+                    member: false,
+                }],
+                false,
+            ),
+            (vec![], false),
+        ];
+
+        for (path, expected_ok) in cases {
+            let mut plugins = MockPluginRepository::new();
+
+            plugins
+                .expect_access_path()
+                .returning(move |_, _, _| Ok(path.clone()));
+
+            let authz = service(
+                MockUserRepository::new(),
+                MockTenantRepository::new(),
+                plugins,
+            );
+
+            let result = authz
+                .authorize(
+                    tenant_id(),
+                    user_id(10),
+                    &AccessRequirement::PluginInstance(instance_id(2)),
+                )
+                .await;
+
+            assert_eq!(result.is_ok(), expected_ok);
+        }
+    }
+
+    #[tokio::test]
+    async fn policy_allows_inherited_public_direct_user_and_group_member() {
+        let authz = service(
+            MockUserRepository::new(),
+            MockTenantRepository::new(),
+            MockPluginRepository::new(),
+        );
+
+        assert!(
+            authz
+                .authorize(
+                    tenant_id(),
+                    user_id(10),
+                    &AccessRequirement::Policy(PluginPolicy::Inherited),
+                )
+                .await
+                .is_ok()
+        );
+
+        assert!(
+            authz
+                .authorize(
+                    tenant_id(),
+                    user_id(10),
+                    &AccessRequirement::Policy(PluginPolicy::Public),
+                )
+                .await
+                .is_ok()
+        );
+
+        assert!(
+            authz
+                .authorize(
+                    tenant_id(),
+                    user_id(10),
+                    &AccessRequirement::Policy(PluginPolicy::Membership {
+                        users: vec![user_id(10)],
+                        groups: vec![],
+                    }),
+                )
+                .await
+                .is_ok()
+        );
+
+        let mut tenants = MockTenantRepository::new();
+
+        tenants
+            .expect_is_user_in_any_group()
+            .returning(|_, _, _| Ok(true));
+
+        let authz = service(
+            MockUserRepository::new(),
+            tenants,
+            MockPluginRepository::new(),
+        );
+
+        assert!(
+            authz
+                .authorize(
+                    tenant_id(),
+                    user_id(10),
+                    &AccessRequirement::Policy(PluginPolicy::Membership {
+                        users: vec![user_id(11)],
+                        groups: vec![group_id(1)],
+                    }),
+                )
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn policy_rejects_non_member_user_and_non_member_group() {
+        let authz = service(
+            MockUserRepository::new(),
+            MockTenantRepository::new(),
+            MockPluginRepository::new(),
+        );
+
+        let result = authz
+            .authorize(
+                tenant_id(),
+                user_id(10),
+                &AccessRequirement::Policy(PluginPolicy::Membership {
+                    users: vec![user_id(11)],
+                    groups: vec![],
+                }),
+            )
+            .await;
+
+        assert!(matches!(result, Err(AuthorizationError::Forbidden)));
+
+        let mut tenants = MockTenantRepository::new();
+
+        tenants
+            .expect_is_user_in_any_group()
+            .returning(|_, _, _| Ok(false));
+
+        let authz = service(
+            MockUserRepository::new(),
+            tenants,
+            MockPluginRepository::new(),
+        );
+
+        let result = authz
+            .authorize(
+                tenant_id(),
+                user_id(10),
+                &AccessRequirement::Policy(PluginPolicy::Membership {
+                    users: vec![],
+                    groups: vec![group_id(1)],
+                }),
+            )
+            .await;
+
+        assert!(matches!(result, Err(AuthorizationError::Forbidden)));
+    }
+
+    #[test]
+    fn evaluate_access_checks_ancestors_and_subtrees() {
+        let ancestors = vec![
+            InstanceAccess {
+                id: instance_id(2),
+                mode: AccessMode::Inherited,
+                member: false,
+            },
+            InstanceAccess {
+                id: instance_id(99),
+                mode: AccessMode::Membership,
+                member: true,
+            },
+        ];
+
+        assert!(AuthorizationService::evaluate_access(&ancestors, AccessScope::Ancestors).is_ok());
+
+        let subtree = vec![
+            InstanceAccess {
+                id: instance_id(2),
+                mode: AccessMode::Public,
+                member: false,
+            },
+            InstanceAccess {
+                id: instance_id(3),
+                mode: AccessMode::Membership,
+                member: false,
+            },
+        ];
+
+        assert!(matches!(
+            AuthorizationService::evaluate_access(&subtree, AccessScope::Subtree),
+            Err(AuthorizationError::Forbidden)
+        ));
+
+        assert!(matches!(
+            AuthorizationService::evaluate_access(&[], AccessScope::Subtree),
+            Err(AuthorizationError::Forbidden)
+        ));
+    }
+}

@@ -1,4 +1,4 @@
-package canopy:server-plugin@0.3.0;
+package canopy:server-plugin@0.7.0;
 
 interface plugin-runtime-service {
     record composite-key {
@@ -16,6 +16,8 @@ interface plugin-runtime-service {
         revision: u64,
         created-at: string,
         updated-at: option<string>,
+        created-by: string,
+        updated-by: string,
         value: string,
     }
 
@@ -29,10 +31,20 @@ interface plugin-runtime-service {
         desc,
     }
 
+    record object-cursor {
+        range-key: option<string>,
+    }
+
+    record object-page {
+        objects: list<object>,
+        next: option<object-cursor>,
+    }
+
     record query {
         collection-key: string,
         range: option<range-filter>,
-        limit: u64,
+        after: option<object-cursor>,
+        limit: u16,
         direction: direction,
     }
 
@@ -44,6 +56,7 @@ interface plugin-runtime-service {
     record new-plugin-instance {
         plugin: plugin-identity,
         config: string,
+        metadata: string,
     }
 
     record plugin-instance {
@@ -51,8 +64,38 @@ interface plugin-runtime-service {
         plugin: plugin-identity,
         parent: option<string>,
         config: string,
+        metadata: string,
         created-at: string,
         updated-at: string,
+        created-by: string,
+        updated-by: string,
+    }
+
+    record child-cursor {
+        created-at: string,
+        id: string,
+    }
+
+    record child-query {
+        plugin: option<plugin-identity>,
+        after: option<child-cursor>,
+        limit: u16,
+    }
+
+    record child-page {
+        children: list<plugin-instance>,
+        next: option<child-cursor>,
+    }
+
+    record membership-policy {
+        users: list<string>,
+        groups: list<string>,
+    }
+
+    variant access-policy {
+        inherited,
+        public,
+        membership(membership-policy),
     }
 
     variant runtime-error {
@@ -60,18 +103,28 @@ interface plugin-runtime-service {
         engine(string),
     }
 
+
+    /// Object Storage
     put-object: async func(object: put) -> result<object, runtime-error>;
     get-object: async func(key: composite-key) -> result<option<object>, runtime-error>;
-    query-objects: async func(query: query) -> result<list<object>, runtime-error>;
+    query-objects: async func(query: query) -> result<object-page, runtime-error>;
     delete-object: async func(key: composite-key) -> result<option<object>, runtime-error>;
 
+    /// Manage Direct Children
     create-instance: async func(instance: new-plugin-instance) -> result<plugin-instance, runtime-error>;
-    get-instance: async func(id: string) -> result<option<plugin-instance>, runtime-error>;
-    delete-instance: async func(id: string) -> result<option<plugin-instance>, runtime-error>;
+    list-children: async func(request: child-query) -> result<child-page, runtime-error>;
+    get-child-instance: async func(id: string) -> result<option<plugin-instance>, runtime-error>;
+    delete-child-instance: async func(id: string) -> result<option<plugin-instance>, runtime-error>;
+    update-child-config: async func(id: string, patch: string) -> result<plugin-instance, runtime-error>;
+    update-child-access-policy: async func(id: string, policy: access-policy) -> result<plugin-instance, runtime-error>;
+
+    /// Update Instance Metadata
+    update-metadata: async func(patch: string) -> result<plugin-instance, runtime-error>;
 }
 
 interface server-plugin-runtime {
-    /// Host-supplied UUIDs and JSON configuration for the authenticated caller and selected plugin instance.
+    use plugin-runtime-service.{access-policy};
+
     record request-context {
         tenant-id: string,
         user-id: string,
@@ -83,6 +136,7 @@ interface server-plugin-runtime {
     record plugin-event {
         name: string,
         payload: string,
+        access: access-policy,
     }
 
     /// Successful invocation response containing the JSON result and emitted events.

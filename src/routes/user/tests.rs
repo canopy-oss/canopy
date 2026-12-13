@@ -9,6 +9,7 @@ use super::*;
 fn profile_conversion_only_exposes_the_public_fields() {
     let response = CurrentUserResponse::from(PublicUserProfile {
         user_id: uuid::Uuid::from_u128(2).into(),
+        role: UserRole::Admin,
         display_name: "Alice".into(),
         email: "alice@example.com".into(),
         email_verified: true,
@@ -17,7 +18,7 @@ fn profile_conversion_only_exposes_the_public_fields() {
 
     assert_eq!(
         serde_json::to_value(response).unwrap(),
-        json!({"user_id":"00000000-0000-0000-0000-000000000002","display_name":"Alice","email":"alice@example.com","email_verified":true,"avatar_url":null})
+        json!({"user_id":"00000000-0000-0000-0000-000000000002","role":"admin","display_name":"Alice","email":"alice@example.com","email_verified":true,"avatar_url":null})
     );
 }
 

@@ -41,54 +41,5 @@ macro_rules! uuid_id {
 
 uuid_id!(TenantId);
 uuid_id!(UserId);
+uuid_id!(GroupId);
 uuid_id!(PluginInstanceId);
-
-#[cfg(feature = "surrealdb")]
-mod surreal {
-    use surrealdb_types::{Error, Kind, RecordId, RecordIdKey, SurrealValue, Uuid, Value};
-
-    use super::{PluginInstanceId, TenantId, UserId};
-
-    macro_rules! impl_record_id {
-        ($id:ty, $table:literal) => {
-            impl From<$id> for RecordId {
-                fn from(value: $id) -> Self {
-                    Self::new($table, Uuid::from(uuid::Uuid::from(value)))
-                }
-            }
-
-            impl SurrealValue for $id {
-                fn kind_of() -> Kind {
-                    RecordId::kind_of()
-                }
-
-                fn is_value(value: &Value) -> bool {
-                    matches!(value, Value::RecordId(record)
-                        if record.table.as_str() == $table
-                            && matches!(&record.key, RecordIdKey::Uuid(_)))
-                }
-
-                fn into_value(self) -> Value {
-                    Value::RecordId(self.into())
-                }
-
-                fn from_value(value: Value) -> Result<Self, Error> {
-                    let record = RecordId::from_value(value)?;
-
-                    if record.table.as_str() != $table {
-                        return Err(Error::internal(format!(
-                            "expected a {} record ID, got {}",
-                            $table, record.table
-                        )));
-                    }
-
-                    uuid::Uuid::from_value(record.key.into_value()).map(Into::into)
-                }
-            }
-        };
-    }
-
-    impl_record_id!(UserId, "user");
-    impl_record_id!(TenantId, "tenant");
-    impl_record_id!(PluginInstanceId, "plugin_instance");
-}

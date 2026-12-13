@@ -3,10 +3,15 @@
 use std::{collections::HashMap, future::poll_fn, sync::Arc, task::Poll};
 
 use async_trait::async_trait;
-use canopy_protocol::{PluginInstanceId, TenantId};
+use canopy_protocol::{PluginInstanceId, PluginPolicy, TenantId};
+use canopy_server_repositories::users::UserId;
 
 pub use canopy_protocol::events::{ClientMessage, Event, EventSource, ServerMessage};
-pub use canopy_server_event_bus::{EventBus, EventBusError, EventStream, EventStreamError};
+pub use canopy_server_event_bus::{
+    EventBus, EventBusError, EventBusMessage, EventStream, EventStreamError,
+};
+
+use crate::authz::{AccessRequirement, AuthorizationError, AuthorizationService};
 
 #[cfg(test)]
 mod tests;
@@ -60,7 +65,7 @@ impl SubscriptionSet {
         self.streams.remove(instance_id);
     }
 
-    async fn next(&mut self) -> Result<Event, EventStreamError> {
+    async fn next(&mut self) -> Result<EventBusMessage, EventStreamError> {
         poll_fn(|cx| {
             let mut closed = Vec::new();
 
@@ -96,24 +101,62 @@ impl Default for EventServiceConfig {
 }
 
 pub struct EventService {
+    authorization: Arc<AuthorizationService>,
     bus: Arc<dyn EventBus>,
     config: EventServiceConfig,
 }
 
 impl EventService {
-    pub fn new(bus: Arc<dyn EventBus>, config: EventServiceConfig) -> Self {
-        Self { bus, config }
+    pub fn new(
+        authorization: Arc<AuthorizationService>,
+        bus: Arc<dyn EventBus>,
+        config: EventServiceConfig,
+    ) -> Self {
+        Self {
+            authorization,
+            bus,
+            config,
+        }
     }
 
     /// Serves an event session over `transport` until the peer disconnects or an error occurs.
-    pub async fn serve<T: Transport>(&self, tenant_id: TenantId, mut transport: T) {
+    pub async fn serve<T: Transport>(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        mut transport: T,
+    ) {
         let mut subscriptions = SubscriptionSet::new();
 
         loop {
             tokio::select! {
                 event = subscriptions.next() => match event {
-                    Ok(event) => {
-                        if transport.send(ServerMessage::Event(event)).await.is_err() {
+                    Ok(published) => {
+                        let EventSource::PluginInstance { instance_id } = published.event.source;
+
+                        if !self.visible(tenant_id, user_id, instance_id).await {
+                            subscriptions.remove(&instance_id);
+
+                            if transport
+                                .send(ServerMessage::Unsubscribed { instance_id })
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+
+                            continue;
+                        }
+
+                        if !self.allowed(tenant_id, user_id, &published.access).await {
+                            continue;
+                        }
+
+                        if transport
+                            .send(ServerMessage::Event(published.event))
+                            .await
+                            .is_err()
+                        {
                             return;
                         }
                     }
@@ -130,7 +173,7 @@ impl EventService {
                 received = transport.recv() => match received {
                     Some(Ok(command)) => {
                         let response = self
-                            .handle_command(tenant_id, &mut subscriptions, command)
+                            .handle_command(tenant_id, user_id, &mut subscriptions, command)
                             .await;
 
                         if transport.send(response).await.is_err() {
@@ -144,14 +187,55 @@ impl EventService {
         }
     }
 
+    async fn visible(&self, tenant: TenantId, actor: UserId, id: PluginInstanceId) -> bool {
+        match self
+            .authorization
+            .authorize(tenant, actor, &AccessRequirement::PluginInstance(id))
+            .await
+        {
+            Ok(()) => true,
+            Err(AuthorizationError::Forbidden) => false,
+            Err(AuthorizationError::Internal(error)) => {
+                tracing::warn!(%tenant, %id, %error, "event access check failed");
+
+                false
+            }
+        }
+    }
+
+    async fn allowed(&self, tenant: TenantId, actor: UserId, policy: &PluginPolicy) -> bool {
+        match self
+            .authorization
+            .authorize(tenant, actor, &AccessRequirement::Policy(policy.clone()))
+            .await
+        {
+            Ok(()) => true,
+            Err(AuthorizationError::Forbidden) => false,
+            Err(AuthorizationError::Internal(error)) => {
+                tracing::warn!(%tenant, %error, "event policy check failed");
+
+                false
+            }
+        }
+    }
+
     async fn handle_command(
         &self,
         tenant_id: TenantId,
+        user_id: UserId,
         subscriptions: &mut SubscriptionSet,
         command: ClientMessage,
     ) -> ServerMessage {
         match command {
             ClientMessage::Subscribe { instance_id } => {
+                if !self.visible(tenant_id, user_id, instance_id).await {
+                    subscriptions.remove(&instance_id);
+
+                    return ServerMessage::Error {
+                        message: "subscription failed".into(),
+                    };
+                }
+
                 if subscriptions.contains(&instance_id) {
                     return ServerMessage::Subscribed { instance_id };
                 }

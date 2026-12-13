@@ -1,5 +1,9 @@
 public_origin = "http://localhost:3000"
 
+[database]
+url = "sqlite://target/canopy.db"
+migrate_on_startup = true
+
 [[registries]]
 host = "localhost:5000"
 plain_http = true

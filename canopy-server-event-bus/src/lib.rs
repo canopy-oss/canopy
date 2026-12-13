@@ -4,7 +4,10 @@ use std::pin::Pin;
 
 use async_trait::async_trait;
 use canopy_protocol::TenantId;
-pub use canopy_protocol::events::{Event, EventSource};
+pub use canopy_protocol::{
+    PluginPolicy,
+    events::{Event, EventSource},
+};
 use futures::stream::Stream;
 
 #[cfg(feature = "in-memory")]
@@ -12,6 +15,13 @@ pub mod in_memory;
 
 #[cfg(feature = "in-memory")]
 pub use in_memory::{InMemoryEventBusConfig, LocalEventBus};
+
+/// An event bus message pairing an [`Event`] with its server-side access policy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventBusMessage {
+    pub event: Event,
+    pub access: PluginPolicy,
+}
 
 /// Error reported by an active [`EventStream`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -21,7 +31,8 @@ pub enum EventStreamError {
 }
 
 /// Event stream of a subscription.
-pub type EventStream = Pin<Box<dyn Stream<Item = Result<Event, EventStreamError>> + Send>>;
+pub type EventStream =
+    Pin<Box<dyn Stream<Item = Result<EventBusMessage, EventStreamError>> + Send>>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EventBusError {
@@ -34,7 +45,11 @@ pub enum EventBusError {
 #[async_trait]
 pub trait EventBus: Send + Sync {
     /// Publishes an event to every subscriber of its tenant and source.
-    async fn publish(&self, tenant_id: TenantId, event: Event) -> Result<(), EventBusError>;
+    async fn publish(
+        &self,
+        tenant_id: TenantId,
+        message: EventBusMessage,
+    ) -> Result<(), EventBusError>;
 
     /// Subscribes to events for a tenant and source.
     async fn subscribe(

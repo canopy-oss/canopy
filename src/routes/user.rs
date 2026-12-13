@@ -7,13 +7,33 @@ use {
         Extension,
         http::{HeaderValue, header},
     },
-    canopy_services::user::{PublicUserProfile, UserService},
+    canopy_services::user::{PublicUserProfile, UserRole, UserService},
     std::sync::Arc,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Member,
+    Admin,
+    Owner,
+}
+
+#[cfg(feature = "server")]
+impl From<UserRole> for Role {
+    fn from(role: UserRole) -> Self {
+        match role {
+            UserRole::Member => Self::Member,
+            UserRole::Admin => Self::Admin,
+            UserRole::Owner => Self::Owner,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CurrentUserResponse {
     pub user_id: String,
+    pub role: Role,
     pub display_name: String,
     pub email: String,
     pub email_verified: bool,
@@ -25,6 +45,7 @@ impl From<PublicUserProfile> for CurrentUserResponse {
     fn from(profile: PublicUserProfile) -> Self {
         Self {
             user_id: profile.user_id.to_string(),
+            role: profile.role.into(),
             display_name: profile.display_name,
             email: profile.email,
             email_verified: profile.email_verified,

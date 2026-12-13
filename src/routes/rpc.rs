@@ -135,4 +135,4 @@ impl IntoResponse for RpcHttpError {
 }
 
 #[cfg(all(test, feature = "server"))]
-mod tests;
+pub(in crate::routes) mod tests;

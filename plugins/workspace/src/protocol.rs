@@ -1,4 +1,4 @@
-use canopy_plugin::prelude::*;
+use canopy_plugin::{ChildCursor, prelude::*};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +30,7 @@ pub struct WorkspaceEntry {
 pub struct WorkspaceState {
     pub available_plugins: Vec<AvailablePlugin>,
     pub entries: Vec<WorkspaceEntry>,
+    pub next: Option<ChildCursor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, CanopyPluginError)]
@@ -54,7 +55,10 @@ pub enum WorkspaceEvent {
 
 #[canopy_plugin::service(config = WorkspaceConfig)]
 pub trait WorkspaceApi {
-    async fn list() -> Result<WorkspaceState, WorkspaceError>;
+    async fn list(
+        limit: std::num::NonZeroU16,
+        after: Option<ChildCursor>,
+    ) -> Result<WorkspaceState, WorkspaceError>;
     async fn create(
         name: String,
         plugin_name: String,

@@ -1,9 +1,9 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-pub use canopy_protocol::TenantId;
+pub use canopy_protocol::{GroupId, TenantId};
 
-use crate::plugin::PluginInstanceId;
+use crate::{plugin::PluginInstanceId, users::UserId};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantOidcConfig {
@@ -37,10 +37,27 @@ pub struct NewTenant {
     pub auth: AuthConfig,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserGroup {
+    pub id: GroupId,
+    pub name: String,
+    pub users: Vec<UserId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewUserGroup {
+    pub name: String,
+    pub users: Vec<UserId>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum TenantRepositoryError {
     #[error("tenant slug is already in use")]
     SlugConflict,
+    #[error("tenant, group, or member not found")]
+    NotFound,
+    #[error("tenant transaction conflicted")]
+    TransactionConflict,
     #[error("engine error: {0}")]
     EngineError(anyhow::Error),
 }
@@ -125,6 +142,45 @@ pub trait TenantRepository: Send + Sync {
     ) -> Result<Tenant, TenantRepositoryError>;
 
     async fn delete(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError>;
+
+    async fn create_group(
+        &self,
+        tenant_id: TenantId,
+        actor_id: UserId,
+        group: NewUserGroup,
+    ) -> Result<UserGroup, TenantRepositoryError>;
+
+    async fn get_group(
+        &self,
+        tenant_id: TenantId,
+        id: GroupId,
+    ) -> Result<Option<UserGroup>, TenantRepositoryError>;
+
+    async fn list_groups(
+        &self,
+        tenant_id: TenantId,
+    ) -> Result<Vec<UserGroup>, TenantRepositoryError>;
+
+    async fn update_group(
+        &self,
+        tenant_id: TenantId,
+        id: GroupId,
+        group: NewUserGroup,
+    ) -> Result<UserGroup, TenantRepositoryError>;
+
+    async fn delete_group(
+        &self,
+        tenant_id: TenantId,
+        id: GroupId,
+    ) -> Result<Option<UserGroup>, TenantRepositoryError>;
+
+    /// Returns whether `user_id` belongs to at least one group in `groups` within `tenant_id`.
+    async fn is_user_in_any_group(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        groups: &[GroupId],
+    ) -> Result<bool, TenantRepositoryError>;
 }
 
 #[cfg(test)]

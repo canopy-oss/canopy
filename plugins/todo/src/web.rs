@@ -3,17 +3,21 @@ use std::collections::BTreeMap;
 use canopy_plugin::prelude::*;
 use dioxus::prelude::*;
 
-use crate::protocol::{Todo, TodoApiClient, TodoError, TodoEvent};
+use crate::protocol::{Todo, TodoApiClient, TodoError, TodoEvent, TodoPage};
+
+const PAGE_SIZE: std::num::NonZeroU16 = std::num::NonZeroU16::new(100).unwrap();
 
 #[derive(Clone, Default)]
 struct TodoList {
     items: BTreeMap<String, Todo>,
     selected_id: Option<String>,
+    next: Option<String>,
 }
 
-impl From<Vec<Todo>> for TodoList {
-    fn from(todos: Vec<Todo>) -> Self {
-        let items = todos
+impl From<TodoPage> for TodoList {
+    fn from(page: TodoPage) -> Self {
+        let items = page
+            .items
             .into_iter()
             .map(|todo| (todo.id.clone(), todo))
             .collect();
@@ -21,6 +25,7 @@ impl From<Vec<Todo>> for TodoList {
         Self {
             items,
             selected_id: None,
+            next: page.next,
         }
     }
 }
@@ -90,25 +95,32 @@ pub fn App() -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut tasks = use_signal(|| None::<Result<TodoList, String>>);
 
+    let mut generation = use_signal(|| 0_u64);
+    let link = use_host_link_state();
     let fetch_client = client.clone();
 
-    use_on_host_link_change(move |state| {
+    use_effect(move || {
         let descending = descending();
+        let requested = *generation.peek() + 1;
+        generation.set(requested);
 
-        if state != HostLinkState::Connected {
+        if link() != HostLinkState::Connected {
             return;
         }
 
         let client = fetch_client.clone();
+        tasks.set(None);
 
         spawn(async move {
             let result = client
-                .list(100, descending)
+                .list(PAGE_SIZE, descending, None)
                 .await
                 .map(TodoList::from)
                 .map_err(|error| error.to_string());
 
-            tasks.set(Some(result));
+            if requested == *generation.peek() {
+                tasks.set(Some(result));
+            }
         });
     });
 
@@ -124,7 +136,7 @@ pub fn App() -> Element {
         .and_then(|res| res.as_ref().ok())
         .and_then(|list| list.selected().cloned());
     let create_client = client.clone();
-    let refresh_client = client.clone();
+    let more_client = client.clone();
 
     rsx! {
         style { {include_str!("style.css")} }
@@ -175,32 +187,13 @@ pub fn App() -> Element {
                             option { value: "asc", "ID ascending" }
                             option { value: "desc", "ID descending" }
                         }
-                        button {
-                            class: "secondary",
-                            disabled: busy(),
-                            onclick: move |_| {
-                                let client = refresh_client.clone();
-                                let descending = descending();
-
-                                async move {
-                                    let result = client
-                                        .list(100, descending)
-                                        .await
-                                        .map(TodoList::from)
-                                        .map_err(|error| error.to_string());
-
-                                    tasks.set(Some(result));
-                                }
-                            },
-                            "Refresh"
-                        }
                     }
                 }
                 if let Some(message) = error() { p { class: "error", role: "alert", "{message}" } }
                 match result {
                     None => rsx! { p { class: "empty", role: "status", "Loading your tasks…" } },
                     Some(Err(message)) => rsx! { p { class: "error", role: "alert", "Couldn’t load tasks: {message}" } },
-                    Some(Ok(list)) if list.is_empty() => rsx! { div { class: "empty",
+                    Some(Ok(list)) if list.is_empty() && list.next.is_none() => rsx! { div { class: "empty",
                         h3 { "A clear slate." }
                         p { "Add your first task above. It will still be here after a refresh." }
                     } },
@@ -208,7 +201,7 @@ pub fn App() -> Element {
                         let ordered = list.ordered(descending());
 
                         rsx! {
-                            p { class: "count", "{ordered.len()} tasks · showing up to 100" }
+                            p { class: "count", "{ordered.len()} tasks loaded" }
                             ul {
                                 for task in ordered {
                                     {
@@ -286,6 +279,45 @@ pub fn App() -> Element {
                                             }
                                         } }
                                     }
+                                }
+                            }
+
+                            if let Some(next) = list.next {
+                                button {
+                                    class: "secondary",
+                                    disabled: busy(),
+                                    onclick: move |_| {
+                                        let client = more_client.clone();
+                                        let after = next.clone();
+                                        let requested = *generation.peek();
+                                        let order = descending();
+
+                                        async move {
+                                            busy.set(true);
+
+                                            let page = client.list(PAGE_SIZE, order, Some(after)).await;
+
+                                            busy.set(false);
+
+                                            if requested != *generation.peek() {
+                                                return;
+                                            }
+
+                                            match page {
+                                                Ok(page) => {
+                                                    if let Some(Ok(list)) = tasks.write().as_mut() {
+                                                        list.next = page.next;
+
+                                                        for item in page.items {
+                                                            list.upsert(item);
+                                                        }
+                                                    }
+                                                }
+                                                Err(err) => error.set(Some(err.to_string())),
+                                            }
+                                        }
+                                    },
+                                    "Load more"
                                 }
                             }
                         }

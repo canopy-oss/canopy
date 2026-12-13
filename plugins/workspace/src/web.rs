@@ -1,69 +1,11 @@
-use std::collections::BTreeMap;
-
-use canopy_plugin::prelude::*;
+use canopy_plugin::{ChildCursor, prelude::*};
 use dioxus::prelude::*;
 
 use crate::protocol::{
     AvailablePlugin, WorkspaceApiClient, WorkspaceEntry, WorkspaceEvent, WorkspaceState,
 };
 
-#[derive(Clone, Default)]
-struct WorkspaceView {
-    available_plugins: Vec<AvailablePlugin>,
-    entries: BTreeMap<String, WorkspaceEntry>,
-    selected_id: Option<String>,
-}
-
-impl From<WorkspaceState> for WorkspaceView {
-    fn from(state: WorkspaceState) -> Self {
-        let entries = state
-            .entries
-            .into_iter()
-            .map(|entry| (entry.id.clone(), entry))
-            .collect();
-
-        Self {
-            available_plugins: state.available_plugins,
-            entries,
-            selected_id: None,
-        }
-    }
-}
-
-impl WorkspaceView {
-    fn select(&mut self, id: String) {
-        self.selected_id = Some(id);
-    }
-
-    fn apply_event(&mut self, event: WorkspaceEvent) {
-        match event {
-            WorkspaceEvent::EntryCreated(entry) => {
-                self.entries.insert(entry.id.clone(), entry);
-            }
-            WorkspaceEvent::EntryDeleted(entry) => {
-                self.entries.remove(&entry.id);
-
-                if self.selected_id.as_deref() == Some(entry.id.as_str()) {
-                    self.selected_id = None;
-                }
-            }
-        }
-    }
-
-    fn ordered_entries(&self) -> Vec<WorkspaceEntry> {
-        let mut entries: Vec<WorkspaceEntry> = self.entries.values().cloned().collect();
-
-        entries.sort_by(|left, right| left.created_at.cmp(&right.created_at));
-        entries
-    }
-
-    fn active_entry(&self, ordered: &[WorkspaceEntry]) -> Option<WorkspaceEntry> {
-        self.selected_id
-            .as_deref()
-            .and_then(|id| self.entries.get(id).cloned())
-            .or_else(|| ordered.first().cloned())
-    }
-}
+const PAGE_SIZE: std::num::NonZeroU16 = std::num::NonZeroU16::new(50).unwrap();
 
 fn plugin_option_value(plugin: &AvailablePlugin) -> String {
     format!("{}@{}", plugin.name, plugin.version)
@@ -81,45 +23,69 @@ pub fn App() -> Element {
     let mut selected_plugin_key = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    let mut workspace = use_signal(|| None::<Result<WorkspaceView, String>>);
-
+    let mut workspace = use_signal(|| None::<Result<WorkspaceState, String>>);
+    let mut selected = use_signal(|| None::<String>);
+    let mut history = use_signal(Vec::<ChildCursor>::new);
+    let mut loading = use_signal(|| false);
+    let mut revision = use_signal(|| 0_u64);
+    let mut generation = use_signal(|| 0_u64);
+    let link = use_host_link_state();
     let load_client = client.clone();
 
-    use_on_host_link_change(move |state| {
-        if state != HostLinkState::Connected {
+    use_events::<WorkspaceEvent>(move |_| {
+        revision += 1;
+    });
+
+    use_effect(move || {
+        revision.read();
+
+        let after = history.read().last().copied();
+        let requested = *generation.peek() + 1;
+        generation.set(requested);
+
+        if link() != HostLinkState::Connected {
             return;
         }
+
+        loading.set(true);
 
         let client = load_client.clone();
 
         spawn(async move {
             let result = client
-                .list()
+                .list(PAGE_SIZE, after)
                 .await
-                .map(WorkspaceView::from)
                 .map_err(|error| error.to_string());
 
-            workspace.set(Some(result));
-        });
-    });
+            if requested != *generation.peek() {
+                return;
+            }
 
-    use_events::<WorkspaceEvent>(move |event| {
-        if let Some(Ok(view)) = workspace.write().as_mut() {
-            view.apply_event(event);
-        }
+            if after.is_some() && result.as_ref().is_ok_and(|page| page.entries.is_empty()) {
+                history.write().pop();
+
+                return;
+            }
+
+            workspace.set(Some(result));
+            loading.set(false);
+        });
     });
 
     let state = workspace.read().clone();
 
-    let (available_plugins, entries, active_entry) = match &state {
-        Some(Ok(view)) => {
-            let ordered = view.ordered_entries();
-            let active = view.active_entry(&ordered);
-
-            (view.available_plugins.clone(), ordered, active)
-        }
-        _ => (Vec::new(), Vec::new(), None),
+    let (available_plugins, entries, next) = match &state {
+        Some(Ok(page)) => (page.available_plugins.clone(), &page.entries[..], page.next),
+        _ => (Vec::new(), &[][..], None),
     };
+
+    let selected_id = selected();
+
+    let active_entry = entries
+        .iter()
+        .find(|entry| Some(&entry.id) == selected_id.as_ref())
+        .or_else(|| entries.first())
+        .cloned();
 
     if selected_plugin_key().is_empty()
         && let Some(first) = available_plugins.first()
@@ -188,9 +154,8 @@ pub fn App() -> Element {
                                         new_name.set(String::new());
                                         creating.set(false);
 
-                                        if let Some(Ok(view)) = workspace.write().as_mut() {
-                                            view.select(entry.id);
-                                        }
+                                        selected.set(Some(entry.id));
+                                        revision += 1;
                                     }
                                     Err(err) => error.set(Some(err.to_string())),
                                 }
@@ -270,9 +235,7 @@ pub fn App() -> Element {
                                                     r#type: "button",
                                                     class: "entry-select",
                                                     onclick: move |_| {
-                                                        if let Some(Ok(view)) = workspace.write().as_mut() {
-                                                            view.select(select_id.clone());
-                                                        }
+                                                        selected.set(Some(select_id.clone()));
                                                     },
                                                     span { class: "entry-name", "{entry.name}" }
                                                     span { class: "entry-meta", "{entry.plugin_name}" }
@@ -309,6 +272,30 @@ pub fn App() -> Element {
                                 }
                             }
                         },
+                    }
+                }
+
+                if !history.read().is_empty() || next.is_some() {
+                    div { class: "form-actions",
+                        button {
+                            class: "secondary",
+                            disabled: loading() || busy() || history.read().is_empty(),
+                            onclick: move |_| {
+                                history.write().pop();
+                                selected.set(None);
+                            },
+                            "Previous"
+                        }
+                        button {
+                            disabled: loading() || busy() || next.is_none(),
+                            onclick: move |_| {
+                                if let Some(cursor) = next {
+                                    history.write().push(cursor);
+                                    selected.set(None);
+                                }
+                            },
+                            "Next"
+                        }
                     }
                 }
             }

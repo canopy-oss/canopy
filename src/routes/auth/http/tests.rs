@@ -76,103 +76,105 @@ fn invalid_tenant_ids_convert_to_bad_request() {
 fn service_errors_convert_to_http_statuses_and_safe_public_messages() {
     for (error, status, message) in [
         (
-            AuthServiceError::InvalidTenantSlug,
+            AuthenticationServiceError::InvalidTenantSlug,
             StatusCode::BAD_REQUEST,
             "Invalid tenant slug",
         ),
         (
-            AuthServiceError::InvalidLoginTransaction,
+            AuthenticationServiceError::InvalidLoginTransaction,
             StatusCode::BAD_REQUEST,
             "Invalid or expired login",
         ),
         (
-            AuthServiceError::InvalidAuthorizationResponse,
+            AuthenticationServiceError::InvalidAuthorizationResponse,
             StatusCode::BAD_REQUEST,
             "Invalid or expired login",
         ),
         (
-            AuthServiceError::AuthorizationDenied,
+            AuthenticationServiceError::AuthorizationDenied,
             StatusCode::FORBIDDEN,
             "Authorization was declined",
         ),
         (
-            AuthServiceError::InvalidIdentityToken,
+            AuthenticationServiceError::InvalidIdentityToken,
             StatusCode::UNAUTHORIZED,
             "Identity provider response was rejected",
         ),
         (
-            AuthServiceError::InvalidSessionToken,
+            AuthenticationServiceError::InvalidSessionToken,
             StatusCode::UNAUTHORIZED,
             "Authentication is required",
         ),
         (
-            AuthServiceError::ProviderTokenRequest,
+            AuthenticationServiceError::ProviderTokenRequest,
             StatusCode::BAD_GATEWAY,
             "Identity provider is unavailable",
         ),
         (
-            AuthServiceError::SessionSigning,
+            AuthenticationServiceError::SessionSigning,
             StatusCode::INTERNAL_SERVER_ERROR,
             "Login is unavailable",
         ),
         (
-            AuthServiceError::InvalidSessionConfiguration,
+            AuthenticationServiceError::InvalidSessionConfiguration,
             StatusCode::INTERNAL_SERVER_ERROR,
             "Login is unavailable",
         ),
         (
-            AuthServiceError::TenantNotFound,
+            AuthenticationServiceError::TenantNotFound,
             StatusCode::NOT_FOUND,
             "Tenant was not found",
         ),
         (
-            AuthServiceError::TenantDisabled,
+            AuthenticationServiceError::TenantDisabled,
             StatusCode::FORBIDDEN,
             "Tenant authentication is disabled",
         ),
         (
-            AuthServiceError::InvalidOidcConfiguration,
+            AuthenticationServiceError::InvalidOidcConfiguration,
             StatusCode::INTERNAL_SERVER_ERROR,
             "Login is unavailable",
         ),
         (
-            AuthServiceError::ProviderDiscovery,
+            AuthenticationServiceError::ProviderDiscovery,
             StatusCode::BAD_GATEWAY,
             "Identity provider is unavailable",
         ),
         (
-            AuthServiceError::UnsupportedProvider,
+            AuthenticationServiceError::UnsupportedProvider,
             StatusCode::INTERNAL_SERVER_ERROR,
             "Login is unavailable",
         ),
         (
-            AuthServiceError::InactiveUser,
+            AuthenticationServiceError::InactiveUser,
             StatusCode::FORBIDDEN,
             "Login is not permitted",
         ),
         (
-            AuthServiceError::UnverifiedEmail,
+            AuthenticationServiceError::UnverifiedEmail,
             StatusCode::FORBIDDEN,
             "Login is not permitted",
         ),
         (
-            AuthServiceError::Repository(UserRepositoryError::EngineError(
+            AuthenticationServiceError::Repository(UserRepositoryError::EngineError(
                 std::io::Error::other("private database credentials").into(),
             )),
             StatusCode::INTERNAL_SERVER_ERROR,
             "Login is unavailable",
         ),
         (
-            AuthServiceError::TenantRepository(TenantRepositoryError::EngineError(
+            AuthenticationServiceError::TenantRepository(TenantRepositoryError::EngineError(
                 std::io::Error::other("private database credentials").into(),
             )),
             StatusCode::INTERNAL_SERVER_ERROR,
             "Login is unavailable",
         ),
         (
-            AuthServiceError::PendingLoginRepository(PendingLoginRepositoryError::EngineError(
-                std::io::Error::other("private database credentials").into(),
-            )),
+            AuthenticationServiceError::PendingLoginRepository(
+                PendingLoginRepositoryError::EngineError(
+                    std::io::Error::other("private database credentials").into(),
+                ),
+            ),
             StatusCode::INTERNAL_SERVER_ERROR,
             "Login is unavailable",
         ),

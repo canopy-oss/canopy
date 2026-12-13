@@ -1,4 +1,5 @@
-pub mod auth;
+pub mod authn;
+pub mod authz;
 pub mod bootstrap;
 pub mod events;
 pub mod health;

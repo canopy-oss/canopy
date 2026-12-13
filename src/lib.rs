@@ -46,6 +46,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
             header::X_FRAME_OPTIONS,
             HeaderValue::from_static("DENY"),
         ))
+        .merge(routes::tenant::router(state.tenants))
         .merge(routes::plugin::router(state.plugins))
         .merge(routes::events::router(
             state.events,

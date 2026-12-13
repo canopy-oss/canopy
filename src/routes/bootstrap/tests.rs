@@ -6,14 +6,13 @@ use canopy_server_repositories::{
 };
 use dioxus::server::{DioxusRouterExt, FullstackState, ServeConfig};
 use http_body_util::BodyExt;
-use serde_json::json;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::*;
 use crate::routes::extractors::session::tests::{claims, token, verifier};
 
-fn app(root: Option<PluginInstanceId>, user_status: UserStatus) -> Router {
+fn app(root: Option<PluginInstanceId>) -> Router {
     let tenant_id = TenantId::from(Uuid::from_u128(1));
     let user_id = UserId::from(Uuid::from_u128(2));
     let mut tenants = MockTenantRepository::new();
@@ -37,7 +36,8 @@ fn app(root: Option<PluginInstanceId>, user_status: UserStatus) -> Router {
 
         Ok(Some(User {
             id,
-            status: user_status,
+            status: UserStatus::Active,
+            role: canopy_server_repositories::users::UserRole::Owner,
             revision: 1,
             profile: Profile {
                 display_name: "Alice Example".into(),
@@ -62,9 +62,12 @@ fn app(root: Option<PluginInstanceId>, user_status: UserStatus) -> Router {
                     version: "2.0.0".parse().unwrap(),
                 },
                 parent: None,
-                config: json!({}),
+                config: canopy_protocol::JsonObject::new(),
+                metadata: canopy_protocol::JsonObject::new(),
                 created_at: Default::default(),
                 updated_at: Default::default(),
+                created_by: user_id,
+                updated_by: user_id,
             }))
         });
     }
@@ -84,7 +87,7 @@ async fn bootstrap_and_main_page_use_the_signed_in_tenant() {
     let root = PluginInstanceId::from(Uuid::from_u128(3));
     let authorization = format!("Bearer {}", token(claims()));
 
-    let response = app(Some(root), UserStatus::Inactive)
+    let response = app(Some(root))
         .oneshot(
             Request::get("/api/client/bootstrap")
                 .header(header::AUTHORIZATION, &authorization)
@@ -101,6 +104,10 @@ async fn bootstrap_and_main_page_use_the_signed_in_tenant() {
     let bootstrap: ClientBootstrapResponse = serde_json::from_slice(&body).unwrap();
 
     assert_eq!(bootstrap.user_profile.display_name, "Alice Example");
+    assert_eq!(
+        bootstrap.user_profile.role,
+        crate::routes::user::Role::Owner
+    );
     assert_eq!(bootstrap.tenant_info.slug, "test-tenant");
 
     assert_eq!(
@@ -112,7 +119,7 @@ async fn bootstrap_and_main_page_use_the_signed_in_tenant() {
         },
     );
 
-    let response = app(None, UserStatus::Active)
+    let response = app(None)
         .oneshot(
             Request::get("/")
                 .header(header::AUTHORIZATION, authorization)

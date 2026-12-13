@@ -1,8 +1,8 @@
 # Code style
 
 Use the user repository and its query module as references for Rust formatting:
-`canopy-server-repositories/src/surreal_db/user.rs` and
-`canopy-server-repositories/src/surreal_db/user/queries.rs`.
+`canopy-server-repositories-seaorm/src/user.rs` and
+`canopy-server-repositories-seaorm/src/user/queries.rs`.
 
 Aim for readable code with a little breathing room. Use a single blank line to
 separate logical steps: validation, fetching data, changing state, and returning
@@ -73,6 +73,9 @@ unrelated formatting changes across the workspace.
 
 - Place traits and the structs and enums that support them directly at the
   module root (such as `lib.rs`), keeping concrete implementations in submodules.
+- Do not use `mod.rs`; use `name_of_module.rs` with
+  `name_of_module/submodule.rs` instead (except where Cargo requires
+  `tests/common/mod.rs` for shared integration test helpers).
 
 # Error handling
 
