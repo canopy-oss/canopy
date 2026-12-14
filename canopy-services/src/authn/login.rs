@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use aws_lc_rs::digest::{SHA256, digest};
 use canopy_server_repositories::{
     pending_login::PendingLogin,
     tenant::{AuthConfig, TenantId, TenantOidcConfig, TenantSlug},
@@ -18,7 +19,6 @@ use openidconnect::{
     url::Url,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{AuthenticationService, AuthenticationServiceError};
 
@@ -71,15 +71,37 @@ impl AuthenticationService {
         &self,
         tenant_slug: &str,
     ) -> Result<TenantLogin, AuthenticationServiceError> {
+        self.login_tenant_with_return_path(tenant_slug, None).await
+    }
+
+    pub async fn login_tenant_with_return_path(
+        &self,
+        tenant_slug: &str,
+        return_path: Option<&str>,
+    ) -> Result<TenantLogin, AuthenticationServiceError> {
         let http_client = http_client(self.allow_insecure_loopback)?;
 
-        self.login_tenant_with_http_client(tenant_slug, &http_client)
+        self.login_tenant_with_return_path_and_http_client(tenant_slug, return_path, &http_client)
             .await
     }
 
+    #[cfg(test)]
     async fn login_tenant_with_http_client<C>(
         &self,
         tenant_slug: &str,
+        http_client: &C,
+    ) -> Result<TenantLogin, AuthenticationServiceError>
+    where
+        C: for<'c> AsyncHttpClient<'c>,
+    {
+        self.login_tenant_with_return_path_and_http_client(tenant_slug, None, http_client)
+            .await
+    }
+
+    async fn login_tenant_with_return_path_and_http_client<C>(
+        &self,
+        tenant_slug: &str,
+        return_path: Option<&str>,
         http_client: &C,
     ) -> Result<TenantLogin, AuthenticationServiceError>
     where
@@ -129,6 +151,11 @@ impl AuthenticationService {
         }
 
         let (authorization_url, state, nonce) = request.url();
+        let return_path = match return_path {
+            Some(path) if super::valid_return_path(path) => path.to_owned(),
+            _ => "/".into(),
+        };
+
         let created_at = Utc::now();
         let expires_at = created_at + chrono::Duration::minutes(10);
         let pending_login = PendingLogin {
@@ -142,7 +169,7 @@ impl AuthenticationService {
             redirect_uri: redirect_uri.as_str().into(),
             max_age_seconds: config.max_age_seconds,
             created_at,
-            return_path: "/".into(),
+            return_path,
             expires_at,
         };
 
@@ -236,7 +263,7 @@ pub(super) fn is_secure_url(url: &Url) -> bool {
 }
 
 pub(super) fn hash(value: impl AsRef<[u8]>) -> String {
-    format!("{:x}", Sha256::digest(value))
+    hex::encode(digest(&SHA256, value.as_ref()))
 }
 
 pub(super) fn config_hash(config: &TenantOidcConfig) -> Result<String, AuthenticationServiceError> {

@@ -109,6 +109,11 @@ impl Config {
                     matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]"),
                     "insecure auth is restricted to loopback development origins"
                 );
+            } else {
+                ensure!(
+                    uri.scheme_str() == Some("https"),
+                    "public_origin must use https unless allow_insecure_loopback_auth is enabled"
+                );
             }
             ensure!(
                 matches!(uri.scheme_str(), Some("http" | "https"))
@@ -227,21 +232,35 @@ mod tests {
         let path = directory.path().join("canopy.toml");
         let text = "[[registries]]\nhost = 'localhost:5000'\n";
         let text = format!("{text}{}", session_settings());
-        for origin in [
-            "http://localhost:3000",
-            "https://canopy.example/",
-            "http://[::1]:3000",
-        ] {
+
+        for origin in ["https://canopy.example/", "https://localhost:3000"] {
             std::fs::write(&path, format!("public_origin = '{origin}'\n{text}")).unwrap();
             assert_eq!(
                 Config::load(&path).unwrap().public_origin.as_deref(),
                 Some(origin.trim_end_matches('/'))
             );
         }
+
+        for origin in ["http://localhost:3000", "http://[::1]:3000"] {
+            std::fs::write(&path, format!("public_origin = '{origin}'\n{text}")).unwrap();
+            assert!(Config::load(&path).is_err(), "{origin} requires dev opt-in");
+
+            std::fs::write(
+                &path,
+                format!("allow_insecure_loopback_auth = true\npublic_origin = '{origin}'\n{text}"),
+            )
+            .unwrap();
+            assert_eq!(
+                Config::load(&path).unwrap().public_origin.as_deref(),
+                Some(origin)
+            );
+        }
+
         for origin in [
             "",
             "null",
             "/relative",
+            "http://canopy.example",
             "ftp://localhost",
             "http://user@localhost",
             "https://localhost/path",

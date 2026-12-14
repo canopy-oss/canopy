@@ -37,6 +37,8 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
     use axum::http::{HeaderValue, header};
     use tower_http::set_header::SetResponseHeaderLayer;
 
+    let origins = routes::extractors::origin::RequestOrigins::new(state.public_origin.clone());
+
     router
         .layer(SetResponseHeaderLayer::appending(
             header::CONTENT_SECURITY_POLICY,
@@ -48,14 +50,14 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
         ))
         .merge(routes::tenant::router(state.tenants))
         .merge(routes::plugin::router(state.plugins))
-        .merge(routes::events::router(
-            state.events,
-            routes::extractors::origin::RequestOrigins::new(state.public_origin.clone()),
-        ))
+        .merge(routes::events::router(state.events, origins.clone()))
         .merge(routes::health::router(state.health_check))
+        .merge(routes::oauth::router(state.oauth_authorization.clone()))
+        .merge(routes::mcp::router(state.oauth_resource.clone(), origins))
         .merge(routes::rpc::router(state.rpc))
         .layer(axum::Extension(state.auth_cookies))
         .layer(axum::Extension(state.auth))
+        .layer(axum::Extension(state.oauth_authorization))
         .layer(axum::Extension(state.sessions))
         .layer(axum::Extension(state.users))
         .layer(axum::Extension(state.bootstrap))

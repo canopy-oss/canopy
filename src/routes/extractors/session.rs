@@ -22,6 +22,10 @@ impl AuthenticatedSession {
     pub(crate) fn user_id(&self) -> UserId {
         self.0.user_id
     }
+
+    pub(crate) fn token_id(&self) -> uuid::Uuid {
+        self.0.claims.token_id
+    }
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {

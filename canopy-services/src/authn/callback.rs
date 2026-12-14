@@ -1,3 +1,4 @@
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use canopy_server_repositories::{
     pending_login::PendingLogin,
     tenant::{AuthConfig, TenantId, TenantOidcConfig},
@@ -9,7 +10,6 @@ use openidconnect::{
     OAuth2TokenResponse, PkceCodeVerifier, RequestTokenError, TokenResponse,
     core::{CoreClient, CoreJwsSigningAlgorithm, CoreUserInfoClaims},
 };
-use subtle::ConstantTimeEq;
 
 use super::{AuthenticationService, AuthenticationServiceError, login};
 
@@ -297,13 +297,12 @@ fn validate_transaction(
         .ok_or(AuthenticationServiceError::InvalidLoginTransaction)?;
 
     if pending.tenant_id != tenant_id
-        || !bool::from(pending.state.as_bytes().ct_eq(callback.state.as_bytes()))
-        || !bool::from(
-            pending
-                .browser_binding_hash
-                .as_bytes()
-                .ct_eq(login::hash(binding).as_bytes()),
+        || verify_slices_are_equal(pending.state.as_bytes(), callback.state.as_bytes()).is_err()
+        || verify_slices_are_equal(
+            pending.browser_binding_hash.as_bytes(),
+            login::hash(binding).as_bytes(),
         )
+        .is_err()
         || pending.expires_at <= now
         || pending.created_at > now + chrono::Duration::seconds(60)
         || !valid_return_path(&pending.return_path)

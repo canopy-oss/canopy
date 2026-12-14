@@ -5,6 +5,9 @@ pub mod events;
 #[cfg(feature = "server")]
 pub mod extractors;
 pub mod health;
+#[cfg(feature = "server")]
+pub mod mcp;
+pub mod oauth;
 pub mod plugin;
 pub mod rpc;
 #[cfg(feature = "server")]

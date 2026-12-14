@@ -131,3 +131,10 @@ async fn access_cascades() {
 
     common::suite::access_cascades(&db).await;
 }
+
+#[tokio::test]
+async fn oauth_repository_contract() {
+    let db = sqlite_db().await;
+
+    common::suite::oauth_repository_contract(&db).await;
+}

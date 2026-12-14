@@ -1,3 +1,8 @@
+pub mod oauth_access_token;
+pub mod oauth_authorization_code;
+pub mod oauth_grant;
+pub mod oauth_pending_authorization;
+pub mod oauth_refresh_token;
 pub mod pending_login;
 pub mod plugin_group;
 pub mod plugin_instance;

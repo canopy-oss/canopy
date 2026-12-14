@@ -1,4 +1,5 @@
 mod m20261212_000001_initial;
+mod m20261213_000002_oauth;
 
 use anyhow::{Result, ensure};
 use sea_orm::DatabaseConnection;
@@ -8,7 +9,10 @@ struct Migrator;
 
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(m20261212_000001_initial::Migration)]
+        vec![
+            Box::new(m20261212_000001_initial::Migration),
+            Box::new(m20261213_000002_oauth::Migration),
+        ]
     }
 }
 

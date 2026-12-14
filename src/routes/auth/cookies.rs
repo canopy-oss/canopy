@@ -41,6 +41,13 @@ impl AuthCookies {
             Self::InsecureLoopback => format!("canopy_dev_login_{state}"),
         }
     }
+
+    pub(crate) fn oauth_name(self, txn: &str) -> String {
+        match self {
+            Self::Secure => format!("__Host-canopy_oauth_{txn}"),
+            Self::InsecureLoopback => format!("canopy_dev_oauth_{txn}"),
+        }
+    }
 }
 
 #[cfg(test)]

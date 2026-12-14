@@ -56,13 +56,16 @@ pub async fn oidc_callback() -> Result<Response, HttpError> {
 
 /// Start login, then navigate the browser to the returned authorization URL.
 /// Dioxus serializes HttpError as JSON containing `code` and `message`.
-#[post("/api/auth/login?tenant_slug", auth: Extension<Arc<AuthenticationService>>, policy: Extension<AuthCookies>)]
-pub async fn login_tenant(tenant_slug: String) -> Result<LoginResponse, HttpError> {
+#[post("/api/auth/login?tenant_slug&return_path", auth: Extension<Arc<AuthenticationService>>, policy: Extension<AuthCookies>)]
+pub async fn login_tenant(
+    tenant_slug: String,
+    return_path: Option<String>,
+) -> Result<LoginResponse, HttpError> {
     let context = FullstackContext::current().ok_or_else(AuthHttpError::unavailable)?;
     context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
     let login = auth
-        .login_tenant(&tenant_slug)
+        .login_tenant_with_return_path(&tenant_slug, return_path.as_deref())
         .await
         .map_err(AuthHttpError::from)?;
 

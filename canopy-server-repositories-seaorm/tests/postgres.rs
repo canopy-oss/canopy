@@ -76,4 +76,5 @@ async fn postgres_full_repository_contract() {
     common::suite::instance_config_and_metadata_patches(&db).await;
     common::suite::actor_metadata_and_dropped_transactions(&db).await;
     common::suite::foreign_keys_and_direct_cascades(&db).await;
+    common::suite::oauth_repository_contract(&db).await;
 }

@@ -5,8 +5,8 @@ use canopy_plugin_cache::{
 use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
 use canopy_server_event_bus::{InMemoryEventBusConfig, LocalEventBus};
 use canopy_server_repositories_seaorm::{
-    SeaOrmPendingLoginRepository, SeaOrmPluginRepository, SeaOrmTenantRepository,
-    SeaOrmUserRepository,
+    SeaOrmOAuthRepository, SeaOrmPendingLoginRepository, SeaOrmPluginRepository,
+    SeaOrmTenantRepository, SeaOrmUserRepository,
 };
 use canopy_services::{
     authn::{AuthenticationService, SessionTokenIssuer, SessionTokenVerifier},
@@ -14,6 +14,9 @@ use canopy_services::{
     bootstrap::BootstrapService,
     events::{EventService, EventServiceConfig},
     health::HealthCheckService,
+    oauth::{
+        HttpClientMetadataResolver, OAuthAuthorizationService, OAuthConfig, OAuthResourceService,
+    },
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
     tenant::TenantService,
@@ -26,6 +29,8 @@ use std::{sync::Arc, time::Duration};
 pub struct AppState {
     pub auth_cookies: AuthCookies,
     pub auth: Arc<AuthenticationService>,
+    pub oauth_authorization: Arc<OAuthAuthorizationService>,
+    pub oauth_resource: Arc<OAuthResourceService>,
     pub sessions: Arc<SessionTokenVerifier>,
     pub users: Arc<UserService>,
     pub tenants: Arc<TenantService>,
@@ -96,13 +101,48 @@ impl AppState {
         let mut auth = AuthenticationService::new(
             user_repository.clone(),
             tenant_repository.clone(),
-            Arc::new(SeaOrmPendingLoginRepository::new(db)),
+            Arc::new(SeaOrmPendingLoginRepository::new(db.clone())),
             Arc::new(session_tokens),
         );
 
         if config.allow_insecure_loopback_auth {
             auth = auth.with_insecure_loopback_for_development();
         }
+
+        let oauth_origin = config
+            .public_origin
+            .clone()
+            .unwrap_or_else(|| config.session.issuer.trim_end_matches('/').to_owned());
+
+        let oauth_uri: axum::http::Uri = oauth_origin
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid OAuth origin"))?;
+
+        anyhow::ensure!(
+            oauth_uri.path() == "/" && oauth_uri.query().is_none(),
+            "OAuth origin must not contain a path or query"
+        );
+
+        let oauth_config = OAuthConfig::for_origin(&oauth_origin);
+        let oauth_repository = Arc::new(SeaOrmOAuthRepository::new(db));
+        let oauth_resolver = Arc::new(HttpClientMetadataResolver::new(
+            config.allow_insecure_loopback_auth,
+        )?);
+
+        let oauth_authorization = Arc::new(OAuthAuthorizationService::new(
+            oauth_config,
+            oauth_repository.clone(),
+            user_repository.clone(),
+            tenant_repository.clone(),
+            oauth_resolver,
+        ));
+
+        let oauth_resource = Arc::new(OAuthResourceService::new(
+            oauth_origin,
+            oauth_repository,
+            user_repository.clone(),
+            tenant_repository.clone(),
+        ));
 
         let authorization = Arc::new(AuthorizationService::new(
             user_repository.clone(),
@@ -136,6 +176,8 @@ impl AppState {
                 config.allow_insecure_loopback_auth,
             ),
             auth: Arc::new(auth),
+            oauth_authorization,
+            oauth_resource,
             sessions,
             users: Arc::new(users),
             tenants,

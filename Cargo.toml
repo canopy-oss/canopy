@@ -10,7 +10,8 @@ canopy-plugin-registry = { path = "canopy-plugin-registry", optional = true }
 oci-client = { version = "0.18", optional = true }
 serde_json = "1"
 canopy-services = { path = "canopy-services", optional = true }
-dioxus = { version = "0.7", features = ["fullstack"] }
+dioxus = { version = "0.7", features = ["fullstack", "router"] }
+rmcp = { version = "3.13", default-features = false, features = ["server", "transport-streamable-http-server"], optional = true }
 serde = { version = "1", features = ["derive"] }
 anyhow = { version = "1", optional = true }
 async-trait = { version = "0.1.92", optional = true }
@@ -24,6 +25,7 @@ canopy-host-bridge = { path = "canopy-host-bridge", optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
 tokio-util = { version = "0.7", features = ["io"], optional = true }
 toml = { version = "0.8", optional = true }
+tower = { version = "0.5", features = ["limit"], optional = true }
 tower-http = { version = "0.6", features = ["trace", "set-header"], optional = true }
 tracing = { version = "0.1", optional = true }
 time = { version = "0.3", optional = true }
@@ -59,13 +61,15 @@ web = [
 server = [
     "dioxus/server", "dep:canopy-services", "dep:canopy-plugin-cache", "dep:canopy-plugin-registry", "dep:oci-client",
     "dep:anyhow", "dep:async-trait", "dep:axum", "dep:canopy-server-event-bus", "dep:canopy-server-repositories", "dep:canopy-server-repositories-seaorm",
-    "dep:futures-util", "dep:tokio", "dep:tokio-util", "dep:toml", "dep:tower-http", "dep:tracing", "dep:time", "dep:axum-extra", "dep:uuid",
+    "dep:futures-util", "dep:tokio", "dep:tokio-util", "dep:toml", "dep:tower", "dep:tower-http", "dep:tracing", "dep:time", "dep:axum-extra", "dep:uuid", "dep:rmcp",
 ]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 canopy-plugin-cache = { path = "canopy-plugin-cache", features = ["mock"] }
 canopy-server-event-bus = { path = "canopy-server-event-bus", features = ["mock"] }
 canopy-server-repositories = { path = "canopy-server-repositories", features = ["mock"] }
+canopy-services = { path = "canopy-services", features = ["mock"] }
+chrono = "0.4"
 jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

@@ -89,3 +89,35 @@ unrelated formatting changes across the workspace.
 
 - Prefer `From` and `TryFrom` trait implementations over standalone conversion
   helper functions whenever orphan rules allow.
+
+# Domain types
+
+- Prefer validated newtype wrappers (implementing `FromStr` / `TryFrom` and
+  domain methods) over passing raw primitives (`String`, `Vec<String>`, etc.)
+  with standalone `validate_*` or `normalize_*` helper functions.
+- Place each validated domain type with nontrivial parsing, normalization, or
+  matching logic in its own submodule with dedicated unit tests.
+
+# Architecture
+
+Follow hexagonal architecture (ports and adapters) strictly across layers:
+
+- **Repositories** (`canopy-server-repositories`, `canopy-server-repositories-seaorm`):
+  Implement storage primitives only (CRUD, queries, conditional updates, and
+  transaction boundaries). Do not place business logic, validation, expiry
+  checks, authorization policy, or multi-step workflow rules in repositories.
+- **Services** (`canopy-services`): Own all business logic, domain validation,
+  authorization, and transactional workflow orchestration, depending only on
+  repository and outbound port traits.
+- **Routes / Adapters** (`src/routes`): Do not contain business logic. Routes
+  only parse/validate transport input, marshal wire types to/from service
+  types, call services, and map service results/errors to HTTP or protocol
+  responses.
+
+# Testing
+
+- Annotate repository and outbound port traits with
+  `#[cfg_attr(any(test, feature = "mock"), mockall::automock)]` (or
+  `#[cfg_attr(feature = "mock", mockall::automock)]` in port-only crates) and
+  use the generated `Mock*` types in unit tests rather than writing manual stub
+  implementations.

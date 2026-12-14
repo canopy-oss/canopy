@@ -81,7 +81,7 @@ cat > "$dev_dir/canopy.toml" <<'CONFIG'
 public_origin = "http://localhost:3000"
 allow_insecure_loopback_auth = true
 [[registries]]
-host = "localhost:5000"
+host = "127.0.0.1:5000"
 plain_http = true
 [plugin_cache]
 directory = "target/plugin-cache"
@@ -107,11 +107,11 @@ run cargo run --locked -p canopy-server-repositories-seaorm --example seed_dev
 run cargo run --locked -p canopy-cli -- plugin build \
     --manifest-path plugins/todo/Cargo.toml --name canopy/todo --output "$dev_dir/todo.plugin"
 run cargo run --locked -p canopy-cli -- plugin push \
-    "$dev_dir/todo.plugin" localhost:5000/canopy/todo:1.0.0 --plain-http
+    "$dev_dir/todo.plugin" 127.0.0.1:5000/canopy/todo:1.0.0 --plain-http
 run cargo run --locked -p canopy-cli -- plugin build \
     --manifest-path plugins/workspace/Cargo.toml --name canopy/workspace --output "$dev_dir/workspace.plugin"
 run cargo run --locked -p canopy-cli -- plugin push \
-    "$dev_dir/workspace.plugin" localhost:5000/canopy/workspace:1.0.0 --plain-http
+    "$dev_dir/workspace.plugin" 127.0.0.1:5000/canopy/workspace:1.0.0 --plain-http
 
 # Dioxus builds both targets and manages the native server and hot reload.
 export CANOPY_CONFIG="$dev_dir/canopy.toml"
