@@ -18,6 +18,11 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new("client_id").text().not_null())
                     .col(ColumnDef::new("client_name").text().not_null())
                     .col(ColumnDef::new("redirect_uri").text().not_null())
+                    .col(
+                        ColumnDef::new("redirect_uri_was_explicit")
+                            .boolean()
+                            .not_null(),
+                    )
                     .col(ColumnDef::new("state").text().null())
                     .col(ColumnDef::new("code_challenge").text().not_null())
                     .col(ColumnDef::new("resource").text().not_null())
@@ -54,35 +59,30 @@ impl MigrationTrait for Migration {
         manager
             .create_table(
                 Table::create()
-                    .table("oauth_grants")
-                    .col(ColumnDef::new("id").uuid().not_null())
-                    .col(ColumnDef::new("tenant_id").uuid().not_null())
-                    .col(ColumnDef::new("user_id").uuid().not_null())
+                    .table("oauth_clients")
                     .col(ColumnDef::new("client_id").text().not_null())
-                    .col(ColumnDef::new("client_name").text().not_null())
-                    .col(ColumnDef::new("resource").text().not_null())
-                    .col(ColumnDef::new("scopes").json().not_null())
-                    .col(
-                        ColumnDef::new("created_at")
-                            .timestamp_with_time_zone()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new("last_used_at")
-                            .timestamp_with_time_zone()
-                            .null(),
-                    )
-                    .col(
-                        ColumnDef::new("revoked_at")
-                            .timestamp_with_time_zone()
-                            .null(),
-                    )
-                    .primary_key(Index::create().col("id"))
-                    .foreign_key(
-                        ForeignKey::create()
-                            .from("oauth_grants", ("tenant_id", "user_id"))
-                            .to("users", ("tenant_id", "id"))
-                            .on_delete(ForeignKeyAction::Cascade),
+                    .col(ColumnDef::new("payload").text().not_null())
+                    .primary_key(Index::create().col("client_id"))
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_table(
+                Table::create()
+                    .table("oauth_device_grants")
+                    .col(ColumnDef::new("device_code").text().not_null())
+                    .col(ColumnDef::new("user_code_norm").text().not_null())
+                    .col(ColumnDef::new("client_id").text().not_null())
+                    .col(ColumnDef::new("subject").text().null())
+                    .col(ColumnDef::new("expires_at_ns").big_integer().not_null())
+                    .col(ColumnDef::new("payload").text().not_null())
+                    .primary_key(Index::create().col("device_code"))
+                    .index(
+                        Index::create()
+                            .name("oauth_device_grants_user_code_norm")
+                            .unique()
+                            .col("user_code_norm"),
                     )
                     .to_owned(),
             )
@@ -91,10 +91,19 @@ impl MigrationTrait for Migration {
         manager
             .create_index(
                 Index::create()
-                    .name("oauth_grants_tenant_user")
-                    .table("oauth_grants")
-                    .col("tenant_id")
-                    .col("user_id")
+                    .name("oauth_device_grants_client_id")
+                    .table("oauth_device_grants")
+                    .col("client_id")
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("oauth_device_grants_expires_at_ns")
+                    .table("oauth_device_grants")
+                    .col("expires_at_ns")
                     .to_owned(),
             )
             .await?;
@@ -103,44 +112,12 @@ impl MigrationTrait for Migration {
             .create_table(
                 Table::create()
                     .table("oauth_authorization_codes")
-                    .col(ColumnDef::new("code_hash").text().not_null())
-                    .col(ColumnDef::new("tenant_id").uuid().not_null())
-                    .col(ColumnDef::new("user_id").uuid().not_null())
+                    .col(ColumnDef::new("code").text().not_null())
                     .col(ColumnDef::new("client_id").text().not_null())
-                    .col(ColumnDef::new("client_name").text().not_null())
-                    .col(ColumnDef::new("redirect_uri").text().not_null())
-                    .col(ColumnDef::new("code_challenge").text().not_null())
-                    .col(ColumnDef::new("resource").text().not_null())
-                    .col(ColumnDef::new("scopes").json().not_null())
-                    .col(
-                        ColumnDef::new("created_at")
-                            .timestamp_with_time_zone()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new("expires_at")
-                            .timestamp_with_time_zone()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new("redeemed_at")
-                            .timestamp_with_time_zone()
-                            .null(),
-                    )
-                    .col(ColumnDef::new("grant_id").uuid().null())
-                    .primary_key(Index::create().col("code_hash"))
-                    .foreign_key(
-                        ForeignKey::create()
-                            .from("oauth_authorization_codes", ("tenant_id", "user_id"))
-                            .to("users", ("tenant_id", "id"))
-                            .on_delete(ForeignKeyAction::Cascade),
-                    )
-                    .foreign_key(
-                        ForeignKey::create()
-                            .from("oauth_authorization_codes", "grant_id")
-                            .to("oauth_grants", "id")
-                            .on_delete(ForeignKeyAction::Cascade),
-                    )
+                    .col(ColumnDef::new("subject").text().not_null())
+                    .col(ColumnDef::new("expires_at_ns").big_integer().not_null())
+                    .col(ColumnDef::new("payload").text().not_null())
+                    .primary_key(Index::create().col("code"))
                     .to_owned(),
             )
             .await?;
@@ -148,9 +125,20 @@ impl MigrationTrait for Migration {
         manager
             .create_index(
                 Index::create()
-                    .name("oauth_authorization_codes_expires_at")
+                    .name("oauth_authorization_codes_client_subject")
                     .table("oauth_authorization_codes")
-                    .col("expires_at")
+                    .col("client_id")
+                    .col("subject")
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("oauth_authorization_codes_expires_at_ns")
+                    .table("oauth_authorization_codes")
+                    .col("expires_at_ns")
                     .to_owned(),
             )
             .await?;
@@ -159,33 +147,13 @@ impl MigrationTrait for Migration {
             .create_table(
                 Table::create()
                     .table("oauth_access_tokens")
-                    .col(ColumnDef::new("id").uuid().not_null())
-                    .col(ColumnDef::new("grant_id").uuid().not_null())
-                    .col(ColumnDef::new("token_hash").text().not_null())
-                    .col(ColumnDef::new("scopes").json().not_null())
-                    .col(
-                        ColumnDef::new("created_at")
-                            .timestamp_with_time_zone()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new("expires_at")
-                            .timestamp_with_time_zone()
-                            .not_null(),
-                    )
-                    .primary_key(Index::create().col("id"))
-                    .index(
-                        Index::create()
-                            .name("oauth_access_tokens_token_hash")
-                            .unique()
-                            .col("token_hash"),
-                    )
-                    .foreign_key(
-                        ForeignKey::create()
-                            .from("oauth_access_tokens", "grant_id")
-                            .to("oauth_grants", "id")
-                            .on_delete(ForeignKeyAction::Cascade),
-                    )
+                    .col(ColumnDef::new("access_token").text().not_null())
+                    .col(ColumnDef::new("client_id").text().not_null())
+                    .col(ColumnDef::new("subject").text().null())
+                    .col(ColumnDef::new("family_id").text().null())
+                    .col(ColumnDef::new("expires_at_ns").big_integer().not_null())
+                    .col(ColumnDef::new("payload").text().not_null())
+                    .primary_key(Index::create().col("access_token"))
                     .to_owned(),
             )
             .await?;
@@ -193,9 +161,10 @@ impl MigrationTrait for Migration {
         manager
             .create_index(
                 Index::create()
-                    .name("oauth_access_tokens_grant_id")
+                    .name("oauth_access_tokens_client_subject")
                     .table("oauth_access_tokens")
-                    .col("grant_id")
+                    .col("client_id")
+                    .col("subject")
                     .to_owned(),
             )
             .await?;
@@ -203,9 +172,19 @@ impl MigrationTrait for Migration {
         manager
             .create_index(
                 Index::create()
-                    .name("oauth_access_tokens_expires_at")
+                    .name("oauth_access_tokens_family_id")
                     .table("oauth_access_tokens")
-                    .col("expires_at")
+                    .col("family_id")
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("oauth_access_tokens_expires_at_ns")
+                    .table("oauth_access_tokens")
+                    .col("expires_at_ns")
                     .to_owned(),
             )
             .await?;
@@ -214,32 +193,63 @@ impl MigrationTrait for Migration {
             .create_table(
                 Table::create()
                     .table("oauth_refresh_tokens")
-                    .col(ColumnDef::new("id").uuid().not_null())
-                    .col(ColumnDef::new("grant_id").uuid().not_null())
-                    .col(ColumnDef::new("token_hash").text().not_null())
-                    .col(
-                        ColumnDef::new("created_at")
-                            .timestamp_with_time_zone()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new("expires_at")
-                            .timestamp_with_time_zone()
-                            .not_null(),
-                    )
-                    .col(ColumnDef::new("used_at").timestamp_with_time_zone().null())
-                    .primary_key(Index::create().col("id"))
+                    .col(ColumnDef::new("refresh_token").text().not_null())
+                    .col(ColumnDef::new("client_id").text().not_null())
+                    .col(ColumnDef::new("subject").text().null())
+                    .col(ColumnDef::new("family_id").text().not_null())
+                    .col(ColumnDef::new("expires_at_ns").big_integer().null())
+                    .col(ColumnDef::new("payload").text().not_null())
+                    .primary_key(Index::create().col("refresh_token"))
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("oauth_refresh_tokens_client_subject")
+                    .table("oauth_refresh_tokens")
+                    .col("client_id")
+                    .col("subject")
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("oauth_refresh_tokens_family_id")
+                    .table("oauth_refresh_tokens")
+                    .col("family_id")
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("oauth_refresh_tokens_expires_at_ns")
+                    .table("oauth_refresh_tokens")
+                    .col("expires_at_ns")
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_table(
+                Table::create()
+                    .table("oauth_consents")
+                    .col(ColumnDef::new("consent_id").text().not_null())
+                    .col(ColumnDef::new("client_id").text().not_null())
+                    .col(ColumnDef::new("subject").text().not_null())
+                    .col(ColumnDef::new("payload").text().not_null())
+                    .primary_key(Index::create().col("consent_id"))
                     .index(
                         Index::create()
-                            .name("oauth_refresh_tokens_token_hash")
+                            .name("oauth_consents_client_subject")
                             .unique()
-                            .col("token_hash"),
-                    )
-                    .foreign_key(
-                        ForeignKey::create()
-                            .from("oauth_refresh_tokens", "grant_id")
-                            .to("oauth_grants", "id")
-                            .on_delete(ForeignKeyAction::Cascade),
+                            .col("client_id")
+                            .col("subject"),
                     )
                     .to_owned(),
             )
@@ -248,9 +258,33 @@ impl MigrationTrait for Migration {
         manager
             .create_index(
                 Index::create()
-                    .name("oauth_refresh_tokens_grant_id")
-                    .table("oauth_refresh_tokens")
-                    .col("grant_id")
+                    .name("oauth_consents_subject")
+                    .table("oauth_consents")
+                    .col("subject")
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_table(
+                Table::create()
+                    .table("oauth_revocation_barriers")
+                    .col(ColumnDef::new("kind").text().not_null())
+                    .col(ColumnDef::new("scope_a").text().not_null())
+                    .col(ColumnDef::new("scope_b").text().not_null())
+                    .col(ColumnDef::new("recorded_at_ns").big_integer().not_null())
+                    .col(ColumnDef::new("until_ns").big_integer().not_null())
+                    .primary_key(Index::create().col("kind").col("scope_a").col("scope_b"))
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("oauth_revocation_barriers_until_ns")
+                    .table("oauth_revocation_barriers")
+                    .col("until_ns")
                     .to_owned(),
             )
             .await?;
@@ -259,29 +293,20 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(Table::drop().table("oauth_refresh_tokens").to_owned())
-            .await?;
-
-        manager
-            .drop_table(Table::drop().table("oauth_access_tokens").to_owned())
-            .await?;
-
-        manager
-            .drop_table(Table::drop().table("oauth_authorization_codes").to_owned())
-            .await?;
-
-        manager
-            .drop_table(Table::drop().table("oauth_grants").to_owned())
-            .await?;
-
-        manager
-            .drop_table(
-                Table::drop()
-                    .table("oauth_pending_authorizations")
-                    .to_owned(),
-            )
-            .await?;
+        for table in [
+            "oauth_revocation_barriers",
+            "oauth_consents",
+            "oauth_refresh_tokens",
+            "oauth_access_tokens",
+            "oauth_authorization_codes",
+            "oauth_device_grants",
+            "oauth_clients",
+            "oauth_pending_authorizations",
+        ] {
+            manager
+                .drop_table(Table::drop().table(table).to_owned())
+                .await?;
+        }
 
         Ok(())
     }

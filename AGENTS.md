@@ -84,6 +84,9 @@ unrelated formatting changes across the workspace.
 - Keep `thiserror` variants opaque by wrapping `anyhow::Error` unless a caller
   needs to branch on or handle a specific variant differently. Do not add a
   separate variant for every underlying error type.
+- Define a dedicated error enum for each trait that is independent of any
+  specific implementation's error types, and map it into higher-level service
+  errors via `From`.
 
 # Conversions
 

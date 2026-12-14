@@ -7,20 +7,27 @@ edition = "2024"
 name = "canopy-migrate-seaorm"
 path = "src/main.rs"
 
+[features]
+default = []
+oauth-as = ["dep:oauth-as"]
+
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 chrono = "0.4"
+oauth-as = { version = "1", features = ["consent"], optional = true }
 sea-orm = { version = "2.0.4", default-features = false, features = [
     "macros", "with-chrono", "with-json", "with-uuid",
     "runtime-tokio-rustls", "sqlx-postgres", "sqlx-sqlite", "sqlite-use-returning-for-3_35",
 ] }
 sea-orm-migration = { version = "2.0.4", default-features = false, features = ["sqlx-postgres", "sqlx-sqlite"] }
+serde = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+oauth-as = { version = "1", features = ["consent", "test-util"] }
 tempfile = "3"
 testcontainers = "0.28"

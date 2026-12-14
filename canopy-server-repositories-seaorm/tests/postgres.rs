@@ -3,7 +3,11 @@ mod common;
 use std::time::Duration;
 
 use canopy_server_repositories::{plugin::PluginInstanceId, tenant::TenantId};
+#[cfg(feature = "oauth-as")]
+use canopy_server_repositories_seaorm::SeaOrmOAuthRepository;
 use canopy_server_repositories_seaorm::{SeaOrmPluginRepository, connect, migrate};
+#[cfg(feature = "oauth-as")]
+use oauth_as::storage_conformance::StorageConformance;
 use sea_orm::DatabaseConnection as Db;
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt, core::IntoContainerPort, runners::AsyncRunner,
@@ -77,4 +81,67 @@ async fn postgres_full_repository_contract() {
     common::suite::actor_metadata_and_dropped_transactions(&db).await;
     common::suite::foreign_keys_and_direct_cascades(&db).await;
     common::suite::oauth_repository_contract(&db).await;
+}
+
+#[cfg(feature = "oauth-as")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires Docker daemon for PostgreSQL container"]
+async fn postgres_oauth_as_storage_conformance() {
+    let container = GenericImage::new("postgres", "17-alpine")
+        .with_exposed_port(5432.tcp())
+        .with_env_var("POSTGRES_USER", "canopy")
+        .with_env_var("POSTGRES_PASSWORD", "canopy")
+        .with_env_var("POSTGRES_DB", "canopy")
+        .start()
+        .await
+        .expect("start PostgreSQL container (requires a running Docker daemon)");
+
+    let host = container.get_host().await.unwrap();
+    let port = container.get_host_port_ipv4(5432.tcp()).await.unwrap();
+    let url = format!("postgresql://canopy:canopy@{host}:{port}/canopy");
+
+    let db = timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(db) = connect(&url).await {
+                break db;
+            }
+
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("PostgreSQL startup timed out");
+
+    migrate(&db).await.unwrap();
+
+    let violations = StorageConformance::new(|| {
+        let db = db.clone();
+
+        async move {
+            use sea_orm::ConnectionTrait;
+
+            for table in [
+                "oauth_revocation_barriers",
+                "oauth_consents",
+                "oauth_refresh_tokens",
+                "oauth_access_tokens",
+                "oauth_authorization_codes",
+                "oauth_device_grants",
+                "oauth_clients",
+            ] {
+                db.execute_unprepared(&format!("TRUNCATE TABLE {table}"))
+                    .await
+                    .unwrap();
+            }
+
+            SeaOrmOAuthRepository::new(db)
+        }
+    })
+    .with_spawn(|task| {
+        tokio::spawn(task);
+    })
+    .run()
+    .await;
+
+    assert!(violations.is_empty(), "{violations:#?}");
 }

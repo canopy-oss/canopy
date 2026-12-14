@@ -9,7 +9,10 @@ use axum::{
     routing::get,
 };
 use axum_extra::headers::{Header, Origin};
-use canopy_services::oauth::{AuthenticatedOAuthPrincipal, OAuthError, OAuthResourceService};
+use canopy_services::oauth::{
+    AuthenticatedOAuthPrincipal, OAuthResourceError, OAuthResourceService,
+};
+use oauth_as::ProtectedResourceMetadata;
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     model::{
@@ -22,7 +25,6 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
     },
 };
-use serde::Serialize;
 
 use crate::routes::extractors::origin::RequestOrigins;
 
@@ -94,9 +96,8 @@ impl ServerHandler for CanopyMcpServer {
             .ok_or_else(|| McpError::internal_error("missing authenticated principal", None))?;
 
         let payload = serde_json::json!({
-            "tenant_id": principal.tenant_id.to_string(),
-            "user_id": principal.user_id.to_string(),
-            "grant_id": principal.grant_id.to_string(),
+            "tenant_id": principal.subject.tenant_id.to_string(),
+            "user_id": principal.subject.user_id.to_string(),
             "client_id": principal.client_id,
             "scopes": principal.scopes,
         });
@@ -105,30 +106,18 @@ impl ServerHandler for CanopyMcpServer {
     }
 }
 
-/// RFC 9728 OAuth Protected Resource Metadata document for the `/mcp` resource server.
-#[derive(Serialize)]
-struct ProtectedResourceMetadata {
-    resource: String,
-    authorization_servers: Vec<String>,
-    bearer_methods_supported: Vec<&'static str>,
-    scopes_supported: Vec<&'static str>,
-}
-
-impl From<&OAuthResourceService> for ProtectedResourceMetadata {
-    fn from(oauth: &OAuthResourceService) -> Self {
-        Self {
-            resource: oauth.mcp_resource(),
-            authorization_servers: vec![oauth.issuer().to_owned()],
-            bearer_methods_supported: vec!["header"],
-            scopes_supported: oauth.mcp_scopes().to_vec(),
-        }
-    }
+fn mcp_resource_uri(issuer: &str) -> String {
+    format!("{issuer}/mcp")
 }
 
 async fn protected_resource_metadata(
     State(oauth): State<Arc<OAuthResourceService>>,
 ) -> impl IntoResponse {
-    Json(ProtectedResourceMetadata::from(oauth.as_ref()))
+    let resource = mcp_resource_uri(oauth.issuer());
+
+    Json(ProtectedResourceMetadata::from_config(
+        &oauth.protected_resource_config(resource, Some(vec![REQUIRED_MCP_SCOPE.into()])),
+    ))
 }
 
 /// Builds the `/mcp` Streamable HTTP router and its RFC 9728 protected resource metadata endpoints.
@@ -172,13 +161,15 @@ pub fn router(oauth: Arc<OAuthResourceService>, origins: RequestOrigins) -> Rout
                 require_mcp_origin_and_oauth,
             ));
 
+    let mcp_resource = mcp_resource_uri(oauth.issuer());
+
     Router::new()
         .route(
-            "/.well-known/oauth-protected-resource",
+            oauth_as::PROTECTED_RESOURCE_WELL_KNOWN_PATH,
             get(protected_resource_metadata),
         )
         .route(
-            "/.well-known/oauth-protected-resource/mcp",
+            &oauth_as::resource_metadata::well_known_path(&mcp_resource),
             get(protected_resource_metadata),
         )
         .with_state(oauth)
@@ -221,7 +212,7 @@ async fn require_mcp_origin_and_oauth(
         );
     };
 
-    let expected_resource = state.oauth.mcp_resource();
+    let expected_resource = mcp_resource_uri(state.oauth.issuer());
 
     let principal = match state
         .oauth
@@ -229,7 +220,7 @@ async fn require_mcp_origin_and_oauth(
         .await
     {
         Ok(principal) => principal,
-        Err(OAuthError::InvalidToken) => {
+        Err(OAuthResourceError::InvalidToken) => {
             return bearer_challenge_response(
                 state.oauth.as_ref(),
                 StatusCode::UNAUTHORIZED,
@@ -237,7 +228,7 @@ async fn require_mcp_origin_and_oauth(
                 "Access token is invalid or expired",
             );
         }
-        Err(OAuthError::InsufficientScope) => {
+        Err(OAuthResourceError::InsufficientScope) => {
             return bearer_challenge_response(
                 state.oauth.as_ref(),
                 StatusCode::FORBIDDEN,
@@ -245,7 +236,7 @@ async fn require_mcp_origin_and_oauth(
                 "Access token lacks required scope",
             );
         }
-        Err(error) => {
+        Err(OAuthResourceError::Internal(error)) => {
             tracing::error!(%error, "MCP bearer authentication failed");
 
             return (

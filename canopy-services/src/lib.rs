@@ -8,3 +8,4 @@ pub mod plugin_assets;
 pub mod rpc;
 pub mod tenant;
 pub mod user;
+pub mod utils;

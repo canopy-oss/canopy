@@ -8,6 +8,7 @@ pub struct Model {
     pub client_id: String,
     pub client_name: String,
     pub redirect_uri: String,
+    pub redirect_uri_was_explicit: bool,
     pub state: Option<String>,
     pub code_challenge: String,
     pub resource: String,

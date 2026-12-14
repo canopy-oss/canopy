@@ -4,16 +4,20 @@ mod connection;
 pub mod entities;
 mod error;
 mod migrations;
+#[cfg(feature = "oauth-as")]
 mod oauth;
 mod pending_login;
+mod pending_oauth_authorization;
 mod plugin;
 mod tenant;
 mod user;
 
 pub use connection::connect;
 pub use migrations::{migrate, validate};
+#[cfg(feature = "oauth-as")]
 pub use oauth::SeaOrmOAuthRepository;
 pub use pending_login::SeaOrmPendingLoginRepository;
+pub use pending_oauth_authorization::SeaOrmPendingOAuthAuthorizationRepository;
 pub use plugin::SeaOrmPluginRepository;
 pub use tenant::SeaOrmTenantRepository;
 pub use user::SeaOrmUserRepository;

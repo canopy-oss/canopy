@@ -1,7 +1,11 @@
 mod common;
 
 use canopy_server_repositories::{plugin::PluginInstanceId, tenant::TenantId};
+#[cfg(feature = "oauth-as")]
+use canopy_server_repositories_seaorm::SeaOrmOAuthRepository;
 use canopy_server_repositories_seaorm::{SeaOrmPluginRepository, connect, migrate};
+#[cfg(feature = "oauth-as")]
+use oauth_as::storage_conformance::StorageConformance;
 use sea_orm::DatabaseConnection as Db;
 use uuid::Uuid;
 
@@ -137,4 +141,18 @@ async fn oauth_repository_contract() {
     let db = sqlite_db().await;
 
     common::suite::oauth_repository_contract(&db).await;
+}
+
+#[cfg(feature = "oauth-as")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oauth_as_storage_conformance() {
+    let violations =
+        StorageConformance::new(|| async { SeaOrmOAuthRepository::new(sqlite_db().await) })
+            .with_spawn(|task| {
+                tokio::spawn(task);
+            })
+            .run()
+            .await;
+
+    assert!(violations.is_empty(), "{violations:#?}");
 }

@@ -4,28 +4,15 @@ use sea_orm::entity::prelude::*;
 #[sea_orm(table_name = "oauth_refresh_tokens")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
-    pub id: Uuid,
-    pub grant_id: Uuid,
-    pub token_hash: String,
-    pub created_at: DateTimeUtc,
-    pub expires_at: DateTimeUtc,
-    pub used_at: Option<DateTimeUtc>,
+    pub refresh_token: String,
+    pub client_id: String,
+    pub subject: Option<String>,
+    pub family_id: String,
+    pub expires_at_ns: Option<i64>,
+    pub payload: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {
-    #[sea_orm(
-        belongs_to = "super::oauth_grant::Entity",
-        from = "Column::GrantId",
-        to = "super::oauth_grant::Column::Id"
-    )]
-    Grant,
-}
-
-impl Related<super::oauth_grant::Entity> for Entity {
-    fn to() -> RelationDef {
-        Relation::Grant.def()
-    }
-}
+pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}

@@ -5,8 +5,8 @@ use canopy_plugin_cache::{
 use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
 use canopy_server_event_bus::{InMemoryEventBusConfig, LocalEventBus};
 use canopy_server_repositories_seaorm::{
-    SeaOrmOAuthRepository, SeaOrmPendingLoginRepository, SeaOrmPluginRepository,
-    SeaOrmTenantRepository, SeaOrmUserRepository,
+    SeaOrmOAuthRepository, SeaOrmPendingLoginRepository, SeaOrmPendingOAuthAuthorizationRepository,
+    SeaOrmPluginRepository, SeaOrmTenantRepository, SeaOrmUserRepository,
 };
 use canopy_services::{
     authn::{AuthenticationService, SessionTokenIssuer, SessionTokenVerifier},
@@ -15,21 +15,27 @@ use canopy_services::{
     events::{EventService, EventServiceConfig},
     health::HealthCheckService,
     oauth::{
-        HttpClientMetadataResolver, OAuthAuthorizationService, OAuthConfig, OAuthResourceService,
+        AuthorizationServer, HttpClientMetadataResolver, OAuthConfig, OAuthConsentService,
+        OAuthResourceService, Storage,
     },
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
     tenant::TenantService,
     user::UserService,
+    utils::http::{CanopyHttpClient, HttpConfig},
 };
 use oci_client::secrets::RegistryAuth;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 #[derive(Clone)]
 pub struct AppState {
     pub auth_cookies: AuthCookies,
     pub auth: Arc<AuthenticationService>,
-    pub oauth_authorization: Arc<OAuthAuthorizationService>,
+    pub oauth_server: Arc<AuthorizationServer<SeaOrmOAuthRepository>>,
+    pub oauth_consent: Arc<OAuthConsentService>,
     pub oauth_resource: Arc<OAuthResourceService>,
     pub sessions: Arc<SessionTokenVerifier>,
     pub users: Arc<UserService>,
@@ -123,23 +129,54 @@ impl AppState {
             "OAuth origin must not contain a path or query"
         );
 
-        let oauth_config = OAuthConfig::for_origin(&oauth_origin);
-        let oauth_repository = Arc::new(SeaOrmOAuthRepository::new(db));
-        let oauth_resolver = Arc::new(HttpClientMetadataResolver::new(
-            config.allow_insecure_loopback_auth,
-        )?);
+        let oauth_config = OAuthConfig::builder(&oauth_origin)
+            .allowed_resource(format!("{oauth_origin}/mcp"))
+            .supported_scope("mcp:access")
+            .default_scope("mcp:access")
+            .allow_insecure_loopback(config.allow_insecure_loopback_auth)
+            .build();
 
-        let oauth_authorization = Arc::new(OAuthAuthorizationService::new(
-            oauth_config,
-            oauth_repository.clone(),
+        let oauth_repository = SeaOrmOAuthRepository::new(db.clone());
+        let pending_oauth_repository = Arc::new(SeaOrmPendingOAuthAuthorizationRepository::new(db));
+        let oauth_server = Arc::new(AuthorizationServer::new(
+            oauth_config.to_server_config(),
+            oauth_repository,
+        ));
+
+        let sweeper = oauth_server.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(60));
+
+            loop {
+                interval.tick().await;
+
+                if let Err(error) = sweeper.store().sweep_expired(SystemTime::now()).await {
+                    tracing::warn!(%error, "OAuth storage sweep failed");
+                }
+            }
+        });
+
+        let oauth_http_client = CanopyHttpClient::new(
+            HttpConfig::builder()
+                .allow_insecure_loopback(oauth_config.allow_insecure_loopback)
+                .user_agent("Canopy-OAuth-Server/1.0")
+                .build(),
+        )?;
+
+        let oauth_resolver = Arc::new(HttpClientMetadataResolver::new(oauth_http_client));
+
+        let oauth_consent = Arc::new(OAuthConsentService::new(
+            oauth_config.clone(),
+            oauth_server.clone(),
+            pending_oauth_repository,
             user_repository.clone(),
             tenant_repository.clone(),
             oauth_resolver,
         ));
 
         let oauth_resource = Arc::new(OAuthResourceService::new(
-            oauth_origin,
-            oauth_repository,
+            oauth_config,
+            oauth_server.clone(),
             user_repository.clone(),
             tenant_repository.clone(),
         ));
@@ -176,7 +213,8 @@ impl AppState {
                 config.allow_insecure_loopback_auth,
             ),
             auth: Arc::new(auth),
-            oauth_authorization,
+            oauth_server,
+            oauth_consent,
             oauth_resource,
             sessions,
             users: Arc::new(users),

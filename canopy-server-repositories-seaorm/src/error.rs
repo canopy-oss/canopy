@@ -12,7 +12,7 @@ fn database_error(error: &DbErr) -> Option<&(dyn DatabaseError + 'static)> {
     }
 }
 
-fn is_transaction_conflict(error: &DbErr) -> bool {
+pub(crate) fn is_transaction_conflict(error: &DbErr) -> bool {
     let Some(error) = database_error(error) else {
         return false;
     };
@@ -24,6 +24,11 @@ fn is_transaction_conflict(error: &DbErr) -> bool {
             .is_ok_and(|code| matches!(code & 0xff, 5 | 6)),
         None => false,
     }
+}
+
+#[cfg(feature = "oauth-as")]
+pub(crate) fn is_unique_violation(error: &DbErr) -> bool {
+    database_error(error).is_some_and(|error| error.is_unique_violation())
 }
 
 fn unique(error: &dyn DatabaseError, constraint: &str, columns: &str) -> bool {

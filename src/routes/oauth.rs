@@ -2,24 +2,21 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "server")]
-mod metadata;
-
-#[cfg(feature = "server")]
 use {
-    self::metadata::{AuthorizationServerMetadata, TokenResponseBody},
     crate::routes::{auth::cookies::AuthCookies, extractors::session::AuthenticatedSession},
     axum::{
-        Extension, Form, Json, Router,
-        extract::{Query, State, rejection::FormRejection},
+        Extension, Json, Router,
+        extract::{Query, Request, State},
         http::{HeaderValue, StatusCode, header},
         response::{IntoResponse, Redirect, Response},
         routing::{get, post},
     },
     axum_extra::extract::cookie::{Cookie, CookieJar, SameSite},
     canopy_services::oauth::{
-        AuthorizationCode, AuthorizationRequest, ClientId, CodeTokenRequest, ConsentDetails,
-        OAuthAuthorizationService, OAuthError, RefreshToken, RefreshTokenRequest,
+        AuthorizationRequest, AuthorizationServer, CanopyOAuthSubject, ConsentDetails,
+        OAuthConsentError, OAuthConsentService, Storage,
     },
+    oauth_as::{AuthorizationService, ServiceBuilder, SystemClock},
     std::sync::Arc,
     time::OffsetDateTime,
     uuid::Uuid,
@@ -66,7 +63,7 @@ impl From<ConsentDetails> for ConsentDetailsResponse {
 
 /// Fetches consent details for a pending OAuth authorization transaction and binds
 /// the pending request to the currently signed-in account and session.
-#[get("/api/oauth/consent?txn", session: AuthenticatedSession, oauth: Extension<Arc<OAuthAuthorizationService>>, cookies: CookieJar, policy: Extension<AuthCookies>)]
+#[get("/api/oauth/consent?txn", session: AuthenticatedSession, oauth: Extension<Arc<OAuthConsentService>>, cookies: CookieJar, policy: Extension<AuthCookies>)]
 pub async fn get_oauth_consent(txn: String) -> Result<ConsentDetailsResponse, HttpError> {
     if let Some(context) = FullstackContext::current() {
         context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -90,8 +87,7 @@ pub async fn get_oauth_consent(txn: String) -> Result<ConsentDetailsResponse, Ht
         .get_consent_details(
             txn_id,
             browser_binding,
-            session.tenant_id(),
-            session.user_id(),
+            CanopyOAuthSubject::new(session.tenant_id(), session.user_id()),
             session.token_id(),
         )
         .await
@@ -101,7 +97,7 @@ pub async fn get_oauth_consent(txn: String) -> Result<ConsentDetailsResponse, Ht
 }
 
 /// Approves or denies a pending OAuth authorization transaction.
-#[post("/api/oauth/consent/decision", session: AuthenticatedSession, oauth: Extension<Arc<OAuthAuthorizationService>>, cookies: CookieJar, policy: Extension<AuthCookies>)]
+#[post("/api/oauth/consent/decision", session: AuthenticatedSession, oauth: Extension<Arc<OAuthConsentService>>, cookies: CookieJar, policy: Extension<AuthCookies>)]
 pub async fn submit_oauth_consent(
     txn: String,
     approved: bool,
@@ -132,8 +128,7 @@ pub async fn submit_oauth_consent(
             .approve_authorization(
                 txn_id,
                 browser_binding,
-                session.tenant_id(),
-                session.user_id(),
+                CanopyOAuthSubject::new(session.tenant_id(), session.user_id()),
                 session.token_id(),
             )
             .await
@@ -166,17 +161,17 @@ pub async fn submit_oauth_consent(
 }
 
 #[cfg(feature = "server")]
-fn convert_consent_error(error: OAuthError) -> HttpError {
+fn convert_consent_error(error: OAuthConsentError) -> HttpError {
     let (status, message) = match error {
-        OAuthError::InvalidTransaction => (
+        OAuthConsentError::InvalidTransaction => (
             StatusCode::BAD_REQUEST,
             "Authorization request is invalid or expired",
         ),
-        OAuthError::SessionChanged => (
+        OAuthConsentError::SessionChanged => (
             StatusCode::CONFLICT,
             "Your signed-in session changed; reload the page to review consent again",
         ),
-        OAuthError::AccountUnavailable => (StatusCode::FORBIDDEN, "Account is not active"),
+        OAuthConsentError::AccountUnavailable => (StatusCode::FORBIDDEN, "Account is not active"),
         _ => (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Unable to process authorization request",
@@ -189,64 +184,56 @@ fn convert_consent_error(error: OAuthError) -> HttpError {
 #[cfg(feature = "server")]
 const MAX_CONCURRENT_AUTHORIZATIONS: usize = 32;
 
+/// Mounts the canonical `oauth-as` HTTP endpoints (`/.well-known/oauth-authorization-server`,
+/// `/token`, `/revoke`) alongside Canopy's browser-bound `/authorize` handoff.
 #[cfg(feature = "server")]
-pub fn router(oauth: Arc<OAuthAuthorizationService>) -> Router {
+pub fn router<S: Storage + Send + Sync + 'static>(
+    server: Arc<AuthorizationServer<S>>,
+    consent: Arc<OAuthConsentService>,
+) -> Router {
+    let service = ServiceBuilder::new(server)
+        .build()
+        .expect("valid oauth-as server configuration");
+
+    let protocol_routes = Router::new()
+        .route(oauth_as::WELL_KNOWN_PATH, get(handle_oauth_as::<S>))
+        .route("/token", post(handle_oauth_as::<S>))
+        .route("/revoke", post(handle_oauth_as::<S>))
+        .with_state(service);
+
     Router::new()
         .route(
-            "/.well-known/oauth-authorization-server",
-            get(authorization_server_metadata),
-        )
-        .route(
-            "/oauth/authorize",
+            "/authorize",
             get(authorize).layer(tower::limit::ConcurrencyLimitLayer::new(
                 MAX_CONCURRENT_AUTHORIZATIONS,
             )),
         )
-        .route("/oauth/token", post(token))
-        .route("/oauth/revoke", post(revoke))
-        .with_state(oauth)
+        .with_state(consent)
+        .merge(protocol_routes)
 }
 
 #[cfg(feature = "server")]
-async fn authorization_server_metadata(
-    State(oauth): State<Arc<OAuthAuthorizationService>>,
-) -> impl IntoResponse {
-    Json(AuthorizationServerMetadata::from(oauth.config()))
-}
-
-#[cfg(feature = "server")]
-#[derive(Deserialize)]
-struct AuthorizeQuery {
-    response_type: Option<String>,
-    client_id: Option<String>,
-    redirect_uri: Option<String>,
-    scope: Option<String>,
-    state: Option<String>,
-    code_challenge: Option<String>,
-    code_challenge_method: Option<String>,
-    resource: Option<String>,
+async fn handle_oauth_as<S: Storage + Send + Sync + 'static>(
+    State(service): State<AuthorizationService<S, SystemClock>>,
+    request: Request,
+) -> Response {
+    match tokio::spawn(async move { service.handle(request).await }).await {
+        Ok(response) => response.map(|body| axum::body::Body::from(body.into_bytes())),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 #[cfg(feature = "server")]
 async fn authorize(
-    State(oauth): State<Arc<OAuthAuthorizationService>>,
+    State(oauth): State<Arc<OAuthConsentService>>,
     Extension(policy): Extension<AuthCookies>,
-    Query(query): Query<AuthorizeQuery>,
+    Query(params): Query<Vec<(String, String)>>,
 ) -> Response {
-    let request = AuthorizationRequest {
-        response_type: query.response_type.unwrap_or_default(),
-        client_id: query.client_id.unwrap_or_default(),
-        redirect_uri: query.redirect_uri.unwrap_or_default(),
-        scope: query.scope,
-        state: query.state,
-        code_challenge: query.code_challenge.unwrap_or_default(),
-        code_challenge_method: query.code_challenge_method.unwrap_or_default(),
-        resource: query.resource,
-    };
+    let request = AuthorizationRequest::from_pairs(params);
 
     let started = match oauth.start_authorization(request).await {
         Ok(started) => started,
-        Err(OAuthError::AuthorizationRedirectError { location }) => {
+        Err(OAuthConsentError::AuthorizationRedirectError { location }) => {
             let mut response = Redirect::to(&location).into_response();
             response
                 .headers_mut()
@@ -254,11 +241,13 @@ async fn authorize(
 
             return response;
         }
-        Err(error) => return oauth_error_response(error),
+        Err(error) => return authorize_error_response(error),
     };
 
     let Ok(expiry) = OffsetDateTime::from_unix_timestamp(started.expires_at.timestamp()) else {
-        return oauth_error_response(OAuthError::InvalidConfiguration);
+        return authorize_error_response(OAuthConsentError::Internal(anyhow::anyhow!(
+            "invalid pending authorization expiry"
+        )));
     };
 
     let txn = started.transaction_id.to_string();
@@ -272,7 +261,9 @@ async fn authorize(
         .build();
 
     let Ok(cookie_header) = HeaderValue::from_str(&cookie.to_string()) else {
-        return oauth_error_response(OAuthError::InvalidConfiguration);
+        return authorize_error_response(OAuthConsentError::Internal(anyhow::anyhow!(
+            "invalid authorization cookie header"
+        )));
     };
 
     let mut response = Redirect::to(&format!("/oauth/consent?txn={txn}")).into_response();
@@ -287,204 +278,36 @@ async fn authorize(
 }
 
 #[cfg(feature = "server")]
-#[derive(Deserialize)]
-struct TokenForm {
-    grant_type: Option<String>,
-    code: Option<String>,
-    redirect_uri: Option<String>,
-    client_id: Option<String>,
-    code_verifier: Option<String>,
-    refresh_token: Option<String>,
-    scope: Option<String>,
-    resource: Option<String>,
-}
+fn authorize_error_response(error: OAuthConsentError) -> Response {
+    let mut response = match error {
+        OAuthConsentError::Direct(body) => {
+            let status =
+                StatusCode::from_u16(body.http_status()).unwrap_or(StatusCode::BAD_REQUEST);
 
-#[cfg(feature = "server")]
-enum TokenGrant {
-    AuthorizationCode(CodeTokenRequest),
-    RefreshToken(RefreshTokenRequest),
-}
-
-#[cfg(feature = "server")]
-impl TryFrom<TokenForm> for TokenGrant {
-    type Error = (&'static str, &'static str);
-
-    fn try_from(form: TokenForm) -> Result<Self, Self::Error> {
-        let Some(grant_type) = form.grant_type.as_deref() else {
-            return Err(("invalid_request", "grant_type is required"));
-        };
-
-        match grant_type {
-            "authorization_code" => Ok(Self::AuthorizationCode(CodeTokenRequest {
-                code: AuthorizationCode::new(form.code.unwrap_or_default()),
-                redirect_uri: form.redirect_uri,
-                client_id: ClientId::new(form.client_id.unwrap_or_default()),
-                code_verifier: form.code_verifier.unwrap_or_default(),
-                resource: form.resource,
-            })),
-            "refresh_token" => Ok(Self::RefreshToken(RefreshTokenRequest {
-                refresh_token: RefreshToken::new(form.refresh_token.unwrap_or_default()),
-                client_id: ClientId::new(form.client_id.unwrap_or_default()),
-                scope: form.scope,
-                resource: form.resource,
-            })),
-            _ => Err(("unsupported_grant_type", "Unsupported grant_type")),
+            (status, Json(body)).into_response()
         }
-    }
-}
-
-#[cfg(feature = "server")]
-async fn token(
-    State(oauth): State<Arc<OAuthAuthorizationService>>,
-    form: Result<Form<TokenForm>, FormRejection>,
-) -> Response {
-    let Ok(Form(form)) = form else {
-        return oauth_json_error(
+        OAuthConsentError::InvalidClientId
+        | OAuthConsentError::ClientMetadataFetchFailed
+        | OAuthConsentError::InvalidClientMetadata => (
             StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "Malformed token request body",
-        );
-    };
-
-    let grant = match TokenGrant::try_from(form) {
-        Ok(grant) => grant,
-        Err((code, description)) => {
-            return oauth_json_error(StatusCode::BAD_REQUEST, code, description);
-        }
-    };
-
-    let result = match grant {
-        TokenGrant::AuthorizationCode(request) => oauth.exchange_authorization_code(request).await,
-        TokenGrant::RefreshToken(request) => oauth.refresh_access_token(request).await,
-    };
-
-    match result {
-        Ok(tokens) => {
-            let mut response =
-                (StatusCode::OK, Json(TokenResponseBody::from(tokens))).into_response();
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response
-                .headers_mut()
-                .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-
-            response
-        }
-        Err(error) => oauth_error_response(error),
-    }
-}
-
-#[cfg(feature = "server")]
-#[derive(Deserialize)]
-struct RevokeForm {
-    token: Option<String>,
-    client_id: Option<String>,
-}
-
-#[cfg(feature = "server")]
-async fn revoke(
-    State(oauth): State<Arc<OAuthAuthorizationService>>,
-    form: Result<Form<RevokeForm>, FormRejection>,
-) -> Response {
-    let Ok(Form(form)) = form else {
-        return oauth_json_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "Malformed revocation request body",
-        );
-    };
-
-    let token = form.token.as_deref().unwrap_or_default();
-
-    if let Err(error) = oauth.revoke_token(token, form.client_id.as_deref()).await {
-        return oauth_error_response(error);
-    }
-
-    let mut response = StatusCode::OK.into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-
-    response
-}
-
-#[cfg(feature = "server")]
-fn oauth_error_response(error: OAuthError) -> Response {
-    let (status, code, description) = match error {
-        OAuthError::InvalidRequest(msg) => (StatusCode::BAD_REQUEST, "invalid_request", msg),
-        OAuthError::InvalidClientId
-        | OAuthError::ClientMetadataFetchFailed
-        | OAuthError::InvalidClientMetadata => (
-            StatusCode::BAD_REQUEST,
-            "invalid_client",
-            "Invalid or unreachable client_id metadata document",
-        ),
-        OAuthError::InvalidRedirectUri => (
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "Invalid redirect_uri",
-        ),
-        OAuthError::InvalidScope => (
-            StatusCode::BAD_REQUEST,
-            "invalid_scope",
-            "Requested scope is not supported",
-        ),
-        OAuthError::InvalidResource => (
-            StatusCode::BAD_REQUEST,
-            "invalid_target",
-            "Requested resource is not supported",
-        ),
-        OAuthError::InvalidGrant
-        | OAuthError::InvalidTransaction
-        | OAuthError::SessionChanged
-        | OAuthError::AccountUnavailable => (
-            StatusCode::BAD_REQUEST,
-            "invalid_grant",
-            "Authorization grant is invalid or expired",
-        ),
-        OAuthError::InvalidToken => (
-            StatusCode::UNAUTHORIZED,
-            "invalid_token",
-            "Access token is invalid or expired",
-        ),
-        OAuthError::InsufficientScope => (
-            StatusCode::FORBIDDEN,
-            "insufficient_scope",
-            "Access token lacks required scope",
-        ),
-        OAuthError::AuthorizationRedirectError { .. }
-        | OAuthError::InvalidConfiguration
-        | OAuthError::Internal(_) => {
-            tracing::error!(%error, "OAuth server error");
+            Json(
+                oauth_as::ErrorResponse::new(oauth_as::ErrorCode::InvalidClient)
+                    .with_description("Invalid or unreachable client_id metadata document"),
+            ),
+        )
+            .into_response(),
+        other => {
+            tracing::error!(%other, "OAuth authorization error");
 
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "server_error",
-                "Internal authorization server error",
+                Json(oauth_as::ErrorResponse::new(
+                    oauth_as::ErrorCode::ServerError,
+                )),
             )
+                .into_response()
         }
     };
-
-    oauth_json_error(status, code, description)
-}
-
-#[cfg(feature = "server")]
-fn oauth_json_error(status: StatusCode, error: &str, description: &str) -> Response {
-    #[derive(Serialize)]
-    struct OAuthErrorBody<'a> {
-        error: &'a str,
-        error_description: &'a str,
-    }
-
-    let mut response = (
-        status,
-        Json(OAuthErrorBody {
-            error,
-            error_description: description,
-        }),
-    )
-        .into_response();
 
     response
         .headers_mut()

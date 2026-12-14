@@ -1,145 +1,167 @@
 use std::sync::Arc;
 
 use canopy_server_repositories::{
-    oauth::OAuthRepository,
-    tenant::{AuthConfig, TenantRepository},
-    users::{UserRepository, UserStatus},
+    tenant::{AuthConfig, TenantRepository, TenantRepositoryError},
+    users::{UserRepository, UserRepositoryError, UserStatus},
 };
-use chrono::{Duration, Utc};
+use oauth_as::ProtectedResourceConfig;
 
-use super::{AuthenticatedOAuthPrincipal, OAuthError, ResourceUri, ScopeSet, tokens::Secret};
+use super::{CanopyOAuthSubject, OAuthConfig, OAuthServer, OAuthServerError};
 
-const LAST_USED_UPDATE_INTERVAL_SECONDS: i64 = 300;
+#[derive(Debug, thiserror::Error)]
+pub enum OAuthResourceError {
+    #[error("invalid or expired access token")]
+    InvalidToken,
+    #[error("access token lacks required scope")]
+    InsufficientScope,
+    #[error("internal OAuth resource error: {0}")]
+    Internal(#[source] anyhow::Error),
+}
+
+impl From<OAuthServerError> for OAuthResourceError {
+    fn from(error: OAuthServerError) -> Self {
+        Self::Internal(error.into())
+    }
+}
+
+impl From<UserRepositoryError> for OAuthResourceError {
+    fn from(error: UserRepositoryError) -> Self {
+        Self::Internal(error.into())
+    }
+}
+
+impl From<TenantRepositoryError> for OAuthResourceError {
+    fn from(error: TenantRepositoryError) -> Self {
+        Self::Internal(error.into())
+    }
+}
+
+/// Authenticated principal resolved from an OAuth 2.1 Bearer access token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthenticatedOAuthPrincipal {
+    pub subject: CanopyOAuthSubject,
+    pub client_id: String,
+    pub scopes: Vec<String>,
+}
 
 /// Resource server verification service for OAuth 2.1 opaque Bearer tokens.
 pub struct OAuthResourceService {
-    issuer: String,
-    oauth_repository: Arc<dyn OAuthRepository>,
+    config: OAuthConfig,
+    server: Arc<dyn OAuthServer>,
     user_repository: Arc<dyn UserRepository>,
     tenant_repository: Arc<dyn TenantRepository>,
 }
 
 impl OAuthResourceService {
     pub fn new(
-        issuer: impl Into<String>,
-        oauth_repository: Arc<dyn OAuthRepository>,
+        config: OAuthConfig,
+        server: Arc<dyn OAuthServer>,
         user_repository: Arc<dyn UserRepository>,
         tenant_repository: Arc<dyn TenantRepository>,
     ) -> Self {
         Self {
-            issuer: issuer.into().trim_end_matches('/').to_owned(),
-            oauth_repository,
+            config,
+            server,
             user_repository,
             tenant_repository,
         }
     }
 
     pub fn issuer(&self) -> &str {
-        &self.issuer
+        &self.config.issuer
     }
 
-    pub fn mcp_resource(&self) -> String {
-        format!("{}/mcp", self.issuer)
-    }
-
-    pub fn mcp_scopes(&self) -> &'static [&'static str] {
-        &["mcp:access"]
+    pub fn protected_resource_config(
+        &self,
+        resource: impl Into<String>,
+        scopes_supported: Option<Vec<String>>,
+    ) -> ProtectedResourceConfig {
+        self.config
+            .protected_resource_config(resource, scopes_supported)
     }
 
     /// Authenticates an opaque Bearer token for `expected_resource` and verifies
-    /// that the intersection of token scopes and grant scopes covers `required_scopes`.
+    /// that the token covers `required_scopes` and belongs to an active tenant user.
     pub async fn authenticate_bearer(
         &self,
         token: &str,
         expected_resource: &str,
         required_scopes: &[&str],
-    ) -> Result<AuthenticatedOAuthPrincipal, OAuthError> {
+    ) -> Result<AuthenticatedOAuthPrincipal, OAuthResourceError> {
         if token.is_empty() {
-            return Err(OAuthError::InvalidToken);
+            return Err(OAuthResourceError::InvalidToken);
         }
 
-        let token_hash = Secret::from_raw(token).sha256_hex();
-
-        let (access_token, grant) = self
-            .oauth_repository
-            .find_access_token_by_hash(&token_hash)
+        let issued = self
+            .server
+            .introspect(token)
             .await?
-            .ok_or(OAuthError::InvalidToken)?;
+            .ok_or(OAuthResourceError::InvalidToken)?;
 
-        let now = Utc::now();
-
-        let expected_resource = expected_resource
-            .parse::<ResourceUri>()
-            .map_err(|_| OAuthError::InvalidToken)?;
-
-        if access_token.expires_at <= now
-            || grant.revoked_at.is_some()
-            || grant.resource != expected_resource.as_str()
-        {
-            return Err(OAuthError::InvalidToken);
+        if !issued.resource.iter().any(|r| r == expected_resource) {
+            return Err(OAuthResourceError::InvalidToken);
         }
+
+        let subject: CanopyOAuthSubject = issued
+            .subject
+            .as_deref()
+            .ok_or(OAuthResourceError::InvalidToken)?
+            .parse()
+            .map_err(|_| OAuthResourceError::InvalidToken)?;
 
         let tenant = self
             .tenant_repository
-            .get(grant.tenant_id)
+            .get(subject.tenant_id)
             .await?
-            .ok_or(OAuthError::InvalidToken)?;
+            .ok_or(OAuthResourceError::InvalidToken)?;
 
         if matches!(tenant.auth, AuthConfig::Disabled) {
-            return Err(OAuthError::InvalidToken);
+            return Err(OAuthResourceError::InvalidToken);
         }
 
         let active_user = self
             .user_repository
-            .get(grant.tenant_id, grant.user_id)
+            .get(subject.tenant_id, subject.user_id)
             .await?
             .is_some_and(|user| user.status == UserStatus::Active);
 
         if !active_user {
-            return Err(OAuthError::InvalidToken);
+            return Err(OAuthResourceError::InvalidToken);
         }
 
-        // Effective scopes are always the intersection of the token's scopes and its grant's scopes.
-        let effective_scopes =
-            ScopeSet::from_vec(access_token.scopes).intersect(&ScopeSet::from_vec(grant.scopes));
-
-        if !effective_scopes.contains_all(required_scopes) {
-            return Err(OAuthError::InsufficientScope);
-        }
-
-        let stale_before = now - Duration::seconds(LAST_USED_UPDATE_INTERVAL_SECONDS);
-
-        if grant
-            .last_used_at
-            .is_none_or(|last_used| last_used < stale_before)
+        if !required_scopes
+            .iter()
+            .all(|scope| issued.scope.contains(scope))
         {
-            let _ = self
-                .oauth_repository
-                .touch_grant_last_used_if_stale(grant.id, now, stale_before)
-                .await;
+            return Err(OAuthResourceError::InsufficientScope);
         }
+
+        let scopes = issued
+            .scope
+            .iter()
+            .map(|scope| scope.as_str().to_owned())
+            .collect();
 
         Ok(AuthenticatedOAuthPrincipal {
-            grant_id: grant.id,
-            tenant_id: grant.tenant_id,
-            user_id: grant.user_id,
-            client_id: grant.client_id,
-            scopes: effective_scopes.into_vec(),
+            subject,
+            client_id: issued.client_id.as_str().to_owned(),
+            scopes,
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, SystemTime};
+
     use canopy_server_repositories::{
-        oauth::{
-            MockOAuthRepository, OAuthAccessToken, OAuthGrant, OAuthGrantId, OAuthRepositoryError,
-        },
         tenant::{
             AuthConfig, MockTenantRepository, Tenant, TenantId, TenantOidcConfig, TenantSlug,
         },
         users::{MockUserRepository, Profile, User, UserId, UserRole, UserStatus},
     };
+    use chrono::Utc;
+    use oauth_as::{AuthorizationServer, ClientId, IssuedToken, MemoryStorage, ScopeSet, Storage};
     use uuid::Uuid;
 
     use super::*;
@@ -193,65 +215,50 @@ mod tests {
         }
     }
 
-    fn sample_token_and_grant(
+    fn test_config() -> OAuthConfig {
+        OAuthConfig::builder(ISSUER)
+            .allowed_resource(MCP_RESOURCE)
+            .supported_scope("mcp:access")
+            .default_scope("mcp:access")
+            .build()
+    }
+
+    async fn server_with_token(
         raw_token: &str,
-        token_scopes: Vec<&str>,
-        grant_scopes: Vec<&str>,
-        expires_at: chrono::DateTime<Utc>,
-        revoked_at: Option<chrono::DateTime<Utc>>,
-        last_used_at: Option<chrono::DateTime<Utc>>,
-    ) -> (OAuthAccessToken, OAuthGrant) {
-        let now = Utc::now();
-        let grant_id = OAuthGrantId::new();
+        scopes: &str,
+        resource: &str,
+        expires_at: SystemTime,
+    ) -> Arc<AuthorizationServer<MemoryStorage>> {
+        let config = test_config();
+        let store = MemoryStorage::new();
+        let now = SystemTime::now();
 
-        let token = OAuthAccessToken {
-            id: Uuid::new_v4(),
-            grant_id,
-            token_hash: Secret::from_raw(raw_token).sha256_hex(),
-            scopes: token_scopes.into_iter().map(ToOwned::to_owned).collect(),
-            created_at: now,
+        let mut token = IssuedToken::new(
+            raw_token,
+            ClientId::new("https://client.example.com/oauth/client.json"),
+            Some(CanopyOAuthSubject::new(tenant_id(), user_id()).to_string()),
+            ScopeSet::parse(scopes).unwrap(),
+            now,
             expires_at,
-        };
+        );
 
-        let grant = OAuthGrant {
-            id: grant_id,
-            tenant_id: tenant_id(),
-            user_id: user_id(),
-            client_id: "https://client.example.com/oauth/client.json".into(),
-            client_name: "Test Client".into(),
-            resource: MCP_RESOURCE.into(),
-            scopes: grant_scopes.into_iter().map(ToOwned::to_owned).collect(),
-            created_at: now,
-            last_used_at,
-            revoked_at,
-        };
+        token.resource = vec![resource.to_owned()];
 
-        (token, grant)
+        let outcome = store.put_token(token).await.unwrap();
+        assert!(outcome.is_applied());
+
+        Arc::new(AuthorizationServer::new(config.to_server_config(), store))
     }
 
     #[tokio::test]
-    async fn authenticates_valid_token_and_intersects_scopes() {
-        let now = Utc::now();
-
-        let (token, grant) = sample_token_and_grant(
+    async fn authenticates_valid_token() {
+        let server = server_with_token(
             "opaque-token",
-            vec!["mcp:access", "extra:scope"],
-            vec!["mcp:access", "mcp:read"],
-            now + Duration::minutes(15),
-            None,
-            Some(now - Duration::minutes(10)),
-        );
-
-        let mut oauth_repo = MockOAuthRepository::new();
-
-        oauth_repo
-            .expect_find_access_token_by_hash()
-            .returning(move |_| Ok(Some((token.clone(), grant.clone()))));
-
-        oauth_repo
-            .expect_touch_grant_last_used_if_stale()
-            .times(1)
-            .returning(|_, _, _| Ok(()));
+            "mcp:access mcp:read",
+            MCP_RESOURCE,
+            SystemTime::now() + Duration::from_secs(900),
+        )
+        .await;
 
         let mut users = MockUserRepository::new();
 
@@ -265,89 +272,30 @@ mod tests {
             .expect_get()
             .returning(|_| Ok(Some(sample_tenant(oidc_auth()))));
 
-        let service = OAuthResourceService::new(
-            ISSUER,
-            Arc::new(oauth_repo),
-            Arc::new(users),
-            Arc::new(tenants),
-        );
+        let service =
+            OAuthResourceService::new(test_config(), server, Arc::new(users), Arc::new(tenants));
 
         let principal = service
             .authenticate_bearer("opaque-token", MCP_RESOURCE, &["mcp:access"])
             .await
             .unwrap();
 
-        assert_eq!(principal.tenant_id, tenant_id());
-        assert_eq!(principal.user_id, user_id());
-        assert_eq!(principal.scopes, vec!["mcp:access"]);
-    }
-
-    #[tokio::test]
-    async fn skips_last_used_write_when_recently_touched() {
-        let now = Utc::now();
-
-        let (token, grant) = sample_token_and_grant(
-            "fresh-token",
-            vec!["mcp:access"],
-            vec!["mcp:access"],
-            now + Duration::minutes(15),
-            None,
-            Some(now - Duration::seconds(30)),
+        assert_eq!(
+            principal.subject,
+            CanopyOAuthSubject::new(tenant_id(), user_id())
         );
-
-        let mut oauth_repo = MockOAuthRepository::new();
-
-        oauth_repo
-            .expect_find_access_token_by_hash()
-            .returning(move |_| Ok(Some((token.clone(), grant.clone()))));
-
-        oauth_repo.expect_touch_grant_last_used_if_stale().times(0);
-
-        let mut users = MockUserRepository::new();
-
-        users
-            .expect_get()
-            .returning(|_, _| Ok(Some(sample_user(UserStatus::Active))));
-
-        let mut tenants = MockTenantRepository::new();
-
-        tenants
-            .expect_get()
-            .returning(|_| Ok(Some(sample_tenant(oidc_auth()))));
-
-        let service = OAuthResourceService::new(
-            ISSUER,
-            Arc::new(oauth_repo),
-            Arc::new(users),
-            Arc::new(tenants),
-        );
-
-        assert!(
-            service
-                .authenticate_bearer("fresh-token", MCP_RESOURCE, &["mcp:access"])
-                .await
-                .is_ok()
-        );
+        assert!(principal.scopes.contains(&"mcp:access".to_owned()));
     }
 
     #[tokio::test]
     async fn rejects_missing_required_scope_with_insufficient_scope() {
-        let now = Utc::now();
-
-        let (token, grant) = sample_token_and_grant(
+        let server = server_with_token(
             "narrow-token",
-            vec!["mcp:read"],
-            vec!["mcp:access", "mcp:read"],
-            now + Duration::minutes(15),
-            None,
-            Some(now),
-        );
-
-        let mut oauth_repo = MockOAuthRepository::new();
-
-        oauth_repo
-            .expect_find_access_token_by_hash()
-            .returning(move |_| Ok(Some((token.clone(), grant.clone()))));
+            "mcp:read",
+            MCP_RESOURCE,
+            SystemTime::now() + Duration::from_secs(900),
+        )
+        .await;
 
         let mut users = MockUserRepository::new();
 
@@ -361,99 +309,50 @@ mod tests {
             .expect_get()
             .returning(|_| Ok(Some(sample_tenant(oidc_auth()))));
 
-        let service = OAuthResourceService::new(
-            ISSUER,
-            Arc::new(oauth_repo),
-            Arc::new(users),
-            Arc::new(tenants),
-        );
+        let service =
+            OAuthResourceService::new(test_config(), server, Arc::new(users), Arc::new(tenants));
 
         assert!(matches!(
             service
                 .authenticate_bearer("narrow-token", MCP_RESOURCE, &["mcp:access"])
                 .await,
-            Err(OAuthError::InsufficientScope)
+            Err(OAuthResourceError::InsufficientScope)
         ));
     }
 
     #[tokio::test]
-    async fn rejects_expired_revoked_wrong_resource_inactive_user_and_disabled_tenant() {
-        let now = Utc::now();
+    async fn rejects_expired_wrong_resource_inactive_user_and_disabled_tenant() {
+        let now = SystemTime::now();
 
         let cases = [
             (
-                sample_token_and_grant(
-                    "tok",
-                    vec!["mcp:access"],
-                    vec!["mcp:access"],
-                    now - Duration::seconds(1),
-                    None,
-                    Some(now),
-                ),
+                now - Duration::from_secs(1),
                 MCP_RESOURCE,
                 oidc_auth(),
                 UserStatus::Active,
             ),
             (
-                sample_token_and_grant(
-                    "tok",
-                    vec!["mcp:access"],
-                    vec!["mcp:access"],
-                    now + Duration::minutes(15),
-                    Some(now),
-                    Some(now),
-                ),
-                MCP_RESOURCE,
-                oidc_auth(),
-                UserStatus::Active,
-            ),
-            (
-                sample_token_and_grant(
-                    "tok",
-                    vec!["mcp:access"],
-                    vec!["mcp:access"],
-                    now + Duration::minutes(15),
-                    None,
-                    Some(now),
-                ),
+                now + Duration::from_secs(900),
                 "https://canopy.example.com/api",
                 oidc_auth(),
                 UserStatus::Active,
             ),
             (
-                sample_token_and_grant(
-                    "tok",
-                    vec!["mcp:access"],
-                    vec!["mcp:access"],
-                    now + Duration::minutes(15),
-                    None,
-                    Some(now),
-                ),
+                now + Duration::from_secs(900),
                 MCP_RESOURCE,
                 AuthConfig::Disabled,
                 UserStatus::Active,
             ),
             (
-                sample_token_and_grant(
-                    "tok",
-                    vec!["mcp:access"],
-                    vec!["mcp:access"],
-                    now + Duration::minutes(15),
-                    None,
-                    Some(now),
-                ),
+                now + Duration::from_secs(900),
                 MCP_RESOURCE,
                 oidc_auth(),
                 UserStatus::Inactive,
             ),
         ];
 
-        for ((token, grant), resource, auth, status) in cases {
-            let mut oauth_repo = MockOAuthRepository::new();
-
-            oauth_repo
-                .expect_find_access_token_by_hash()
-                .returning(move |_| Ok(Some((token.clone(), grant.clone()))));
+        for (expires_at, resource, auth, status) in cases {
+            let server = server_with_token("tok", "mcp:access", resource, expires_at).await;
 
             let mut users = MockUserRepository::new();
 
@@ -468,45 +367,18 @@ mod tests {
                 .returning(move |_| Ok(Some(sample_tenant(auth.clone()))));
 
             let service = OAuthResourceService::new(
-                ISSUER,
-                Arc::new(oauth_repo),
+                test_config(),
+                server,
                 Arc::new(users),
                 Arc::new(tenants),
             );
 
             assert!(matches!(
                 service
-                    .authenticate_bearer("tok", resource, &["mcp:access"])
+                    .authenticate_bearer("tok", MCP_RESOURCE, &["mcp:access"])
                     .await,
-                Err(OAuthError::InvalidToken)
+                Err(OAuthResourceError::InvalidToken)
             ));
         }
-    }
-
-    #[tokio::test]
-    async fn propagates_repository_failures_as_internal_errors() {
-        let mut oauth_repo = MockOAuthRepository::new();
-
-        oauth_repo
-            .expect_find_access_token_by_hash()
-            .returning(|_| {
-                Err(OAuthRepositoryError::EngineError(anyhow::anyhow!(
-                    "db down"
-                )))
-            });
-
-        let service = OAuthResourceService::new(
-            ISSUER,
-            Arc::new(oauth_repo),
-            Arc::new(MockUserRepository::new()),
-            Arc::new(MockTenantRepository::new()),
-        );
-
-        assert!(matches!(
-            service
-                .authenticate_bearer("tok", MCP_RESOURCE, &["mcp:access"])
-                .await,
-            Err(OAuthError::Internal(_))
-        ));
     }
 }

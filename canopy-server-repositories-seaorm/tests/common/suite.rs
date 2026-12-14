@@ -1,10 +1,7 @@
 //! Repository contracts for SQLite and PostgreSQL.
 
 use canopy_server_repositories::{
-    oauth::{
-        OAuthAccessToken, OAuthAuthorizationCode, OAuthGrant, OAuthGrantId, OAuthRefreshToken,
-        OAuthRepository, PendingOAuthAuthorization,
-    },
+    oauth::{PendingOAuthAuthorization, PendingOAuthAuthorizationRepository},
     pending_login::{PendingLogin, PendingLoginRepository},
     plugin::{
         CollectionKey, CompositeKey, JsonObject, NewPluginInstance, PluginIdentity,
@@ -16,8 +13,9 @@ use canopy_server_repositories::{
     users::{OIDCInfo, Profile, UserId, UserRepository, UserRepositoryError, UserRole, UserStatus},
 };
 use canopy_server_repositories_seaorm::{
-    SeaOrmOAuthRepository, SeaOrmPendingLoginRepository, SeaOrmPluginRepository,
-    SeaOrmTenantRepository, SeaOrmUserRepository, entities::plugin_instance, migrate, validate,
+    SeaOrmPendingLoginRepository, SeaOrmPendingOAuthAuthorizationRepository,
+    SeaOrmPluginRepository, SeaOrmTenantRepository, SeaOrmUserRepository,
+    entities::plugin_instance, migrate, validate,
 };
 use chrono::{Duration, Utc};
 use sea_orm::{DatabaseConnection as Db, EntityTrait};
@@ -1426,7 +1424,7 @@ pub async fn access_cascades(db: &Db) {
 pub async fn oauth_repository_contract(db: &Db) {
     let tenants = SeaOrmTenantRepository::new(db.clone());
     let users = SeaOrmUserRepository::new(db.clone());
-    let oauth = SeaOrmOAuthRepository::new(db.clone());
+    let oauth = SeaOrmPendingOAuthAuthorizationRepository::new(db.clone());
 
     let tenant = tenants
         .create(NewTenant {
@@ -1445,8 +1443,6 @@ pub async fn oauth_repository_contract(db: &Db) {
 
     let now = Utc::now();
     let session_id = Uuid::new_v4();
-
-    // 1. Pending authorization creation, account binding, and single-use consumption.
     let pending_id = Uuid::new_v4();
 
     let pending = PendingOAuthAuthorization {
@@ -1454,6 +1450,7 @@ pub async fn oauth_repository_contract(db: &Db) {
         client_id: "https://client.example/oauth/client.json".into(),
         client_name: "Test Client".into(),
         redirect_uri: "http://127.0.0.1:45678/callback".into(),
+        redirect_uri_was_explicit: true,
         state: Some("state-1".into()),
         code_challenge: "a".repeat(43),
         resource: "https://canopy.example/mcp".into(),
@@ -1492,161 +1489,12 @@ pub async fn oauth_repository_contract(db: &Db) {
             .unwrap()
             .is_some()
     );
+
     assert!(
         oauth
             .delete_pending_authorization(pending_id)
             .await
             .unwrap()
             .is_none()
-    );
-
-    // 2. Transactional code redemption, single-use mark_authorization_code_redeemed, and rollback.
-    let code_hash = format!("code-hash-{}", Uuid::new_v4());
-
-    let code = OAuthAuthorizationCode {
-        code_hash: code_hash.clone(),
-        tenant_id: tenant.id,
-        user_id: user.id,
-        client_id: "https://client.example/oauth/client.json".into(),
-        client_name: "Test Client".into(),
-        redirect_uri: "http://127.0.0.1:45678/callback".into(),
-        code_challenge: "a".repeat(43),
-        resource: "https://canopy.example/mcp".into(),
-        scopes: vec!["mcp:access".into()],
-        created_at: now,
-        expires_at: now + Duration::seconds(60),
-        redeemed_at: None,
-        grant_id: None,
-    };
-
-    oauth.create_authorization_code(code).await.unwrap();
-
-    let grant_id = OAuthGrantId::new();
-    let access_hash = format!("access-{}", Uuid::new_v4());
-    let refresh_hash = format!("refresh-{}", Uuid::new_v4());
-
-    let grant = OAuthGrant {
-        id: grant_id,
-        tenant_id: tenant.id,
-        user_id: user.id,
-        client_id: "https://client.example/oauth/client.json".into(),
-        client_name: "Test Client".into(),
-        resource: "https://canopy.example/mcp".into(),
-        scopes: vec!["mcp:access".into()],
-        created_at: now,
-        last_used_at: Some(now),
-        revoked_at: None,
-    };
-
-    let access = OAuthAccessToken {
-        id: Uuid::new_v4(),
-        grant_id,
-        token_hash: access_hash.clone(),
-        scopes: vec!["mcp:access".into()],
-        created_at: now,
-        expires_at: now + Duration::minutes(15),
-    };
-
-    let refresh_id = Uuid::new_v4();
-
-    let refresh = OAuthRefreshToken {
-        id: refresh_id,
-        grant_id,
-        token_hash: refresh_hash.clone(),
-        created_at: now,
-        expires_at: now + Duration::days(30),
-        used_at: None,
-    };
-
-    // Rolled-back transaction leaves no persisted rows.
-    let mut rolled_back_tx = oauth.begin_transaction().await.unwrap();
-    rolled_back_tx.create_grant(grant.clone()).await.unwrap();
-    rolled_back_tx.rollback().await.unwrap();
-
-    assert!(
-        oauth
-            .list_active_grants(tenant.id, user.id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-
-    // Committed transaction persists grant, marks code redeemed once, and stores tokens.
-    let mut tx = oauth.begin_transaction().await.unwrap();
-
-    assert!(
-        tx.find_authorization_code(&code_hash)
-            .await
-            .unwrap()
-            .is_some()
-    );
-
-    tx.create_grant(grant).await.unwrap();
-
-    assert!(
-        tx.mark_authorization_code_redeemed(&code_hash, now, grant_id)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !tx.mark_authorization_code_redeemed(&code_hash, now, grant_id)
-            .await
-            .unwrap()
-    );
-
-    tx.create_access_token(access).await.unwrap();
-    tx.create_refresh_token(refresh).await.unwrap();
-    tx.commit().await.unwrap();
-
-    let (found_access, found_grant) = oauth
-        .find_access_token_by_hash(&access_hash)
-        .await
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(found_access.grant_id, grant_id);
-    assert_eq!(found_grant.id, grant_id);
-    assert!(found_grant.revoked_at.is_none());
-
-    // 3. Conditional mark_refresh_token_used and grant revocation inside a transaction.
-    let mut refresh_tx = oauth.begin_transaction().await.unwrap();
-
-    let (found_refresh, _) = refresh_tx
-        .find_refresh_token_by_hash(&refresh_hash)
-        .await
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(found_refresh.id, refresh_id);
-    assert!(
-        refresh_tx
-            .mark_refresh_token_used(refresh_id, now)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !refresh_tx
-            .mark_refresh_token_used(refresh_id, now)
-            .await
-            .unwrap()
-    );
-    assert!(refresh_tx.revoke_grant(grant_id, now).await.unwrap());
-    assert!(!refresh_tx.revoke_grant(grant_id, now).await.unwrap());
-
-    refresh_tx.commit().await.unwrap();
-
-    let (_, revoked_grant) = oauth
-        .find_access_token_by_hash(&access_hash)
-        .await
-        .unwrap()
-        .unwrap();
-
-    assert!(revoked_grant.revoked_at.is_some());
-    assert!(
-        oauth
-            .list_active_grants(tenant.id, user.id)
-            .await
-            .unwrap()
-            .is_empty()
     );
 }
