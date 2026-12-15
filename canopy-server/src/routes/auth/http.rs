@@ -130,10 +130,7 @@ impl TryFrom<(TenantLogin, AuthCookies)> for LoginHttpResponse {
             HeaderValue::from_str(&cookie.to_string()).map_err(|_| ApiError::unavailable())?;
 
         Ok(Self {
-            body: LoginResponse {
-                authorization_url: login.authorization_url.into(),
-                expires_at: login.expires_at.to_rfc3339(),
-            },
+            body: login.into(),
             cookie,
         })
     }

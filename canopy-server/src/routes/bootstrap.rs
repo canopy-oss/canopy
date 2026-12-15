@@ -1,14 +1,29 @@
 use axum::{Extension, Json, http::StatusCode};
-use canopy_protocol::api::{
-    ClientBootstrapResponse, ErrorResponse, RootPluginResponse, TenantResponse,
-};
 use canopy_services::bootstrap::{BootstrapService, BootstrapServiceError};
 use std::sync::Arc;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use crate::routes::user::public_profile;
+use super::{
+    ApiError, ErrorResponse, extractors::session::AuthenticatedSession, no_store,
+    rpc::PluginInstance, tenant::TenantInfo, user::UserProfile,
+};
 
-use super::{ApiError, extractors::session::AuthenticatedSession, no_store};
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+struct ClientBootstrap {
+    user_profile: UserProfile,
+    tenant_info: TenantInfo,
+    root_plugin: PluginInstance,
+}
+
+impl From<canopy_services::bootstrap::ClientBootstrap> for ClientBootstrap {
+    fn from(value: canopy_services::bootstrap::ClientBootstrap) -> Self {
+        Self {
+            user_profile: value.user_profile.into(),
+            tenant_info: value.tenant_info.into(),
+            root_plugin: value.root_plugin.into(),
+        }
+    }
+}
 
 pub fn router() -> OpenApiRouter {
     no_store(OpenApiRouter::default().routes(routes!(client_bootstrap)))
@@ -22,7 +37,7 @@ pub fn router() -> OpenApiRouter {
     operation_id = "client_bootstrap",
     security(("session" = []), ("bearer" = [])),
     responses(
-        (status = 200, description = "Client session", body = ClientBootstrapResponse),
+        (status = 200, description = "Client session", body = ClientBootstrap),
         (status = 401, description = "Authentication required", body = ErrorResponse),
         (status = 409, description = "Tenant setup is incomplete", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
@@ -31,23 +46,12 @@ pub fn router() -> OpenApiRouter {
 async fn client_bootstrap(
     session: AuthenticatedSession,
     Extension(service): Extension<Arc<BootstrapService>>,
-) -> Result<Json<ClientBootstrapResponse>, ApiError> {
+) -> Result<Json<ClientBootstrap>, ApiError> {
     let bootstrap = service
         .client_bootstrap_info(session.tenant_id(), session.user_id())
         .await?;
 
-    Ok(Json(ClientBootstrapResponse {
-        user_profile: public_profile(bootstrap.user_profile),
-        tenant_info: TenantResponse {
-            id: bootstrap.tenant_info.id.to_string(),
-            slug: bootstrap.tenant_info.slug.into(),
-        },
-        root_plugin: RootPluginResponse {
-            instance_id: bootstrap.root_plugin.instance_id.to_string(),
-            name: bootstrap.root_plugin.name.to_string(),
-            version: bootstrap.root_plugin.version.to_string(),
-        },
-    }))
+    Ok(Json(bootstrap.into()))
 }
 
 impl From<BootstrapServiceError> for ApiError {

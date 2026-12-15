@@ -1,10 +1,7 @@
 use super::{
-    ApiError,
+    ApiError, ErrorResponse,
     extractors::origin::{RequestOrigins, VerifiedOrigin},
     no_store,
-};
-use canopy_protocol::api::{
-    ConsentDecision, ConsentDecisionResponse, ConsentDetailsResponse, ErrorResponse,
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
 use {
@@ -16,7 +13,10 @@ use {
         response::{IntoResponse, Redirect, Response},
         routing::{get, post},
     },
-    axum_extra::extract::cookie::{Cookie, CookieJar, SameSite},
+    axum_extra::extract::{
+        WithRejection,
+        cookie::{Cookie, CookieJar, SameSite},
+    },
     canopy_services::oauth::{
         AuthorizationRequest, AuthorizationServer, CanopyOAuthSubject, OAuthConsentError,
         OAuthConsentService, Storage,
@@ -32,6 +32,61 @@ use {
 struct ConsentQuery {
     #[param(format = "uuid")]
     txn: String,
+}
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+struct ConsentDetails {
+    transaction_id: Uuid,
+    client_id: String,
+    client_name: String,
+    client_host: String,
+    redirect_host: String,
+    redirect_is_loopback: bool,
+    resource: String,
+    scopes: Vec<String>,
+    tenant_slug: String,
+    user_display_name: String,
+    user_email: String,
+}
+
+impl From<canopy_services::oauth::ConsentDetails> for ConsentDetails {
+    fn from(value: canopy_services::oauth::ConsentDetails) -> Self {
+        Self {
+            transaction_id: value.transaction_id,
+            client_id: value.client_id,
+            client_name: value.client_name,
+            client_host: value.client_host,
+            redirect_host: value.redirect_host,
+            redirect_is_loopback: value.redirect_is_loopback,
+            resource: value.resource,
+            scopes: value.scopes,
+            tenant_slug: value.tenant_slug,
+            user_display_name: value.user_display_name,
+            user_email: value.user_email,
+        }
+    }
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+struct ConsentDecision {
+    #[schema(format = "uuid")]
+    txn: String,
+    approved: bool,
+}
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+struct ConsentDecisionResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    redirect_url: Option<String>,
+}
+
+impl From<Option<canopy_services::oauth::AuthorizationRedirect>> for ConsentDecisionResponse {
+    fn from(value: Option<canopy_services::oauth::AuthorizationRedirect>) -> Self {
+        Self {
+            redirect_url: value.map(|redirect| redirect.location),
+        }
+    }
 }
 
 pub fn consent_router<S>() -> OpenApiRouter<S>
@@ -55,9 +110,8 @@ where
     params(ConsentQuery),
     security(("session" = []), ("bearer" = [])),
     responses(
-        (status = 200, description = "Authorization details", body = ConsentDetailsResponse),
-        (status = 400, description = "Invalid authorization request or missing binding cookie",
-            content((ErrorResponse = "application/json"), (String = "text/plain"))),
+        (status = 200, description = "Authorization details", body = ConsentDetails),
+        (status = 400, description = "Invalid authorization request or missing binding cookie", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
         (status = 403, description = "Access denied", body = ErrorResponse),
         (status = 409, description = "Session changed", body = ErrorResponse),
@@ -69,8 +123,8 @@ async fn get_oauth_consent(
     Extension(oauth): Extension<Arc<OAuthConsentService>>,
     cookies: CookieJar,
     Extension(policy): Extension<AuthCookies>,
-    Query(ConsentQuery { txn }): Query<ConsentQuery>,
-) -> Result<Json<ConsentDetailsResponse>, ApiError> {
+    WithRejection(Query(ConsentQuery { txn }), _): WithRejection<Query<ConsentQuery>, ApiError>,
+) -> Result<Json<ConsentDetails>, ApiError> {
     let txn_id = txn
         .parse::<Uuid>()
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Invalid authorization request"))?;
@@ -92,22 +146,9 @@ async fn get_oauth_consent(
             CanopyOAuthSubject::new(session.tenant_id(), session.user_id()),
             session.token_id(),
         )
-        .await
-        .map_err(convert_consent_error)?;
+        .await?;
 
-    Ok(Json(ConsentDetailsResponse {
-        transaction_id: value.transaction_id.to_string(),
-        client_id: value.client_id,
-        client_name: value.client_name,
-        client_host: value.client_host,
-        redirect_host: value.redirect_host,
-        redirect_is_loopback: value.redirect_is_loopback,
-        resource: value.resource,
-        scopes: value.scopes,
-        tenant_slug: value.tenant_slug,
-        user_display_name: value.user_display_name,
-        user_email: value.user_email,
-    }))
+    Ok(Json(value.into()))
 }
 
 /// Approve or deny a pending authorization and clear its binding cookie.
@@ -121,14 +162,13 @@ async fn get_oauth_consent(
     responses(
         (status = 200, description = "Optional client redirect", body = ConsentDecisionResponse,
             headers(("Set-Cookie" = String, description = "Clear the authorization binding cookie"))),
-        (status = 400, description = "Invalid authorization request or missing binding cookie",
-            content((ErrorResponse = "application/json"), (String = "text/plain"))),
+        (status = 400, description = "Invalid authorization request or missing binding cookie", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
         (status = 403, description = "Access denied", body = ErrorResponse),
         (status = 409, description = "Session changed", body = ErrorResponse),
-        (status = 413, description = "Body too large", body = String, content_type = "text/plain"),
-        (status = 415, description = "Expected JSON", body = String, content_type = "text/plain"),
-        (status = 422, description = "Invalid request fields", body = String, content_type = "text/plain"),
+        (status = 413, description = "Body too large", body = ErrorResponse),
+        (status = 415, description = "Expected JSON", body = ErrorResponse),
+        (status = 422, description = "Invalid request fields", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
@@ -138,7 +178,10 @@ async fn submit_oauth_consent(
     Extension(oauth): Extension<Arc<OAuthConsentService>>,
     cookies: CookieJar,
     Extension(policy): Extension<AuthCookies>,
-    Json(ConsentDecision { txn, approved }): Json<ConsentDecision>,
+    WithRejection(Json(ConsentDecision { txn, approved }), _): WithRejection<
+        Json<ConsentDecision>,
+        ApiError,
+    >,
 ) -> Result<impl IntoResponse, ApiError> {
     let txn_id = txn
         .parse::<Uuid>()
@@ -156,7 +199,7 @@ async fn submit_oauth_consent(
             )
         })?;
 
-    let redirect_url = if approved {
+    let redirect = if approved {
         let redirect = oauth
             .approve_authorization(
                 txn_id,
@@ -164,15 +207,11 @@ async fn submit_oauth_consent(
                 CanopyOAuthSubject::new(session.tenant_id(), session.user_id()),
                 session.token_id(),
             )
-            .await
-            .map_err(convert_consent_error)?;
+            .await?;
 
-        Some(redirect.location)
+        Some(redirect)
     } else {
-        oauth
-            .deny_authorization(txn_id, browser_binding)
-            .await
-            .map_err(convert_consent_error)?;
+        oauth.deny_authorization(txn_id, browser_binding).await?;
 
         None
     };
@@ -188,28 +227,32 @@ async fn submit_oauth_consent(
 
     Ok((
         cookies.add(clear_cookie),
-        Json(ConsentDecisionResponse { redirect_url }),
+        Json(ConsentDecisionResponse::from(redirect)),
     ))
 }
 
-fn convert_consent_error(error: OAuthConsentError) -> ApiError {
-    let (status, message) = match error {
-        OAuthConsentError::InvalidTransaction => (
-            StatusCode::BAD_REQUEST,
-            "Authorization request is invalid or expired",
-        ),
-        OAuthConsentError::SessionChanged => (
-            StatusCode::CONFLICT,
-            "Your signed-in session changed; reload the page to review consent again",
-        ),
-        OAuthConsentError::AccountUnavailable => (StatusCode::FORBIDDEN, "Account is not active"),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Unable to process authorization request",
-        ),
-    };
+impl From<OAuthConsentError> for ApiError {
+    fn from(error: OAuthConsentError) -> Self {
+        let (status, message) = match error {
+            OAuthConsentError::InvalidTransaction => (
+                StatusCode::BAD_REQUEST,
+                "Authorization request is invalid or expired",
+            ),
+            OAuthConsentError::SessionChanged => (
+                StatusCode::CONFLICT,
+                "Your signed-in session changed; reload the page to review consent again",
+            ),
+            OAuthConsentError::AccountUnavailable => {
+                (StatusCode::FORBIDDEN, "Account is not active")
+            }
+            _ => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Unable to process authorization request",
+            ),
+        };
 
-    ApiError::new(status, message)
+        Self::new(status, message)
+    }
 }
 
 const MAX_CONCURRENT_AUTHORIZATIONS: usize = 32;

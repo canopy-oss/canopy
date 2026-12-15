@@ -11,7 +11,7 @@ pub use canopy_server_repositories::users::UserRole;
 mod tests;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PublicUserProfile {
+pub struct UserProfile {
     pub user_id: UserId,
     pub role: UserRole,
     pub display_name: String,
@@ -20,7 +20,7 @@ pub struct PublicUserProfile {
     pub avatar_url: Option<String>,
 }
 
-impl From<User> for PublicUserProfile {
+impl From<User> for UserProfile {
     fn from(user: User) -> Self {
         Self {
             user_id: user.id,
@@ -52,12 +52,12 @@ impl UserService {
         Self { user_repository }
     }
 
-    /// Read only the authenticated user's current public profile within the verified tenant.
-    pub async fn get_public_profile(
+    /// Read only the authenticated user's current profile within the verified tenant.
+    pub async fn get_profile(
         &self,
         tenant_id: TenantId,
         user_id: UserId,
-    ) -> Result<PublicUserProfile, UserServiceError> {
+    ) -> Result<UserProfile, UserServiceError> {
         let user = self
             .user_repository
             .get(tenant_id, user_id)

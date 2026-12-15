@@ -5,8 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use axum_extra::extract::cookie::CookieJar;
-use canopy_protocol::api::{ErrorResponse, LoginResponse};
+use axum_extra::extract::{WithRejection, cookie::CookieJar};
 use canopy_services::authn::AuthenticationService;
 use std::sync::Arc;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -15,13 +14,30 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use self::cookies::AuthCookies;
 use self::http::{CallbackHttpRequest, CallbackHttpResponse, CallbackQuery, LoginHttpResponse};
 use super::{
-    ApiError,
+    ApiError, ErrorResponse,
     extractors::origin::{RequestOrigins, VerifiedOrigin},
     no_store,
 };
 
 pub(crate) mod cookies;
 mod http;
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+struct LoginResponse {
+    authorization_url: String,
+    /// RFC 3339 timestamp for the pending login's expiry.
+    #[schema(format = "date-time")]
+    expires_at: String,
+}
+
+impl From<canopy_services::authn::TenantLogin> for LoginResponse {
+    fn from(value: canopy_services::authn::TenantLogin) -> Self {
+        Self {
+            authorization_url: value.authorization_url.into(),
+            expires_at: value.expires_at.to_rfc3339(),
+        }
+    }
+}
 
 #[derive(serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -74,8 +90,7 @@ async fn oidc_callback(
     responses(
         (status = 200, description = "Identity provider redirect URL and expiration", body = LoginResponse,
             headers(("Set-Cookie" = String, description = "Set the login binding cookie"))),
-        (status = 400, description = "Invalid tenant or return path",
-            content((ErrorResponse = "application/json"), (String = "text/plain"))),
+        (status = 400, description = "Invalid tenant or return path", body = ErrorResponse),
         (status = 403, description = "Access denied", body = ErrorResponse),
         (status = 404, description = "Tenant not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
@@ -86,7 +101,7 @@ async fn login_tenant(
     _: VerifiedOrigin,
     Extension(auth): Extension<Arc<AuthenticationService>>,
     Extension(policy): Extension<AuthCookies>,
-    Query(query): Query<LoginQuery>,
+    WithRejection(Query(query), _): WithRejection<Query<LoginQuery>, ApiError>,
 ) -> Result<impl IntoResponse, ApiError> {
     let login = auth
         .login_tenant_with_return_path(&query.tenant_slug, query.return_path.as_deref())

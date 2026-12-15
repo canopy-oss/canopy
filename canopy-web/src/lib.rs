@@ -1,4 +1,3 @@
-mod api;
 mod component;
 mod host_bridge;
 
@@ -17,5 +16,15 @@ enum Route {
 
 #[component]
 pub fn App() -> Element {
+    let origin = web_sys::window()
+        .expect("app must be launched from a valid window")
+        .location()
+        .origin()
+        .expect("window must have an origin");
+    let client = canopy_api_client::Client::new(&origin)
+        .expect("failed to initialize the browser HTTP client");
+
+    use_context_provider(|| client);
+
     rsx! { Router::<Route> {} }
 }

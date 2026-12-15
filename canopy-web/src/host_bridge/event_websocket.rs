@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use crate::api::ApiError;
 use anyhow::anyhow;
 use backon::{ExponentialBuilder, Retryable};
+use canopy_api_client::{Client, Error};
 use canopy_host_bridge::{EventBusError, OutboundConnection, PluginHostBridge};
 use canopy_protocol::events::{ClientMessage, EventStreamError, ServerMessage};
 use futures_util::{SinkExt, StreamExt, future};
@@ -66,7 +66,7 @@ pub(crate) enum EventStreamLoopError {
     #[error("invalid websocket configuration")]
     InvalidWebsocketConfiguration,
     #[error("failed to verify session before opening event stream: {0}")]
-    BootstrapFailed(#[from] ApiError),
+    BootstrapFailed(#[from] Error<canopy_api_client::types::ErrorResponse>),
     #[error("event bus produced an error: {0}")]
     EventBusError(#[from] EventBusError),
 }
@@ -75,9 +75,11 @@ impl EventStreamLoopError {
     fn retryable(&self) -> bool {
         match self {
             Self::InvalidWebsocketConfiguration => false,
-            Self::BootstrapFailed(error) => {
-                !matches!(error, ApiError::Unauthorized | ApiError::TenantMissingSetup)
-            }
+            Self::BootstrapFailed(error) => !matches!(
+                error,
+                Error::ErrorResponse(response)
+                    if response.status() == 401 || response.status() == 409
+            ),
             Self::EventBusError(EventBusError::AlreadyConnected) => false,
             Self::EventBusError(EventBusError::Stream(_)) => true,
         }
@@ -106,11 +108,12 @@ fn encode_message(message: ClientMessage) -> Result<Message, EventStreamError> {
 /// Maintains the authenticated event WebSocket connection and bridges it into [`PluginHostBridge`].
 pub struct WebsocketEventStream {
     url: WebsocketUrl,
+    client: Client,
 }
 
 impl WebsocketEventStream {
-    pub fn new(url: WebsocketUrl) -> Self {
-        Self { url }
+    pub fn new(url: WebsocketUrl, client: Client) -> Self {
+        Self { url, client }
     }
 
     /// Runs the reconnect loop until a fatal or unauthorized error occurs.
@@ -120,7 +123,7 @@ impl WebsocketEventStream {
     {
         loop {
             let result = (|| async {
-                crate::api::client_bootstrap().await?;
+                self.client.client_bootstrap().await?;
 
                 let Ok(socket) = WebSocket::open(self.url.as_str()) else {
                     return Err(EventStreamLoopError::InvalidWebsocketConfiguration);

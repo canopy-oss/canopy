@@ -1,52 +1,56 @@
 use std::pin::pin;
 
+use canopy_api_client::types;
 use canopy_host_bridge::PluginHostBridge;
 use canopy_plugin::PluginInstance;
 use dioxus::prelude::*;
 use futures_util::future;
 
-use crate::api::ApiError;
 use crate::host_bridge::{
     EventStreamLoopError, OutboundHostConnection, PluginHostBridgeConnection, WebsocketEventStream,
     WebsocketUrl,
 };
-
-use canopy_protocol::api::RootPluginResponse;
+use canopy_api_client::Error;
 
 #[component]
 pub fn CanopyHost(
-    root_plugin: RootPluginResponse,
+    root_plugin: types::PluginInstance,
     mut session_expired: SyncSignal<bool>,
-    on_bootstrap_error: EventHandler<ApiError>,
 ) -> Element {
+    let client = use_context::<canopy_api_client::Client>();
     let mut mounted = use_signal(|| false);
 
-    use_future(move || async move {
-        let window = web_sys::window().expect("app must be launched from a valid window");
-        let url = WebsocketUrl::try_from(&window).expect("valid event websocket url");
-        let bridge = PluginHostBridge::new(OutboundHostConnection::new(session_expired));
+    use_future(move || {
+        let client = client.clone();
 
-        let inbound_connection = PluginHostBridgeConnection::listen(window)
-            .expect("failed to initialize plugin host bridge connection");
+        async move {
+            let window = web_sys::window().expect("app must be launched from a valid window");
+            let url = WebsocketUrl::try_from(&window).expect("valid event websocket url");
+            let bridge = PluginHostBridge::new(OutboundHostConnection::new(session_expired));
 
-        mounted.set(true);
+            let inbound_connection = PluginHostBridgeConnection::listen(window)
+                .expect("failed to initialize plugin host bridge connection");
 
-        let event_stream = WebsocketEventStream::new(url);
-        let rpc = pin!(bridge.serve_connection(inbound_connection));
-        let events = pin!(event_stream.run(&bridge));
+            mounted.set(true);
 
-        match future::select(rpc, events).await {
-            future::Either::Right((EventStreamLoopError::BootstrapFailed(error), _)) => {
-                on_bootstrap_error.call(error);
+            let event_stream = WebsocketEventStream::new(url, client.clone());
+            let rpc = pin!(bridge.serve_connection(inbound_connection));
+            let events = pin!(event_stream.run(&bridge));
+
+            match future::select(rpc, events).await {
+                future::Either::Right((
+                    EventStreamLoopError::BootstrapFailed(Error::ErrorResponse(response)),
+                    _,
+                )) if response.status() == 409 => {}
+                _ => session_expired.set(true),
             }
-            _ => session_expired.set(true),
         }
     });
 
     if mounted() {
         return rsx! {
             PluginInstance {
-                instance_id: root_plugin.instance_id,
+                instance_id: root_plugin.instance_id.to_string(),
                 name: root_plugin.name,
                 version: root_plugin.version,
                 id: "canopy-root-plugin",

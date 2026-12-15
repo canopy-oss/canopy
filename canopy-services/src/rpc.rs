@@ -1,7 +1,7 @@
 use std::{num::NonZeroUsize, sync::Arc};
 
 use async_trait::async_trait;
-use canopy_plugin_cache::{PluginIdentity, PluginName, PluginVersion};
+use canopy_plugin_cache::PluginIdentity;
 use canopy_protocol::{
     ChildPage, ChildQuery, CompositeKey, JsonObject, NewPluginInstance, ObjectPage,
     PluginApiManifest,
@@ -34,9 +34,7 @@ const DEFAULT_MANIFEST_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unw
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DescribedPluginInstance {
-    pub instance_id: PluginInstanceId,
-    pub name: PluginName,
-    pub version: PluginVersion,
+    pub plugin: PluginDescription,
     #[serde(flatten)]
     pub manifest: Arc<PluginApiManifest>,
 }
@@ -318,9 +316,7 @@ impl PluginService {
         let manifest = self.describe_plugin(&instance.identity).await?;
 
         Ok(DescribedPluginInstance {
-            instance_id: instance.id,
-            name: instance.identity.name,
-            version: instance.identity.version,
+            plugin: instance.into(),
             manifest,
         })
     }

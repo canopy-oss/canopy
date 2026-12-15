@@ -1,9 +1,9 @@
+use canopy_api_client::Error;
 use dioxus::prelude::*;
-
-use crate::api::login_tenant;
 
 #[component]
 pub fn LoginForm(return_path: Option<String>) -> Element {
+    let client = use_context::<canopy_api_client::Client>();
     let mut tenant_slug = use_signal(|| "acme".to_owned());
     let mut error = use_signal(|| None::<String>);
     let mut submitting = use_signal(|| false);
@@ -14,16 +14,22 @@ pub fn LoginForm(return_path: Option<String>) -> Element {
                 onsubmit: move |event| {
                     event.prevent_default();
                     let return_path = return_path.clone();
+                    let client = client.clone();
+
                     async move {
                         submitting.set(true);
                         error.set(None);
-                        match login_tenant(tenant_slug(), return_path).await {
+                        match client.login_tenant(return_path.as_deref(), &tenant_slug()).await {
                             Ok(login) => {
+                                let login = login.into_inner();
                                 if let Some(window) = web_sys::window()
                                     && let Err(navigation_error) = window.location().set_href(&login.authorization_url)
                                 {
                                     error.set(Some(format!("Unable to open identity provider: {navigation_error:?}")));
                                 }
+                            }
+                            Err(Error::ErrorResponse(login_error)) => {
+                                error.set(Some(login_error.message.clone()));
                             }
                             Err(login_error) => error.set(Some(login_error.to_string())),
                         }

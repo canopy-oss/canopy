@@ -535,7 +535,7 @@ async fn protected_resource_metadata_and_authenticated_tools_work_with_mocks() {
     )
     .unwrap();
 
-    assert_eq!(describe_payload["name"], "canopy/workspace");
+    assert_eq!(describe_payload["plugin"], discover_payload["root_plugin"]);
     assert_eq!(describe_payload["methods"][0]["name"], "echo");
 
     let invoke_call = serde_json::json!({

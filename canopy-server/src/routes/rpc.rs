@@ -8,15 +8,48 @@ use axum::{
     routing::get,
 };
 use canopy_protocol::{
-    PluginInstanceId,
+    PluginApiManifest, PluginInstanceId,
     rpc::{RPC_MESSAGE_HEADER, RPC_STATUS_HEADER, RpcRequest},
 };
-use canopy_services::rpc::{DescribedPluginInstance, PluginService, PluginServiceError};
+use canopy_services::rpc::{PluginService, PluginServiceError};
 use serde::Serialize;
 use serde_json::Value;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::extractors::session::AuthenticatedSession;
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub(super) struct PluginInstance {
+    instance_id: uuid::Uuid,
+    name: String,
+    version: String,
+}
+
+impl From<canopy_services::rpc::PluginDescription> for PluginInstance {
+    fn from(value: canopy_services::rpc::PluginDescription) -> Self {
+        Self {
+            instance_id: value.instance_id.into(),
+            name: value.name.to_string(),
+            version: value.version.to_string(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DescribedPluginInstance {
+    plugin: PluginInstance,
+    #[serde(flatten)]
+    manifest: Arc<PluginApiManifest>,
+}
+
+impl From<canopy_services::rpc::DescribedPluginInstance> for DescribedPluginInstance {
+    fn from(value: canopy_services::rpc::DescribedPluginInstance) -> Self {
+        Self {
+            plugin: value.plugin.into(),
+            manifest: value.manifest,
+        }
+    }
+}
 
 /// Successful RPC HTTP response wrapping a JSON payload with `x-rpc-status: 0`.
 pub struct RpcResponseBody<T>(pub T);
@@ -57,7 +90,7 @@ async fn handle_describe(
         .describe_instance(session.tenant_id(), session.user_id(), instance_id)
         .await?;
 
-    Ok(Json(described))
+    Ok(Json(described.into()))
 }
 
 async fn handle_rpc(

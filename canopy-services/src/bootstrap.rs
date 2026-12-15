@@ -7,12 +7,12 @@ use canopy_server_repositories::{
 };
 use futures::future::OptionFuture;
 
-use crate::{rpc::PluginDescription, tenant::PublicTenantInfo, user::PublicUserProfile};
+use crate::{rpc::PluginDescription, tenant::TenantInfo, user::UserProfile};
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ClientBootstrap {
-    pub user_profile: PublicUserProfile,
-    pub tenant_info: PublicTenantInfo,
+    pub user_profile: UserProfile,
+    pub tenant_info: TenantInfo,
     pub root_plugin: PluginDescription,
 }
 

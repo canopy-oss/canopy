@@ -45,12 +45,12 @@ impl From<AuthorizationError> for TenantServiceError {
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct PublicTenantInfo {
+pub struct TenantInfo {
     pub id: TenantId,
     pub slug: TenantSlug,
 }
 
-impl From<Tenant> for PublicTenantInfo {
+impl From<Tenant> for TenantInfo {
     fn from(value: Tenant) -> Self {
         Self {
             id: value.id,
@@ -92,10 +92,7 @@ impl TenantService {
     }
 
     /// Reads the authenticated user's tenant public info.
-    pub async fn tenant_info(
-        &self,
-        tenant_id: TenantId,
-    ) -> Result<PublicTenantInfo, TenantServiceError> {
+    pub async fn tenant_info(&self, tenant_id: TenantId) -> Result<TenantInfo, TenantServiceError> {
         let tenant = self
             .tenant_repository
             .get(tenant_id)

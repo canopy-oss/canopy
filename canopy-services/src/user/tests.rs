@@ -26,20 +26,19 @@ fn user() -> User {
 async fn reads_only_the_requested_user_within_the_verified_tenant() {
     let tenant_id = Uuid::from_u128(1).into();
     let mut repository = MockUserRepository::new();
+
     repository
         .expect_get()
         .with(eq(tenant_id), eq(user().id))
         .once()
         .return_once(|_, _| Ok(Some(user())));
+
     let service = UserService::new(Arc::new(repository));
-    let profile = service
-        .get_public_profile(tenant_id, user().id)
-        .await
-        .unwrap();
+    let profile = service.get_profile(tenant_id, user().id).await.unwrap();
 
     assert_eq!(
         profile,
-        PublicUserProfile {
+        UserProfile {
             user_id: user().id,
             role: user().role,
             display_name: "Alice".into(),
@@ -54,15 +53,18 @@ async fn reads_only_the_requested_user_within_the_verified_tenant() {
 async fn missing_and_inactive_users_do_not_return_profiles() {
     for inactive in [false, true] {
         let mut repository = MockUserRepository::new();
+
         repository.expect_get().once().return_once(move |_, _| {
             let mut user = user();
             user.status = UserStatus::Inactive;
 
             Ok(inactive.then_some(user))
         });
+
         let service = UserService::new(Arc::new(repository));
+
         let result = service
-            .get_public_profile(Uuid::from_u128(1).into(), user().id)
+            .get_profile(Uuid::from_u128(1).into(), user().id)
             .await;
 
         if inactive {
@@ -76,16 +78,18 @@ async fn missing_and_inactive_users_do_not_return_profiles() {
 #[tokio::test]
 async fn repository_failures_propagate_without_a_profile() {
     let mut repository = MockUserRepository::new();
+
     repository.expect_get().once().return_once(|_, _| {
         Err(UserRepositoryError::EngineError(
             std::io::Error::other("database unavailable").into(),
         ))
     });
+
     let service = UserService::new(Arc::new(repository));
 
     assert!(matches!(
         service
-            .get_public_profile(Uuid::from_u128(1).into(), user().id)
+            .get_profile(Uuid::from_u128(1).into(), user().id)
             .await,
         Err(UserServiceError::Repository(_))
     ));

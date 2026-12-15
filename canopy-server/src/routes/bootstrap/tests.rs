@@ -1,5 +1,6 @@
 use axum::http::header;
 use axum::{Router, body::Body, http::Request};
+use canopy_api_client::types;
 use canopy_server_repositories::{
     plugin::{MockPluginRepository, PluginInstance, PluginInstanceId},
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantId},
@@ -98,21 +99,19 @@ async fn bootstrap_uses_the_signed_in_tenant() {
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
 
     let body = response.into_body().collect().await.unwrap().to_bytes();
-    let bootstrap: ClientBootstrapResponse = serde_json::from_slice(&body).unwrap();
+    let bootstrap: types::ClientBootstrap = serde_json::from_slice(&body).unwrap();
 
     assert_eq!(bootstrap.user_profile.display_name, "Alice Example");
+    assert!(bootstrap.user_profile.avatar_url.is_none());
 
-    assert_eq!(
-        bootstrap.user_profile.role,
-        canopy_protocol::api::Role::Owner
-    );
+    assert_eq!(bootstrap.user_profile.role, types::UserRole::Owner);
 
     assert_eq!(bootstrap.tenant_info.slug, "test-tenant");
 
     assert_eq!(
         bootstrap.root_plugin,
-        RootPluginResponse {
-            instance_id: root.to_string(),
+        types::PluginInstance {
+            instance_id: root.into(),
             name: "example/tasks".into(),
             version: "2.0.0".into(),
         },
@@ -137,7 +136,7 @@ async fn bootstrap_without_a_root_plugin_returns_conflict() {
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
 
     let body = response.into_body().collect().await.unwrap().to_bytes();
-    let error: ErrorResponse = serde_json::from_slice(&body).unwrap();
+    let error: types::ErrorResponse = serde_json::from_slice(&body).unwrap();
 
     assert_eq!(error.code, 409);
     assert_eq!(error.message, "tenant has not yet been configured");
@@ -158,7 +157,7 @@ async fn anonymous_bootstrap_returns_json() {
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
 
     let body = response.into_body().collect().await.unwrap().to_bytes();
-    let error: canopy_protocol::api::ErrorResponse = serde_json::from_slice(&body).unwrap();
+    let error: types::ErrorResponse = serde_json::from_slice(&body).unwrap();
 
     assert_eq!(error.code, 401);
     assert_eq!(error.message, "Authentication is required");

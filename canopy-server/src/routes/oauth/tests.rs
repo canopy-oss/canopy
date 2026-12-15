@@ -5,6 +5,7 @@ use axum::{
     body::Body,
     http::{Request, StatusCode, header},
 };
+use canopy_api_client::types::{ConsentDecision, ConsentDecisionResponse};
 use canopy_server_repositories::{tenant::MockTenantRepository, users::MockUserRepository};
 use canopy_server_repositories_seaorm::{
     SeaOrmOAuthRepository, SeaOrmPendingOAuthAuthorizationRepository, connect, migrate,
@@ -20,7 +21,6 @@ use crate::routes::auth::cookies::AuthCookies;
 
 use super::{RequestOrigins, consent_router, router};
 use crate::routes::extractors::session::tests::{claims, token, verifier};
-use canopy_protocol::api::{ConsentDecision, ConsentDecisionResponse};
 
 const ORIGIN: &str = "https://canopy.example.com";
 const CLIENT_ID: &str = "https://client.example.com/oauth/client.json";
@@ -194,7 +194,7 @@ async fn denial_requires_same_origin_and_clears_the_binding_cookie() {
         .unwrap();
 
     let decision = ConsentDecision {
-        txn: txn.to_owned(),
+        txn: txn.parse().unwrap(),
         approved: false,
     };
 
@@ -227,7 +227,11 @@ async fn denial_requires_same_origin_and_clears_the_binding_cookie() {
     assert!(cleared.contains("Max-Age=0"));
 
     let body = denied.into_body().collect().await.unwrap().to_bytes();
-    let decision: ConsentDecisionResponse = serde_json::from_slice(&body).unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(body, serde_json::json!({}));
+
+    let decision: ConsentDecisionResponse = serde_json::from_value(body).unwrap();
 
     assert!(decision.redirect_url.is_none());
 }

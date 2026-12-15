@@ -1,9 +1,51 @@
-use super::{ApiError, extractors::session::AuthenticatedSession, no_store};
+use super::{ApiError, ErrorResponse, extractors::session::AuthenticatedSession, no_store};
 use axum::{Extension, Json, http::StatusCode};
-use canopy_protocol::api::{CurrentUserResponse, ErrorResponse, Role};
-use canopy_services::user::{PublicUserProfile, UserRole, UserService, UserServiceError};
+use canopy_services::user::{UserService, UserServiceError};
 use std::sync::Arc;
 use utoipa_axum::{router::OpenApiRouter, routes};
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum UserRole {
+    Member,
+    Admin,
+    Owner,
+}
+
+impl From<canopy_services::user::UserRole> for UserRole {
+    fn from(value: canopy_services::user::UserRole) -> Self {
+        match value {
+            canopy_services::user::UserRole::Member => Self::Member,
+            canopy_services::user::UserRole::Admin => Self::Admin,
+            canopy_services::user::UserRole::Owner => Self::Owner,
+        }
+    }
+}
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub(super) struct UserProfile {
+    user_id: uuid::Uuid,
+    role: UserRole,
+    display_name: String,
+    email: String,
+    email_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    avatar_url: Option<String>,
+}
+
+impl From<canopy_services::user::UserProfile> for UserProfile {
+    fn from(value: canopy_services::user::UserProfile) -> Self {
+        Self {
+            user_id: value.user_id.into(),
+            role: value.role.into(),
+            display_name: value.display_name,
+            email: value.email,
+            email_verified: value.email_verified,
+            avatar_url: value.avatar_url,
+        }
+    }
+}
 
 pub fn router() -> OpenApiRouter {
     no_store(OpenApiRouter::default().routes(routes!(me)))
@@ -17,7 +59,7 @@ pub fn router() -> OpenApiRouter {
     operation_id = "me",
     security(("session" = []), ("bearer" = [])),
     responses(
-        (status = 200, description = "Public user profile", body = CurrentUserResponse),
+        (status = 200, description = "User profile", body = UserProfile),
         (status = 401, description = "Authentication required", body = ErrorResponse),
         (status = 403, description = "Access denied", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
@@ -26,27 +68,12 @@ pub fn router() -> OpenApiRouter {
 async fn me(
     session: AuthenticatedSession,
     Extension(users): Extension<Arc<UserService>>,
-) -> Result<Json<CurrentUserResponse>, ApiError> {
+) -> Result<Json<UserProfile>, ApiError> {
     let profile = users
-        .get_public_profile(session.tenant_id(), session.user_id())
+        .get_profile(session.tenant_id(), session.user_id())
         .await?;
 
-    Ok(Json(public_profile(profile)))
-}
-
-pub(super) fn public_profile(profile: PublicUserProfile) -> CurrentUserResponse {
-    CurrentUserResponse {
-        user_id: profile.user_id.to_string(),
-        role: match profile.role {
-            UserRole::Member => Role::Member,
-            UserRole::Admin => Role::Admin,
-            UserRole::Owner => Role::Owner,
-        },
-        display_name: profile.display_name,
-        email: profile.email,
-        email_verified: profile.email_verified,
-        avatar_url: profile.avatar_url,
-    }
+    Ok(Json(profile.into()))
 }
 
 impl From<UserServiceError> for ApiError {

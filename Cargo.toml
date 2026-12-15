@@ -3,6 +3,7 @@ resolver = "3"
 
 members = [
     "canopy-web",
+    "canopy-api-client",
     "canopy-server",
     "canopy-cli",
     "canopy-mcp-server",

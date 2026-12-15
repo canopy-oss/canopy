@@ -320,4 +320,10 @@ async fn create_group_rejects_unknown_fields() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let error: canopy_api_client::types::ErrorResponse = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(error.code, 422);
+    assert_eq!(error.message, "Invalid request fields");
 }

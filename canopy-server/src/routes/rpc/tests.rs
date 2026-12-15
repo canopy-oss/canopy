@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
 };
 use canopy_protocol::{
-    MethodDescriptor, ParameterSchema, PluginApiManifest,
+    MethodDescriptor, ParameterSchema,
     rpc::{PluginStatus, RpcCode},
 };
 use canopy_server_event_bus::MockEventBus;
@@ -451,6 +451,7 @@ async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
+
     assert_eq!(
         response.headers().get(header::CACHE_CONTROL).unwrap(),
         "no-store"
@@ -459,9 +460,13 @@ async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
     let body: Value =
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
 
-    assert_eq!(body["instance_id"], instance_id.to_string());
-    assert_eq!(body["name"], "example/plugin");
-    assert_eq!(body["version"], "1.0.0");
+    let plugin: canopy_api_client::types::PluginInstance =
+        serde_json::from_value(body["plugin"].clone()).unwrap();
+
+    assert_eq!(plugin.instance_id, instance_id);
+    assert_eq!(plugin.name, "example/plugin");
+    assert_eq!(plugin.version, "1.0.0");
+    assert!(body.get("instance_id").is_none());
     assert_eq!(body["description"], "Async test fixture plugin");
     assert_eq!(body["methods"][0]["name"], "echo");
 }

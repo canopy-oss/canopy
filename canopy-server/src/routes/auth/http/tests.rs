@@ -29,10 +29,11 @@ fn login_conversion_exposes_only_public_json_and_protects_the_binding_cookie() {
             "expires_at": "2026-10-30T12:10:00+00:00"
         })
     );
-    assert_eq!(
-        serde_json::from_value::<LoginResponse>(body).unwrap(),
-        response.body
-    );
+
+    let parsed: canopy_api_client::types::LoginResponse = serde_json::from_value(body).unwrap();
+
+    assert_eq!(parsed.authorization_url, response.body.authorization_url);
+    assert_eq!(parsed.expires_at, login().expires_at);
 
     let cookie = Cookie::parse(response.cookie.to_str().unwrap()).unwrap();
 

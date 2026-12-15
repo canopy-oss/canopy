@@ -2,11 +2,13 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    extract::FromRef,
+    extract::{
+        FromRef,
+        rejection::{JsonRejection, PathRejection, QueryRejection},
+    },
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use canopy_protocol::api::ErrorResponse;
 use canopy_services::{health::HealthCheckService, tenant::TenantService};
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa_axum::router::OpenApiRouter;
@@ -39,6 +41,12 @@ pub(crate) fn api() -> OpenApiRouter<ApiState> {
         .merge(oauth::consent_router())
 }
 
+#[derive(Debug, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+struct ErrorResponse {
+    code: u16,
+    message: String,
+}
+
 #[derive(Debug)]
 pub(crate) struct ApiError {
     status: StatusCode,
@@ -48,6 +56,31 @@ pub(crate) struct ApiError {
 impl ApiError {
     fn new(status: StatusCode, message: &'static str) -> Self {
         Self { status, message }
+    }
+}
+
+impl From<QueryRejection> for ApiError {
+    fn from(error: QueryRejection) -> Self {
+        Self::new(error.status(), "Invalid query parameters")
+    }
+}
+
+impl From<PathRejection> for ApiError {
+    fn from(error: PathRejection) -> Self {
+        Self::new(error.status(), "Invalid path parameters")
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(error: JsonRejection) -> Self {
+        let message = match error.status() {
+            StatusCode::PAYLOAD_TOO_LARGE => "Body too large",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => "Expected JSON",
+            StatusCode::UNPROCESSABLE_ENTITY => "Invalid request fields",
+            _ => "Invalid JSON",
+        };
+
+        Self::new(error.status(), message)
     }
 }
 

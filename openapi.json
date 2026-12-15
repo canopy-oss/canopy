@@ -56,11 +56,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
               }
             }
           },
@@ -120,7 +115,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ClientBootstrapResponse"
+                  "$ref": "#/components/schemas/ClientBootstrap"
                 }
               }
             }
@@ -197,9 +192,9 @@
           "403": {
             "description": "Tenant management role required",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -207,9 +202,9 @@
           "500": {
             "description": "Internal server error",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -254,9 +249,9 @@
           "400": {
             "description": "Invalid request",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -274,9 +269,9 @@
           "403": {
             "description": "Tenant management role required",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -284,9 +279,9 @@
           "404": {
             "description": "Not found",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -294,9 +289,9 @@
           "409": {
             "description": "Tenant update conflicted",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -304,9 +299,9 @@
           "413": {
             "description": "Body too large",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -314,9 +309,9 @@
           "415": {
             "description": "Expected JSON",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -324,9 +319,9 @@
           "422": {
             "description": "Invalid request fields",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -334,9 +329,9 @@
           "500": {
             "description": "Internal server error",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -385,9 +380,9 @@
           "400": {
             "description": "Invalid request",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -405,9 +400,9 @@
           "403": {
             "description": "Tenant management role required",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -415,9 +410,9 @@
           "404": {
             "description": "Not found",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -425,9 +420,9 @@
           "500": {
             "description": "Internal server error",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -484,9 +479,9 @@
           "400": {
             "description": "Invalid request",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -504,9 +499,9 @@
           "403": {
             "description": "Tenant management role required",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -514,9 +509,9 @@
           "404": {
             "description": "Not found",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -524,9 +519,9 @@
           "409": {
             "description": "Tenant update conflicted",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -534,9 +529,9 @@
           "413": {
             "description": "Body too large",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -544,9 +539,9 @@
           "415": {
             "description": "Expected JSON",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -554,9 +549,9 @@
           "422": {
             "description": "Invalid request fields",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -564,9 +559,9 @@
           "500": {
             "description": "Internal server error",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -606,9 +601,9 @@
           "400": {
             "description": "Invalid request",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -626,9 +621,9 @@
           "403": {
             "description": "Tenant management role required",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -636,9 +631,9 @@
           "404": {
             "description": "Not found",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -646,9 +641,9 @@
           "409": {
             "description": "Tenant update conflicted",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -656,9 +651,9 @@
           "500": {
             "description": "Internal server error",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -719,7 +714,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConsentDetailsResponse"
+                  "$ref": "#/components/schemas/ConsentDetails"
                 }
               }
             }
@@ -730,11 +725,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
-                }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
                 }
               }
             }
@@ -833,11 +823,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
               }
             }
           },
@@ -874,9 +859,9 @@
           "413": {
             "description": "Body too large",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -884,9 +869,9 @@
           "415": {
             "description": "Expected JSON",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -894,9 +879,9 @@
           "422": {
             "description": "Invalid request fields",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -931,11 +916,11 @@
         "operationId": "me",
         "responses": {
           "200": {
-            "description": "Public user profile",
+            "description": "User profile",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CurrentUserResponse"
+                  "$ref": "#/components/schemas/UserProfile"
                 }
               }
             }
@@ -984,7 +969,7 @@
   },
   "components": {
     "schemas": {
-      "ClientBootstrapResponse": {
+      "ClientBootstrap": {
         "type": "object",
         "required": [
           "user_profile",
@@ -993,13 +978,13 @@
         ],
         "properties": {
           "root_plugin": {
-            "$ref": "#/components/schemas/RootPluginResponse"
+            "$ref": "#/components/schemas/PluginInstance"
           },
           "tenant_info": {
-            "$ref": "#/components/schemas/TenantResponse"
+            "$ref": "#/components/schemas/TenantInfo"
           },
           "user_profile": {
-            "$ref": "#/components/schemas/CurrentUserResponse"
+            "$ref": "#/components/schemas/UserProfile"
           }
         }
       },
@@ -1023,14 +1008,11 @@
         "type": "object",
         "properties": {
           "redirect_url": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           }
         }
       },
-      "ConsentDetailsResponse": {
+      "ConsentDetails": {
         "type": "object",
         "required": [
           "transaction_id",
@@ -1082,40 +1064,6 @@
           },
           "user_email": {
             "type": "string"
-          }
-        }
-      },
-      "CurrentUserResponse": {
-        "type": "object",
-        "required": [
-          "user_id",
-          "role",
-          "display_name",
-          "email",
-          "email_verified"
-        ],
-        "properties": {
-          "avatar_url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "display_name": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string"
-          },
-          "email_verified": {
-            "type": "boolean"
-          },
-          "role": {
-            "$ref": "#/components/schemas/Role"
-          },
-          "user_id": {
-            "type": "string",
-            "format": "uuid"
           }
         }
       },
@@ -1202,15 +1150,7 @@
           }
         }
       },
-      "Role": {
-        "type": "string",
-        "enum": [
-          "member",
-          "admin",
-          "owner"
-        ]
-      },
-      "RootPluginResponse": {
+      "PluginInstance": {
         "type": "object",
         "required": [
           "instance_id",
@@ -1250,7 +1190,7 @@
         },
         "additionalProperties": false
       },
-      "TenantResponse": {
+      "TenantInfo": {
         "type": "object",
         "required": [
           "id",
@@ -1265,6 +1205,45 @@
             "type": "string"
           }
         }
+      },
+      "UserProfile": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "role",
+          "display_name",
+          "email",
+          "email_verified"
+        ],
+        "properties": {
+          "avatar_url": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "email_verified": {
+            "type": "boolean"
+          },
+          "role": {
+            "$ref": "#/components/schemas/UserRole"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "UserRole": {
+        "type": "string",
+        "enum": [
+          "member",
+          "admin",
+          "owner"
+        ]
       }
     },
     "securitySchemes": {

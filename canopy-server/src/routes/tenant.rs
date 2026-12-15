@@ -6,14 +6,29 @@ use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
 };
-use canopy_protocol::{GroupId, UserId, api::ErrorResponse};
+use axum_extra::extract::WithRejection;
+use canopy_protocol::{GroupId, UserId};
 use canopy_services::tenant::{NewUserGroup, TenantService, TenantServiceError, UserGroup};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::extractors::session::AuthenticatedSession;
+use super::{ApiError, ErrorResponse, extractors::session::AuthenticatedSession};
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub(super) struct TenantInfo {
+    id: uuid::Uuid,
+    slug: String,
+}
+
+impl From<canopy_services::tenant::TenantInfo> for TenantInfo {
+    fn from(value: canopy_services::tenant::TenantInfo) -> Self {
+        Self {
+            id: value.id.into(),
+            slug: value.slug.into(),
+        }
+    }
+}
 
 pub fn router<S>() -> OpenApiRouter<S>
 where
@@ -27,28 +42,20 @@ where
     )
 }
 
-struct TenantHttpError(TenantServiceError);
-
-impl From<TenantServiceError> for TenantHttpError {
-    fn from(value: TenantServiceError) -> Self {
-        Self(value)
-    }
-}
-
-impl IntoResponse for TenantHttpError {
-    fn into_response(self) -> Response {
-        match self.0 {
+impl From<TenantServiceError> for ApiError {
+    fn from(error: TenantServiceError) -> Self {
+        match error {
             TenantServiceError::Forbidden => {
-                (StatusCode::FORBIDDEN, "Tenant management role required").into_response()
+                Self::new(StatusCode::FORBIDDEN, "Tenant management role required")
             }
-            TenantServiceError::NotFound => (StatusCode::NOT_FOUND, "Not found").into_response(),
+            TenantServiceError::NotFound => Self::new(StatusCode::NOT_FOUND, "Not found"),
             TenantServiceError::Conflict => {
-                (StatusCode::CONFLICT, "Tenant update conflicted").into_response()
+                Self::new(StatusCode::CONFLICT, "Tenant update conflicted")
             }
             TenantServiceError::Internal(error) => {
                 tracing::error!(%error, "tenant request failed");
 
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error").into_response()
+                Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
             }
         }
     }
@@ -95,6 +102,14 @@ struct GroupListResponse {
     groups: Vec<GroupResponse>,
 }
 
+impl From<Vec<UserGroup>> for GroupListResponse {
+    fn from(value: Vec<UserGroup>) -> Self {
+        Self {
+            groups: value.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 /// List tenant groups.
 #[utoipa::path(
     get,
@@ -105,21 +120,19 @@ struct GroupListResponse {
     responses(
         (status = 200, description = "Tenant groups", body = GroupListResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
-        (status = 403, description = "Tenant management role required", body = String, content_type = "text/plain"),
-        (status = 500, description = "Internal server error", body = String, content_type = "text/plain"),
+        (status = 403, description = "Tenant management role required", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
 async fn list_groups(
     session: AuthenticatedSession,
     State(service): State<Arc<TenantService>>,
-) -> Result<Json<GroupListResponse>, TenantHttpError> {
+) -> Result<Json<GroupListResponse>, ApiError> {
     let groups = service
         .list_groups(session.tenant_id(), session.user_id())
         .await?;
 
-    Ok(Json(GroupListResponse {
-        groups: groups.into_iter().map(Into::into).collect(),
-    }))
+    Ok(Json(groups.into()))
 }
 
 /// Read a tenant group.
@@ -132,18 +145,18 @@ async fn list_groups(
     security(("session" = []), ("bearer" = [])),
     responses(
         (status = 200, description = "Tenant group", body = GroupResponse),
-        (status = 400, description = "Invalid request", body = String, content_type = "text/plain"),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
-        (status = 403, description = "Tenant management role required", body = String, content_type = "text/plain"),
-        (status = 404, description = "Not found", body = String, content_type = "text/plain"),
-        (status = 500, description = "Internal server error", body = String, content_type = "text/plain"),
+        (status = 403, description = "Tenant management role required", body = ErrorResponse),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
 async fn get_group(
     session: AuthenticatedSession,
     State(service): State<Arc<TenantService>>,
-    Path(id): Path<GroupId>,
-) -> Result<Json<GroupResponse>, TenantHttpError> {
+    WithRejection(Path(id), _): WithRejection<Path<GroupId>, ApiError>,
+) -> Result<Json<GroupResponse>, ApiError> {
     let group = service
         .get_group(session.tenant_id(), session.user_id(), id)
         .await?;
@@ -161,22 +174,22 @@ async fn get_group(
     security(("session" = []), ("bearer" = [])),
     responses(
         (status = 201, description = "Tenant group", body = GroupResponse),
-        (status = 400, description = "Invalid request", body = String, content_type = "text/plain"),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
-        (status = 403, description = "Tenant management role required", body = String, content_type = "text/plain"),
-        (status = 404, description = "Not found", body = String, content_type = "text/plain"),
-        (status = 409, description = "Tenant update conflicted", body = String, content_type = "text/plain"),
-        (status = 413, description = "Body too large", body = String, content_type = "text/plain"),
-        (status = 415, description = "Expected JSON", body = String, content_type = "text/plain"),
-        (status = 422, description = "Invalid request fields", body = String, content_type = "text/plain"),
-        (status = 500, description = "Internal server error", body = String, content_type = "text/plain"),
+        (status = 403, description = "Tenant management role required", body = ErrorResponse),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 409, description = "Tenant update conflicted", body = ErrorResponse),
+        (status = 413, description = "Body too large", body = ErrorResponse),
+        (status = 415, description = "Expected JSON", body = ErrorResponse),
+        (status = 422, description = "Invalid request fields", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
 async fn create_group(
     session: AuthenticatedSession,
     State(service): State<Arc<TenantService>>,
-    Json(group): Json<SaveGroupRequest>,
-) -> Result<(StatusCode, Json<GroupResponse>), TenantHttpError> {
+    WithRejection(Json(group), _): WithRejection<Json<SaveGroupRequest>, ApiError>,
+) -> Result<(StatusCode, Json<GroupResponse>), ApiError> {
     let created = service
         .create_group(session.tenant_id(), session.user_id(), group.into())
         .await?;
@@ -195,23 +208,23 @@ async fn create_group(
     security(("session" = []), ("bearer" = [])),
     responses(
         (status = 200, description = "Tenant group", body = GroupResponse),
-        (status = 400, description = "Invalid request", body = String, content_type = "text/plain"),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
-        (status = 403, description = "Tenant management role required", body = String, content_type = "text/plain"),
-        (status = 404, description = "Not found", body = String, content_type = "text/plain"),
-        (status = 409, description = "Tenant update conflicted", body = String, content_type = "text/plain"),
-        (status = 413, description = "Body too large", body = String, content_type = "text/plain"),
-        (status = 415, description = "Expected JSON", body = String, content_type = "text/plain"),
-        (status = 422, description = "Invalid request fields", body = String, content_type = "text/plain"),
-        (status = 500, description = "Internal server error", body = String, content_type = "text/plain"),
+        (status = 403, description = "Tenant management role required", body = ErrorResponse),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 409, description = "Tenant update conflicted", body = ErrorResponse),
+        (status = 413, description = "Body too large", body = ErrorResponse),
+        (status = 415, description = "Expected JSON", body = ErrorResponse),
+        (status = 422, description = "Invalid request fields", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
 async fn update_group(
     session: AuthenticatedSession,
     State(service): State<Arc<TenantService>>,
-    Path(id): Path<GroupId>,
-    Json(group): Json<SaveGroupRequest>,
-) -> Result<Json<GroupResponse>, TenantHttpError> {
+    WithRejection(Path(id), _): WithRejection<Path<GroupId>, ApiError>,
+    WithRejection(Json(group), _): WithRejection<Json<SaveGroupRequest>, ApiError>,
+) -> Result<Json<GroupResponse>, ApiError> {
     let updated = service
         .update_group(session.tenant_id(), session.user_id(), id, group.into())
         .await?;
@@ -229,19 +242,19 @@ async fn update_group(
     security(("session" = []), ("bearer" = [])),
     responses(
         (status = 204, description = "Group deleted"),
-        (status = 400, description = "Invalid request", body = String, content_type = "text/plain"),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
-        (status = 403, description = "Tenant management role required", body = String, content_type = "text/plain"),
-        (status = 404, description = "Not found", body = String, content_type = "text/plain"),
-        (status = 409, description = "Tenant update conflicted", body = String, content_type = "text/plain"),
-        (status = 500, description = "Internal server error", body = String, content_type = "text/plain"),
+        (status = 403, description = "Tenant management role required", body = ErrorResponse),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 409, description = "Tenant update conflicted", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
 async fn delete_group(
     session: AuthenticatedSession,
     State(service): State<Arc<TenantService>>,
-    Path(id): Path<GroupId>,
-) -> Result<StatusCode, TenantHttpError> {
+    WithRejection(Path(id), _): WithRejection<Path<GroupId>, ApiError>,
+) -> Result<StatusCode, ApiError> {
     service
         .delete_group(session.tenant_id(), session.user_id(), id)
         .await?;

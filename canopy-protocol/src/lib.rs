@@ -1,6 +1,5 @@
 //! Shared wire protocol types and core identifiers across host, server, and plugins.
 
-pub mod api;
 pub mod events;
 pub mod ids;
 pub mod plugin;

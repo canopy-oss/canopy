@@ -113,7 +113,7 @@ impl CanopyMcpServer {
 
     #[tool(
         name = "canopy_describe_plugin_rpc",
-        description = "Returns the plugin manifest (instance_id, name, version, description, and methods with name, description, and input_schema) for a plugin instance.",
+        description = "Returns a plugin object with instance_id, name, and version alongside the manifest description and methods with name, description, and input_schema.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

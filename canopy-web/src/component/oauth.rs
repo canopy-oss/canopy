@@ -1,9 +1,8 @@
+use canopy_api_client::{Error, types::ConsentDecision};
 use dioxus::prelude::*;
+use uuid::Uuid;
 
-use crate::{
-    api::{ApiError, get_oauth_consent, submit_oauth_consent},
-    component::login::LoginForm,
-};
+use crate::component::login::LoginForm;
 
 fn scope_description(scope: &str) -> &str {
     match scope {
@@ -14,20 +13,23 @@ fn scope_description(scope: &str) -> &str {
 
 #[component]
 pub fn OAuthConsent(txn: String) -> Element {
+    let client = use_context::<canopy_api_client::Client>();
     let mut submitting = use_signal(|| false);
     let mut denied = use_signal(|| false);
     let mut action_error = use_signal(|| None::<String>);
     let return_path = format!("/oauth/consent?txn={txn}");
 
+    let consent_client = client.clone();
     let consent = use_resource(move || {
+        let client = consent_client.clone();
         let txn = txn.clone();
 
         async move {
-            match get_oauth_consent(txn).await {
-                Ok(details) => Ok(Some(details)),
-                Err(ApiError::Unauthorized) => Ok(None),
-                Err(error) => Err(error.to_string()),
-            }
+            let txn_id = txn
+                .parse::<Uuid>()
+                .map_err(|_| Error::InvalidRequest("Invalid authorization request".to_owned()))?;
+
+            client.get_oauth_consent(&txn_id).await
         }
     });
 
@@ -47,10 +49,14 @@ pub fn OAuthConsent(txn: String) -> Element {
     let consent_state = consent.read();
 
     match consent_state.as_ref() {
-        Some(Ok(None)) => rsx! { LoginForm { return_path: Some(return_path) } },
-        Some(Ok(Some(details))) => {
-            let approve_txn = details.transaction_id.clone();
-            let deny_txn = details.transaction_id.clone();
+        Some(Err(Error::ErrorResponse(response))) if response.status() == 401 => {
+            rsx! { LoginForm { return_path: Some(return_path) } }
+        }
+        Some(Ok(response)) => {
+            let details = response.as_ref();
+            let txn = details.transaction_id;
+            let client_for_approval = client.clone();
+            let client_for_denial = client.clone();
 
             rsx! {
                 main { style: "min-height:100vh;display:grid;place-items:center;background:#f5f6f8;font-family:system-ui;color:#172033;padding:24px;box-sizing:border-box;",
@@ -96,19 +102,21 @@ pub fn OAuthConsent(txn: String) -> Element {
                                 disabled: submitting(),
                                 style: "flex:1;padding:10px;border:0;border-radius:6px;background:#243c64;color:white;font:inherit;cursor:pointer;",
                                 onclick: move |_| {
-                                    let txn = approve_txn.clone();
+                                    let client = client_for_approval.clone();
+
                                     async move {
                                         submitting.set(true);
                                         action_error.set(None);
-                                        match submit_oauth_consent(txn, true).await {
+                                        match client.submit_oauth_consent(&ConsentDecision { txn, approved: true }).await {
                                             Ok(response) => {
-                                                if let Some(redirect_url) = response.redirect_url
+                                                if let Some(redirect_url) = response.redirect_url.as_deref()
                                                     && let Some(window) = web_sys::window()
                                                     && let Err(err) = window.location().set_href(&redirect_url)
                                                 {
                                                     action_error.set(Some(format!("Unable to redirect to client: {err:?}")));
                                                 }
                                             }
+                                            Err(Error::ErrorResponse(response)) => action_error.set(Some(response.message.clone())),
                                             Err(err) => action_error.set(Some(err.to_string())),
                                         }
                                         submitting.set(false);
@@ -121,12 +129,14 @@ pub fn OAuthConsent(txn: String) -> Element {
                                 disabled: submitting(),
                                 style: "flex:1;padding:10px;border:1px solid #bac3d1;border-radius:6px;background:white;color:#172033;font:inherit;cursor:pointer;",
                                 onclick: move |_| {
-                                    let txn = deny_txn.clone();
+                                    let client = client_for_denial.clone();
+
                                     async move {
                                         submitting.set(true);
                                         action_error.set(None);
-                                        match submit_oauth_consent(txn, false).await {
+                                        match client.submit_oauth_consent(&ConsentDecision { txn, approved: false }).await {
                                             Ok(_) => denied.set(true),
+                                            Err(Error::ErrorResponse(response)) => action_error.set(Some(response.message.clone())),
                                             Err(err) => action_error.set(Some(err.to_string())),
                                         }
                                         submitting.set(false);
