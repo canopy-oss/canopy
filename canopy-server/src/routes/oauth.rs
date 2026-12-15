@@ -294,5 +294,5 @@ fn authorize_error_response(error: OAuthConsentError) -> Response {
     response
 }
 
-#[cfg(all(test, feature = "server"))]
+#[cfg(test)]
 mod tests;

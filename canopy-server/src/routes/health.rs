@@ -1,16 +1,13 @@
-#[cfg(feature = "server")]
-use {
-    axum::{Json, Router, extract::State, routing::get},
-    canopy_services::health::{Health, HealthCheckService},
-    std::sync::Arc,
-};
+use std::sync::Arc;
+
+use axum::{Json, Router, extract::State, routing::get};
+use canopy_services::health::{Health, HealthCheckService};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HealthResponse {
     pub status: String,
 }
 
-#[cfg(feature = "server")]
 impl From<Health> for HealthResponse {
     fn from(health: Health) -> Self {
         Self {
@@ -19,19 +16,17 @@ impl From<Health> for HealthResponse {
     }
 }
 
-#[cfg(feature = "server")]
 pub fn router(service: Arc<HealthCheckService>) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .with_state(service)
 }
 
-#[cfg(feature = "server")]
 async fn health(State(service): State<Arc<HealthCheckService>>) -> Json<HealthResponse> {
     Json(service.check().into())
 }
 
-#[cfg(all(test, feature = "server"))]
+#[cfg(test)]
 mod tests {
     use axum::{
         body::Body,

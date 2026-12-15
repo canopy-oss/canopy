@@ -1,9 +1,8 @@
-#[cfg(feature = "server")]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
-    let router = canopy::router().await?;
+    let router = canopy_server::router().await?;
     let address = std::env::var("CANOPY_LISTEN").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let listener = tokio::net::TcpListener::bind(address).await?;
 
@@ -12,9 +11,4 @@ async fn main() -> anyhow::Result<()> {
     axum::serve(listener, router).await?;
 
     Ok(())
-}
-
-#[cfg(not(feature = "server"))]
-fn main() {
-    canopy::launch(canopy::App);
 }

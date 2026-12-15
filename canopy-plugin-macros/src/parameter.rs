@@ -37,8 +37,7 @@ pub(crate) fn expand_tokens(attr: TokenStream2, item: TokenStream2) -> syn::Resu
     let args = if attr.is_empty() {
         ParameterArgs::default()
     } else {
-        let nested = NestedMeta::parse_meta_list(attr).map_err(syn::Error::from)?;
-
+        let nested = NestedMeta::parse_meta_list(attr)?;
         ParameterArgs::from_list(&nested).map_err(syn::Error::from)?
     };
 
@@ -160,7 +159,7 @@ fn expand_enum(item_enum: &mut ItemEnum, description: Option<String>) -> syn::Re
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     let container_serde = parse_container_serde_attrs(&item_enum.attrs);
     let default_snake_case = container_serde.rename_all.is_none();
-    let effective_rule = container_serde.rename_all.unwrap_or(RenameRule::SnakeCase);
+    let effective_rule = container_serde.rename_all.unwrap_or(RenameRule::Snake);
     let mut variants = Vec::with_capacity(item_enum.variants.len());
 
     for variant in &mut item_enum.variants {

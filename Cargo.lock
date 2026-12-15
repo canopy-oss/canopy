@@ -570,6 +570,7 @@ checksum = "aa51bf3329e243b4ceebb25fddaa797b3e2d225c733b215548ffd1fa99294d5d"
 dependencies = [
  "fastrand",
  "gloo-timers 0.4.1",
+ "tokio",
 ]
 
 [[package]]
@@ -804,55 +805,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "canopy"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "axum-extra",
- "backon",
- "canopy-host-bridge",
- "canopy-mcp-server",
- "canopy-plugin",
- "canopy-plugin-cache",
- "canopy-plugin-executor-wasmtime",
- "canopy-plugin-registry",
- "canopy-protocol",
- "canopy-server-event-bus",
- "canopy-server-repositories",
- "canopy-server-repositories-seaorm",
- "canopy-services",
- "chrono",
- "dioxus",
- "futures-channel",
- "futures-util",
- "gloo-net",
- "http-body-util",
- "jsonwebtoken",
- "mockall",
- "oauth-as",
- "oci-client",
- "serde",
- "serde-wasm-bindgen",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tokio-util",
- "toml 0.8.23",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "wasm-bindgen-futures",
- "wasm-bindgen-test",
- "web-sys",
-]
-
-[[package]]
 name = "canopy-cli"
 version = "0.1.0"
 dependencies = [
@@ -1008,6 +960,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "canopy-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "axum-extra",
+ "canopy-mcp-server",
+ "canopy-plugin-cache",
+ "canopy-plugin-executor-wasmtime",
+ "canopy-plugin-registry",
+ "canopy-protocol",
+ "canopy-server-event-bus",
+ "canopy-server-repositories",
+ "canopy-server-repositories-seaorm",
+ "canopy-services",
+ "chrono",
+ "futures-util",
+ "http-body-util",
+ "jsonwebtoken",
+ "oauth-as",
+ "oci-client",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-util",
+ "toml 0.8.23",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "canopy-server-event-bus"
 version = "0.1.0"
 dependencies = [
@@ -1088,6 +1077,31 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "canopy-web"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "backon",
+ "canopy-host-bridge",
+ "canopy-plugin",
+ "canopy-protocol",
+ "dioxus",
+ "futures-channel",
+ "futures-util",
+ "gloo-net",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
 ]
 
 [[package]]

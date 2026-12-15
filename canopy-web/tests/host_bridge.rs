@@ -1,11 +1,11 @@
-#![cfg(all(target_arch = "wasm32", feature = "web"))]
+#![cfg(target_arch = "wasm32")]
 
 use anyhow::anyhow;
-use canopy::PluginHostBridgeConnection;
 use canopy_host_bridge::{
     MockOutboundConnection, PluginHostBridge, PluginStatus, RpcCode, RpcError,
 };
 use canopy_plugin::PluginRpcClient;
+use canopy_web::PluginHostBridgeConnection;
 use futures_util::future::{AbortHandle, Abortable};
 use serde::Deserialize;
 use serde_json::{Value, json};

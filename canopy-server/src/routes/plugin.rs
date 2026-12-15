@@ -1,12 +1,5 @@
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PluginPath {
-    pub namespace: String,
-    pub name: String,
-    pub version: String,
-    pub path: Option<String>,
-}
+use std::sync::Arc;
 
-#[cfg(feature = "server")]
 use axum::{
     Router,
     body::Body,
@@ -15,14 +8,17 @@ use axum::{
     response::Response,
     routing::get,
 };
-#[cfg(feature = "server")]
 use canopy_services::plugin_assets::{AssetRequest, PluginAssetService, PluginAssetsServiceError};
-#[cfg(feature = "server")]
-use std::sync::Arc;
-#[cfg(feature = "server")]
 use tokio_util::io::ReaderStream;
 
-#[cfg(feature = "server")]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginPath {
+    pub namespace: String,
+    pub name: String,
+    pub version: String,
+    pub path: Option<String>,
+}
+
 pub fn router(service: Arc<PluginAssetService>) -> Router {
     Router::new()
         .route("/plugins/{namespace}/{name}/{version}/", get(file))
@@ -33,7 +29,6 @@ pub fn router(service: Arc<PluginAssetService>) -> Router {
         .with_state(service)
 }
 
-#[cfg(feature = "server")]
 async fn file(
     State(service): State<Arc<PluginAssetService>>,
     Path(path): Path<PluginPath>,
@@ -57,6 +52,7 @@ async fn file(
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         })?;
+
     let mut response = Response::builder()
         .header(header::CACHE_CONTROL, asset.cache_control)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
@@ -65,9 +61,11 @@ async fn file(
             header::CONTENT_SECURITY_POLICY,
             asset.content_security_policy,
         );
+
     if asset.document {
         response = response.header(header::REFERRER_POLICY, "no-referrer");
     }
+
     let response = response
         .header(header::CONTENT_TYPE, asset.content_type)
         .body(Body::from_stream(ReaderStream::new(asset.body)));
@@ -75,5 +73,5 @@ async fn file(
     response.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-#[cfg(all(test, feature = "server"))]
+#[cfg(test)]
 mod tests;

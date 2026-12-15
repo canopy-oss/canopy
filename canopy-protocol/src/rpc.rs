@@ -14,6 +14,12 @@ use uuid::Uuid;
 
 use crate::events::HostBusEvent;
 
+/// HTTP header carrying the numeric gRPC-style RPC status code (`0..=16`).
+pub const RPC_STATUS_HEADER: &str = "x-rpc-status";
+
+/// HTTP header carrying the human-readable RPC status message on plugin errors.
+pub const RPC_MESSAGE_HEADER: &str = "x-rpc-message";
+
 /// Standard gRPC status codes (`0..=16`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -359,9 +365,3 @@ mod tests {
         ));
     }
 }
-
-/// HTTP header carrying the numeric gRPC-style RPC status code (`0..=16`).
-pub const RPC_STATUS_HEADER: &str = "x-rpc-status";
-
-/// HTTP header carrying the human-readable RPC status message on plugin errors.
-pub const RPC_MESSAGE_HEADER: &str = "x-rpc-message";

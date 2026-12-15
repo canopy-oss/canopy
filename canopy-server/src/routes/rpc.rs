@@ -1,8 +1,5 @@
-use canopy_protocol::rpc::{RPC_MESSAGE_HEADER, RPC_STATUS_HEADER};
-#[cfg(feature = "server")]
 use std::sync::Arc;
 
-#[cfg(feature = "server")]
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -10,25 +7,20 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-#[cfg(feature = "server")]
-use canopy_protocol::{PluginInstanceId, rpc::RpcRequest};
-#[cfg(feature = "server")]
+use canopy_protocol::{
+    PluginInstanceId,
+    rpc::{RPC_MESSAGE_HEADER, RPC_STATUS_HEADER, RpcRequest},
+};
 use canopy_services::rpc::{DescribedPluginInstance, PluginService, PluginServiceError};
-#[cfg(feature = "server")]
 use serde::Serialize;
-#[cfg(feature = "server")]
 use serde_json::Value;
-#[cfg(feature = "server")]
 use tower_http::set_header::SetResponseHeaderLayer;
 
-#[cfg(feature = "server")]
 use super::extractors::session::AuthenticatedSession;
 
 /// Successful RPC HTTP response wrapping a JSON payload with `x-rpc-status: 0`.
-#[cfg(feature = "server")]
 pub struct RpcResponseBody<T>(pub T);
 
-#[cfg(feature = "server")]
 impl<T: Serialize> IntoResponse for RpcResponseBody<T> {
     fn into_response(self) -> Response {
         (
@@ -43,7 +35,6 @@ impl<T: Serialize> IntoResponse for RpcResponseBody<T> {
 }
 
 /// Registers the authenticated plugin RPC endpoints.
-#[cfg(feature = "server")]
 pub fn router(service: Arc<PluginService>) -> Router {
     Router::new()
         .route(
@@ -57,7 +48,6 @@ pub fn router(service: Arc<PluginService>) -> Router {
         .with_state(service)
 }
 
-#[cfg(feature = "server")]
 async fn handle_describe(
     session: AuthenticatedSession,
     State(service): State<Arc<PluginService>>,
@@ -70,7 +60,6 @@ async fn handle_describe(
     Ok(Json(described))
 }
 
-#[cfg(feature = "server")]
 async fn handle_rpc(
     session: AuthenticatedSession,
     State(service): State<Arc<PluginService>>,
@@ -84,17 +73,14 @@ async fn handle_rpc(
     Ok(RpcResponseBody(data))
 }
 
-#[cfg(feature = "server")]
 struct RpcHttpError(PluginServiceError);
 
-#[cfg(feature = "server")]
 impl From<PluginServiceError> for RpcHttpError {
     fn from(value: PluginServiceError) -> Self {
         Self(value)
     }
 }
 
-#[cfg(feature = "server")]
 impl IntoResponse for RpcHttpError {
     fn into_response(self) -> Response {
         match self.0 {
@@ -143,5 +129,5 @@ impl IntoResponse for RpcHttpError {
     }
 }
 
-#[cfg(all(test, feature = "server"))]
+#[cfg(test)]
 pub(in crate::routes) mod tests;

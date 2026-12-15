@@ -343,8 +343,8 @@ mod tests {
 
     #[test]
     fn option_marks_parameter_optional_and_preserves_inner_schema() {
-        assert!(String::REQUIRED);
-        assert!(!Option::<String>::REQUIRED);
+        const { assert!(String::REQUIRED) };
+        const { assert!(!Option::<String>::REQUIRED) };
         assert_eq!(Option::<String>::schema(), ParameterSchema::string());
     }
 

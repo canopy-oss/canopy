@@ -9,14 +9,14 @@ use syn::Attribute;
 
 #[derive(Clone, Copy)]
 pub enum RenameRule {
-    LowerCase,
-    UpperCase,
-    PascalCase,
-    CamelCase,
-    SnakeCase,
-    ScreamingSnakeCase,
-    KebabCase,
-    ScreamingKebabCase,
+    Lower,
+    Upper,
+    Pascal,
+    Camel,
+    Snake,
+    ScreamingSnake,
+    Kebab,
+    ScreamingKebab,
 }
 
 impl FromStr for RenameRule {
@@ -24,14 +24,14 @@ impl FromStr for RenameRule {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
-            "lowercase" => Ok(Self::LowerCase),
-            "UPPERCASE" => Ok(Self::UpperCase),
-            "PascalCase" => Ok(Self::PascalCase),
-            "camelCase" => Ok(Self::CamelCase),
-            "snake_case" => Ok(Self::SnakeCase),
-            "SCREAMING_SNAKE_CASE" => Ok(Self::ScreamingSnakeCase),
-            "kebab-case" => Ok(Self::KebabCase),
-            "SCREAMING-KEBAB-CASE" => Ok(Self::ScreamingKebabCase),
+            "lowercase" => Ok(Self::Lower),
+            "UPPERCASE" => Ok(Self::Upper),
+            "PascalCase" => Ok(Self::Pascal),
+            "camelCase" => Ok(Self::Camel),
+            "snake_case" => Ok(Self::Snake),
+            "SCREAMING_SNAKE_CASE" => Ok(Self::ScreamingSnake),
+            "kebab-case" => Ok(Self::Kebab),
+            "SCREAMING-KEBAB-CASE" => Ok(Self::ScreamingKebab),
             _ => Err(()),
         }
     }
@@ -40,14 +40,14 @@ impl FromStr for RenameRule {
 impl RenameRule {
     pub fn apply(self, name: &str) -> String {
         match self {
-            Self::LowerCase => name.to_ascii_lowercase(),
-            Self::UpperCase => name.to_ascii_uppercase(),
-            Self::PascalCase => name.to_upper_camel_case(),
-            Self::CamelCase => name.to_lower_camel_case(),
-            Self::SnakeCase => name.to_snake_case(),
-            Self::ScreamingSnakeCase => name.to_shouty_snake_case(),
-            Self::KebabCase => name.to_kebab_case(),
-            Self::ScreamingKebabCase => name.to_shouty_kebab_case(),
+            Self::Lower => name.to_ascii_lowercase(),
+            Self::Upper => name.to_ascii_uppercase(),
+            Self::Pascal => name.to_upper_camel_case(),
+            Self::Camel => name.to_lower_camel_case(),
+            Self::Snake => name.to_snake_case(),
+            Self::ScreamingSnake => name.to_shouty_snake_case(),
+            Self::Kebab => name.to_kebab_case(),
+            Self::ScreamingKebab => name.to_shouty_kebab_case(),
         }
     }
 }

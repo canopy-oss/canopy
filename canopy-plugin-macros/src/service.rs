@@ -78,7 +78,7 @@ pub(crate) fn expand_tokens(attr: TokenStream2, item: TokenStream2) -> syn::Resu
     let args = if attr.is_empty() {
         ServiceArgs::default()
     } else {
-        let nested = NestedMeta::parse_meta_list(attr).map_err(syn::Error::from)?;
+        let nested = NestedMeta::parse_meta_list(attr)?;
 
         ServiceArgs::from_list(&nested).map_err(syn::Error::from)?
     };

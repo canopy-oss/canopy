@@ -1,25 +1,7 @@
-#[cfg(feature = "web")]
-mod api;
-#[cfg(feature = "web")]
-mod app;
-#[cfg(feature = "web")]
-pub use app::App;
-#[cfg(feature = "web")]
-pub use app::launch;
-
-#[cfg(feature = "web")]
-mod host_bridge;
-#[cfg(feature = "web")]
-pub use host_bridge::{InboundBridgeError, OutboundHostConnection, PluginHostBridgeConnection};
-
-#[cfg(feature = "server")]
 mod config;
-#[cfg(feature = "server")]
 pub mod routes;
-#[cfg(feature = "server")]
 mod state;
 
-#[cfg(feature = "server")]
 pub async fn router() -> anyhow::Result<axum::Router> {
     let path = std::env::var_os("CANOPY_CONFIG")
         .map(std::path::PathBuf::from)
@@ -29,12 +11,11 @@ pub async fn router() -> anyhow::Result<axum::Router> {
 
     let public = std::env::var_os("CANOPY_PUBLIC_DIR")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "target/dx/canopy/debug/web/public".into());
+        .unwrap_or_else(|| "target/dx/canopy-web/debug/web/public".into());
 
     Ok(with_routes(frontend(public), state))
 }
 
-#[cfg(feature = "server")]
 fn frontend(public: std::path::PathBuf) -> axum::Router {
     use tower_http::services::{ServeDir, ServeFile};
 
@@ -43,7 +24,6 @@ fn frontend(public: std::path::PathBuf) -> axum::Router {
         .fallback_service(ServeDir::new(public))
 }
 
-#[cfg(feature = "server")]
 fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
     use axum::http::{HeaderValue, header};
     use tower_http::set_header::SetResponseHeaderLayer;

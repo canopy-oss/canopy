@@ -121,12 +121,12 @@ run cargo run --locked -p canopy-cli -- plugin push \
 export CANOPY_CONFIG="$dev_dir/canopy.toml"
 echo 'Starting Canopy Workspace at http://localhost:3000/ (Ctrl-C to stop).'
 echo 'Sign in with tenant acme, Keycloak user alice, password alice-dev-password.'
-CANOPY_LISTEN=127.0.0.1:3001 cargo run --locked -p canopy --no-default-features --features server --bin canopy &
+CANOPY_LISTEN=127.0.0.1:3001 cargo run --locked -p canopy-server &
 server_pid=$!
 
 # Suppress proxy logs containing OAuth callback query parameters.
 export DIOXUS_LOG="${DIOXUS_LOG:-error,dx=info,dioxus_cli=info},dx::serve::proxy=off,dioxus_cli::serve::proxy=off"
-dx serve --web --package canopy --bin canopy \
+dx serve --web --package canopy-web \
     --addr 127.0.0.1 --port 3000 --open false --interactive false "$@" &
 child_pid=$!
 

@@ -1,0 +1,45 @@
+[package]
+name = "canopy-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1.92"
+axum = { version = "0.8", features = ["ws"] }
+axum-extra = { version = "0.12.6", features = ["cookie", "typed-header"] }
+canopy-mcp-server = { path = "../canopy-mcp-server", features = ["axum"] }
+canopy-plugin-cache = { path = "../canopy-plugin-cache" }
+canopy-plugin-executor-wasmtime = { path = "../canopy-plugin-executor-wasmtime" }
+canopy-plugin-registry = { path = "../canopy-plugin-registry" }
+canopy-protocol = { path = "../canopy-protocol" }
+canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["in-memory"] }
+canopy-server-repositories = { path = "../canopy-server-repositories" }
+canopy-server-repositories-seaorm = { path = "../canopy-server-repositories-seaorm", features = ["oauth-as"] }
+canopy-services = { path = "../canopy-services" }
+futures-util = "0.3"
+oauth-as = { version = "1", features = ["http", "axum", "cimd", "consent", "resource-metadata"] }
+oci-client = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = "0.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
+tokio-util = { version = "0.7", features = ["io"] }
+toml = "0.8"
+tower = { version = "0.5", features = ["limit"] }
+tower-http = { version = "0.6", features = ["trace", "set-header", "fs"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+uuid = { version = "1.29.0", features = ["v4", "serde"] }
+
+[dev-dependencies]
+canopy-plugin-cache = { path = "../canopy-plugin-cache", features = ["mock"] }
+canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["mock"] }
+canopy-server-repositories = { path = "../canopy-server-repositories", features = ["mock"] }
+canopy-services = { path = "../canopy-services", features = ["mock"] }
+chrono = "0.4"
+http-body-util = "0.1"
+jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }

@@ -398,8 +398,8 @@ async fn execute_rpc_rejects_oversized_payload_before_authorization() {
     executor.expect_invoke().never();
 
     let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
-    let mut config = PluginServiceConfig::default();
-    config.max_payload_bytes = 8;
+
+    let config = PluginServiceConfig::default().with_max_payload_bytes(8);
 
     let service = PluginService::new(
         plugins.clone(),
@@ -544,8 +544,8 @@ async fn execute_rpc_rejects_oversized_executor_response_and_rolls_back() {
     });
 
     let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
-    let mut config = PluginServiceConfig::default();
-    config.max_payload_bytes = 64;
+
+    let config = PluginServiceConfig::default().with_max_payload_bytes(64);
 
     let service = PluginService::new(
         plugins.clone(),

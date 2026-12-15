@@ -61,6 +61,24 @@ pub struct PluginServiceConfig {
     pub max_payload_bytes: usize,
 }
 
+impl PluginServiceConfig {
+    #[must_use]
+    pub fn with_manifest_cache_capacity(self, manifest_cache_capacity: NonZeroUsize) -> Self {
+        Self {
+            manifest_cache_capacity,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_max_payload_bytes(self, max_payload_bytes: usize) -> Self {
+        Self {
+            max_payload_bytes,
+            ..self
+        }
+    }
+}
+
 impl Default for PluginServiceConfig {
     fn default() -> Self {
         Self {

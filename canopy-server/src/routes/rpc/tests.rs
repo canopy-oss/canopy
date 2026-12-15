@@ -29,9 +29,9 @@ use uuid::Uuid;
 use super::*;
 
 const PRIVATE_KEY: &[u8] =
-    include_bytes!("../../../canopy-services/src/authn/testdata/session_private.pem");
+    include_bytes!("../../../../canopy-services/src/authn/testdata/session_private.pem");
 const PUBLIC_KEY: &[u8] =
-    include_bytes!("../../../canopy-services/src/authn/testdata/session_public.pem");
+    include_bytes!("../../../../canopy-services/src/authn/testdata/session_public.pem");
 
 const USER_ID: Uuid = Uuid::from_u128(4);
 
