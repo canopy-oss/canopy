@@ -1,83 +1,89 @@
-use anyhow::{Context, Result, ensure};
-use canopy_plugin_registry::PluginFilePath;
+use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-use std::collections::BTreeMap;
-use std::fs::File;
-use std::path::Path;
+use async_trait::async_trait;
+use canopy_plugin_registry::{InvalidFilePath, PluginData, PluginFilePath, PluginIdentity};
+use serde::{Deserialize, Serialize};
 
-pub(crate) struct Entrypoint {
-    pub module: String,
-    pub wasm: String,
+pub mod fs;
+pub mod normalized_path;
+
+pub use fs::FsPluginPackageStore;
+pub use normalized_path::{NormalizedPath, NormalizedPathError};
+
+/// Serialized plugin identity stored in `plugin.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildManifest {
+    #[serde(flatten)]
+    pub identity: PluginIdentity,
 }
 
-#[derive(Deserialize)]
-struct DioxusManifest {
-    cli_version: String,
-    assets: BTreeMap<String, Vec<DioxusAsset>>,
+impl BuildManifest {
+    pub fn new(identity: PluginIdentity) -> Self {
+        Self { identity }
+    }
+
+    pub fn base_path(&self) -> String {
+        format!(
+            "/plugins/{}/{}/files",
+            self.identity.name, self.identity.version
+        )
+    }
 }
 
-#[derive(Deserialize)]
-struct DioxusAsset {
-    bundled_path: String,
+impl From<PluginIdentity> for BuildManifest {
+    fn from(identity: PluginIdentity) -> Self {
+        Self::new(identity)
+    }
 }
 
-pub(crate) fn resolve_entrypoint(platform_dir: &Path, bin: &str) -> Result<Entrypoint> {
-    let path = platform_dir.join(".manifest.json");
-    let manifest: DioxusManifest =
-        serde_json::from_reader(File::open(&path).with_context(|| {
-            format!(
-                "open Dioxus build manifest {}; expected CLI 0.7 release-web output",
-                path.display()
-            )
-        })?)
-        .context("parse Dioxus build manifest")?;
-    ensure!(
-        manifest.cli_version.starts_with("0.7."),
-        "unsupported Dioxus build manifest version"
-    );
+/// Errors returned by [`PluginPackageStore`] storage operations.
+#[derive(Debug, thiserror::Error)]
+pub enum PluginPackageError {
+    #[error("output directory already exists: {}", .0.display())]
+    OutputAlreadyExists(PathBuf),
+    #[error("build output path is outside Cargo target directory")]
+    BuildOutputOutsideTarget,
+    #[error("build output path is not a regular directory: {}", .0.display())]
+    InvalidBuildOutputPath(PathBuf),
+    #[error("plugin files cannot be symlinks")]
+    SymlinkNotAllowed,
+    #[error("plugin may only contain regular files")]
+    NonRegularFile,
+    #[error(transparent)]
+    InvalidFilePath(#[from] InvalidFilePath),
+    #[error("invalid plugin manifest: {0}")]
+    InvalidManifest(#[source] anyhow::Error),
+    #[error("plugin package storage error: {0}")]
+    Storage(#[source] anyhow::Error),
+}
 
-    let public = platform_dir.join("public");
-    let source = public.join("wasm");
-    let resolve = |source_path: &Path| -> Result<String> {
-        // Dioxus identifies the main glue/Wasm by their original absolute source
-        // paths and maps them to hashed filenames. Extra assets are irrelevant.
-        let source_path_normalized = crate::paths::normalize(source_path)?;
-        let mut matches = Vec::new();
-        for (path, entries) in &manifest.assets {
-            if crate::paths::normalize(Path::new(path))? == source_path_normalized {
-                matches.push(entries);
-            }
-        }
-        ensure!(
-            matches.len() <= 1,
-            "ambiguous Dioxus source artifact {}",
-            source_path.display()
-        );
+/// Filesystem storage operations for staged and built plugin directories.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+#[async_trait]
+pub trait PluginPackageStore: Send + Sync {
+    fn current_dir(&self) -> Result<PathBuf, PluginPackageError>;
 
-        let entries = matches.first().copied().with_context(|| {
-            format!(
-                "Dioxus manifest has no main artifact {}",
-                source_path.display()
-            )
-        })?;
-        ensure!(
-            entries.len() == 1,
-            "ambiguous Dioxus entrypoint {}",
-            source_path.display()
-        );
-        PluginFilePath::new(&entries[0].bundled_path)?;
-        let path = format!("assets/{}", entries[0].bundled_path);
-        ensure!(
-            public.join(&path).is_file(),
-            "Dioxus entrypoint is missing: {path}"
-        );
+    fn path_exists(&self, path: &Path) -> bool;
 
-        Ok(path)
-    };
+    fn is_file(&self, path: &Path) -> bool;
 
-    Ok(Entrypoint {
-        module: resolve(&source.join(bin).with_extension("js"))?,
-        wasm: resolve(&source.join(format!("{bin}_bg")).with_extension("wasm"))?,
-    })
+    fn clean_public(&self, target: &Path, public: &Path) -> Result<(), PluginPackageError>;
+
+    fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PluginPackageError>;
+
+    fn stage_output(
+        &self,
+        public: &Path,
+        manifest: &BuildManifest,
+        output: &Path,
+    ) -> Result<(), PluginPackageError>;
+
+    async fn read_manifest(&self, directory: &Path) -> Result<BuildManifest, PluginPackageError>;
+
+    fn list_files(
+        &self,
+        directory: &Path,
+    ) -> Result<Vec<(PluginFilePath, PathBuf)>, PluginPackageError>;
+
+    fn open_plugin_data(&self, files: Vec<(PluginFilePath, PathBuf)>) -> PluginData;
 }

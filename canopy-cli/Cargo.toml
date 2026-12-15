@@ -8,15 +8,25 @@ description = "Build browser plugins for Canopy"
 name = "canopy"
 path = "src/main.rs"
 
+[features]
+mock = ["dep:mockall"]
+
 [dependencies]
 anyhow = "1"
+async-trait = "0.1"
+canopy-plugin-registry = { path = "../canopy-plugin-registry" }
 cargo_metadata = "0.19"
 clap = { version = "4", features = ["derive"] }
+futures = "0.3"
+mockall = { version = "0.15", optional = true }
+oci-client = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
-walkdir = "2"
-canopy-plugin-registry = { path = "../canopy-plugin-registry" }
-oci-client = "0.18"
-futures = "0.3"
+thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util"] }
+walkdir = "2"
+
+[dev-dependencies]
+canopy-plugin-registry = { path = "../canopy-plugin-registry", features = ["mock"] }
+mockall = "0.15"

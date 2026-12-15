@@ -863,14 +863,17 @@ name = "canopy-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "canopy-plugin-registry",
  "cargo_metadata",
  "clap",
  "futures",
+ "mockall",
  "oci-client",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "walkdir",
 ]
