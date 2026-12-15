@@ -9,24 +9,16 @@ use crate::{
 pub fn Home() -> Element {
     let session_expired = use_signal_sync(|| false);
 
-    let bootstrap = use_resource(|| async {
-        match client_bootstrap().await {
-            Ok(bootstrap) => Ok(Some(bootstrap)),
-            Err(ApiError::Unauthorized) => Ok(None),
-            Err(error) => Err(error.to_string()),
-        }
-    });
+    let mut bootstrap = use_resource(client_bootstrap);
 
     if session_expired() {
         return rsx! { LoginForm { return_path: None } };
     }
 
-    let bootstrap = bootstrap.read();
-
-    match bootstrap.as_ref() {
-        Some(Ok(Some(bootstrap))) => {
-            let user = &bootstrap.user_profile;
-            let tenant = &bootstrap.tenant_info;
+    match bootstrap.read().as_ref() {
+        Some(Ok(session)) => {
+            let user = &session.user_profile;
+            let tenant = &session.tenant_info;
 
             rsx! {
                 header {
@@ -37,18 +29,21 @@ pub fn Home() -> Element {
                     span { "Signed in as {user.display_name}" }
                     span { style: "color:#657084;", "({user.email})" }
                 }
-                if let Some(plugin) = &bootstrap.root_plugin {
-                    CanopyHost { root_plugin: plugin.clone(), session_expired }
-                } else {
-                    main { style: "padding: 68px 20px 20px; font: 16px system-ui;",
-                        p { role: "alert",
-                            "This tenant isn't configured. Contact your tenant admin."
-                        }
-                    }
+                CanopyHost {
+                    root_plugin: session.root_plugin.clone(),
+                    session_expired,
+                    on_bootstrap_error: move |error| bootstrap.set(Some(Err(error))),
                 }
             }
         }
-        Some(Ok(None)) => rsx! { LoginForm { return_path: None } },
+        Some(Err(ApiError::TenantMissingSetup)) => rsx! {
+            main { style: "padding: 20px; font: 16px system-ui;",
+                p { role: "alert",
+                    "This tenant isn't configured. Contact your tenant admin."
+                }
+            }
+        },
+        Some(Err(ApiError::Unauthorized)) => rsx! { LoginForm { return_path: None } },
         Some(Err(error)) => {
             rsx! { div { role: "alert", "Unable to load your session: {error}" } LoginForm { return_path: None } }
         }

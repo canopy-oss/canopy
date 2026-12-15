@@ -1,4 +1,5 @@
 mod config;
+pub mod openapi;
 pub mod routes;
 mod state;
 
@@ -30,6 +31,12 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
 
     let origins = routes::extractors::origin::RequestOrigins::new(state.public_origin.clone());
 
+    let api = routes::api().with_state(routes::ApiState {
+        origins: origins.clone(),
+        tenants: state.tenants,
+        health: state.health_check,
+    });
+
     router
         .layer(SetResponseHeaderLayer::appending(
             header::CONTENT_SECURITY_POLICY,
@@ -39,14 +46,9 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
             header::X_FRAME_OPTIONS,
             HeaderValue::from_static("DENY"),
         ))
-        .merge(routes::auth::router(origins.clone()))
-        .merge(routes::bootstrap::router())
-        .merge(routes::user::router())
-        .merge(routes::oauth::consent_router(origins.clone()))
-        .merge(routes::tenant::router(state.tenants))
+        .merge(axum::Router::from(api))
         .merge(routes::plugin::router(state.plugins))
-        .merge(routes::events::router(state.events, origins.clone()))
-        .merge(routes::health::router(state.health_check))
+        .merge(routes::events::router(state.events, origins))
         .merge(routes::oauth::router(
             state.oauth_server,
             state.oauth_consent.clone(),

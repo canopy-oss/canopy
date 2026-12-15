@@ -1,10 +1,15 @@
+use std::sync::Arc;
+
 use axum::{
-    Json, Router,
+    Json,
+    extract::FromRef,
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use canopy_protocol::api::ErrorResponse;
+use canopy_services::{health::HealthCheckService, tenant::TenantService};
 use tower_http::set_header::SetResponseHeaderLayer;
+use utoipa_axum::router::OpenApiRouter;
 
 pub mod auth;
 pub mod bootstrap;
@@ -16,6 +21,23 @@ pub mod plugin;
 pub mod rpc;
 pub mod tenant;
 pub mod user;
+
+#[derive(Clone, FromRef)]
+pub(crate) struct ApiState {
+    pub origins: extractors::origin::RequestOrigins,
+    pub tenants: Arc<TenantService>,
+    pub health: Arc<HealthCheckService>,
+}
+
+pub(crate) fn api() -> OpenApiRouter<ApiState> {
+    bootstrap::router()
+        .merge(user::router())
+        .with_state::<ApiState>(())
+        .merge(health::router())
+        .merge(tenant::router())
+        .merge(auth::router())
+        .merge(oauth::consent_router())
+}
 
 #[derive(Debug)]
 pub(crate) struct ApiError {
@@ -52,7 +74,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn no_store(router: Router) -> Router {
+fn no_store<S: Clone + Send + Sync + 'static>(router: OpenApiRouter<S>) -> OpenApiRouter<S> {
     router.layer(SetResponseHeaderLayer::overriding(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store"),

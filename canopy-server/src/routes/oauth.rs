@@ -3,7 +3,10 @@ use super::{
     extractors::origin::{RequestOrigins, VerifiedOrigin},
     no_store,
 };
-use canopy_protocol::api::{ConsentDecision, ConsentDecisionResponse, ConsentDetailsResponse};
+use canopy_protocol::api::{
+    ConsentDecision, ConsentDecisionResponse, ConsentDetailsResponse, ErrorResponse,
+};
+use utoipa_axum::{router::OpenApiRouter, routes};
 use {
     crate::routes::{auth::cookies::AuthCookies, extractors::session::AuthenticatedSession},
     axum::{
@@ -24,20 +27,43 @@ use {
     uuid::Uuid,
 };
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 struct ConsentQuery {
+    #[param(format = "uuid")]
     txn: String,
 }
 
-pub fn consent_router(origins: RequestOrigins) -> Router {
+pub fn consent_router<S>() -> OpenApiRouter<S>
+where
+    S: Clone + Send + Sync + 'static,
+    RequestOrigins: axum::extract::FromRef<S>,
+{
     no_store(
-        Router::new()
-            .route("/api/oauth/consent", get(get_oauth_consent))
-            .route("/api/oauth/consent/decision", post(submit_oauth_consent))
-            .with_state(origins),
+        OpenApiRouter::default()
+            .routes(routes!(get_oauth_consent))
+            .routes(routes!(submit_oauth_consent)),
     )
 }
 
+/// Read a pending authorization using its browser binding cookie.
+#[utoipa::path(
+    get,
+    path = "/api/oauth/consent",
+    tag = "oauth",
+    operation_id = "get_oauth_consent",
+    params(ConsentQuery),
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 200, description = "Authorization details", body = ConsentDetailsResponse),
+        (status = 400, description = "Invalid authorization request or missing binding cookie",
+            content((ErrorResponse = "application/json"), (String = "text/plain"))),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Access denied", body = ErrorResponse),
+        (status = 409, description = "Session changed", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 async fn get_oauth_consent(
     session: AuthenticatedSession,
     Extension(oauth): Extension<Arc<OAuthConsentService>>,
@@ -84,6 +110,28 @@ async fn get_oauth_consent(
     }))
 }
 
+/// Approve or deny a pending authorization and clear its binding cookie.
+#[utoipa::path(
+    post,
+    path = "/api/oauth/consent/decision",
+    tag = "oauth",
+    operation_id = "submit_oauth_consent",
+    request_body = ConsentDecision,
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 200, description = "Optional client redirect", body = ConsentDecisionResponse,
+            headers(("Set-Cookie" = String, description = "Clear the authorization binding cookie"))),
+        (status = 400, description = "Invalid authorization request or missing binding cookie",
+            content((ErrorResponse = "application/json"), (String = "text/plain"))),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Access denied", body = ErrorResponse),
+        (status = 409, description = "Session changed", body = ErrorResponse),
+        (status = 413, description = "Body too large", body = String, content_type = "text/plain"),
+        (status = 415, description = "Expected JSON", body = String, content_type = "text/plain"),
+        (status = 422, description = "Invalid request fields", body = String, content_type = "text/plain"),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 async fn submit_oauth_consent(
     _: VerifiedOrigin,
     session: AuthenticatedSession,

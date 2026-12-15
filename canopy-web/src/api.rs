@@ -9,6 +9,8 @@ use serde::de::DeserializeOwned;
 pub(crate) enum ApiError {
     #[error("Authentication is required")]
     Unauthorized,
+    #[error("Tenant setup is incomplete")]
+    TenantMissingSetup,
     #[error("{0}")]
     Request(String),
     #[error(transparent)]
@@ -37,6 +39,10 @@ async fn decode<T: DeserializeOwned>(response: Response) -> Result<T, ApiError> 
 
 pub(crate) async fn client_bootstrap() -> Result<ClientBootstrapResponse, ApiError> {
     let response = Request::get("/api/client/bootstrap").send().await?;
+
+    if response.status() == 409 {
+        return Err(ApiError::TenantMissingSetup);
+    }
 
     decode(response).await
 }

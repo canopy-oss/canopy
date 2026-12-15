@@ -74,7 +74,7 @@ fn app(root: Option<PluginInstanceId>) -> Router {
 
     let bootstrap = BootstrapService::new(Arc::new(users), Arc::new(tenants), Arc::new(plugins));
 
-    router()
+    Router::from(router())
         .layer(Extension(Arc::new(bootstrap)))
         .layer(Extension(verifier()))
 }
@@ -87,7 +87,7 @@ async fn bootstrap_uses_the_signed_in_tenant() {
     let response = app(Some(root))
         .oneshot(
             Request::get("/api/client/bootstrap")
-                .header(header::AUTHORIZATION, &authorization)
+                .header(header::AUTHORIZATION, authorization)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -101,20 +101,27 @@ async fn bootstrap_uses_the_signed_in_tenant() {
     let bootstrap: ClientBootstrapResponse = serde_json::from_slice(&body).unwrap();
 
     assert_eq!(bootstrap.user_profile.display_name, "Alice Example");
+
     assert_eq!(
         bootstrap.user_profile.role,
         canopy_protocol::api::Role::Owner
     );
+
     assert_eq!(bootstrap.tenant_info.slug, "test-tenant");
 
     assert_eq!(
-        bootstrap.root_plugin.unwrap(),
+        bootstrap.root_plugin,
         RootPluginResponse {
             instance_id: root.to_string(),
             name: "example/tasks".into(),
             version: "2.0.0".into(),
         },
     );
+}
+
+#[tokio::test]
+async fn bootstrap_without_a_root_plugin_returns_conflict() {
+    let authorization = format!("Bearer {}", token(claims()));
 
     let response = app(None)
         .oneshot(
@@ -126,13 +133,14 @@ async fn bootstrap_uses_the_signed_in_tenant() {
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
 
     let body = response.into_body().collect().await.unwrap().to_bytes();
+    let error: ErrorResponse = serde_json::from_slice(&body).unwrap();
 
-    let bootstrap: ClientBootstrapResponse = serde_json::from_slice(&body).unwrap();
-
-    assert!(bootstrap.root_plugin.is_none());
+    assert_eq!(error.code, 409);
+    assert_eq!(error.message, "tenant has not yet been configured");
 }
 
 #[tokio::test]

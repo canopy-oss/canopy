@@ -5,8 +5,10 @@ use canopy_plugin::PluginInstance;
 use dioxus::prelude::*;
 use futures_util::future;
 
+use crate::api::ApiError;
 use crate::host_bridge::{
-    OutboundHostConnection, PluginHostBridgeConnection, WebsocketEventStream, WebsocketUrl,
+    EventStreamLoopError, OutboundHostConnection, PluginHostBridgeConnection, WebsocketEventStream,
+    WebsocketUrl,
 };
 
 use canopy_protocol::api::RootPluginResponse;
@@ -15,6 +17,7 @@ use canopy_protocol::api::RootPluginResponse;
 pub fn CanopyHost(
     root_plugin: RootPluginResponse,
     mut session_expired: SyncSignal<bool>,
+    on_bootstrap_error: EventHandler<ApiError>,
 ) -> Element {
     let mut mounted = use_signal(|| false);
 
@@ -32,9 +35,12 @@ pub fn CanopyHost(
         let rpc = pin!(bridge.serve_connection(inbound_connection));
         let events = pin!(event_stream.run(&bridge));
 
-        future::select(rpc, events).await;
-
-        session_expired.set(true);
+        match future::select(rpc, events).await {
+            future::Either::Right((EventStreamLoopError::BootstrapFailed(error), _)) => {
+                on_bootstrap_error.call(error);
+            }
+            _ => session_expired.set(true),
+        }
     });
 
     if mounted() {

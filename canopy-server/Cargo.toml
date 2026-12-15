@@ -2,17 +2,18 @@
 name = "canopy-server"
 version = "0.1.0"
 edition = "2024"
+default-run = "canopy-server"
 
 [dependencies]
 anyhow = "1"
 async-trait = "0.1.92"
-axum = { version = "0.8", features = ["ws"] }
+axum = { version = "0.8", features = ["ws", "macros"] }
 axum-extra = { version = "0.12.6", features = ["cookie", "typed-header"] }
 canopy-mcp-server = { path = "../canopy-mcp-server", features = ["axum"] }
 canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-plugin-executor-wasmtime = { path = "../canopy-plugin-executor-wasmtime" }
 canopy-plugin-registry = { path = "../canopy-plugin-registry" }
-canopy-protocol = { path = "../canopy-protocol" }
+canopy-protocol = { path = "../canopy-protocol", features = ["openapi"] }
 canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["in-memory"] }
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 canopy-server-repositories-seaorm = { path = "../canopy-server-repositories-seaorm", features = ["oauth-as"] }
@@ -30,6 +31,8 @@ tower = { version = "0.5", features = ["limit"] }
 tower-http = { version = "0.6", features = ["trace", "set-header", "fs"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
+utoipa = { version = "6", features = ["uuid"] }
+utoipa-axum = "0.3"
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
 
 [dev-dependencies]

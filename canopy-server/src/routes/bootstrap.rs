@@ -1,14 +1,33 @@
-use axum::{Extension, Json, Router, http::StatusCode, routing::get};
-use canopy_protocol::api::{ClientBootstrapResponse, RootPluginResponse, TenantResponse};
+use axum::{Extension, Json, http::StatusCode};
+use canopy_protocol::api::{
+    ClientBootstrapResponse, ErrorResponse, RootPluginResponse, TenantResponse,
+};
 use canopy_services::bootstrap::{BootstrapService, BootstrapServiceError};
 use std::sync::Arc;
+use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{ApiError, extractors::session::AuthenticatedSession, no_store, user::public_profile};
+use crate::routes::user::public_profile;
 
-pub fn router() -> Router {
-    no_store(Router::new().route("/api/client/bootstrap", get(client_bootstrap)))
+use super::{ApiError, extractors::session::AuthenticatedSession, no_store};
+
+pub fn router() -> OpenApiRouter {
+    no_store(OpenApiRouter::default().routes(routes!(client_bootstrap)))
 }
 
+/// Load the signed-in user, tenant and root plugin.
+#[utoipa::path(
+    get,
+    path = "/api/client/bootstrap",
+    tag = "client",
+    operation_id = "client_bootstrap",
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 200, description = "Client session", body = ClientBootstrapResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 409, description = "Tenant setup is incomplete", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 async fn client_bootstrap(
     session: AuthenticatedSession,
     Extension(service): Extension<Arc<BootstrapService>>,
@@ -23,11 +42,11 @@ async fn client_bootstrap(
             id: bootstrap.tenant_info.id.to_string(),
             slug: bootstrap.tenant_info.slug.into(),
         },
-        root_plugin: bootstrap.root_plugin.map(|plugin| RootPluginResponse {
-            instance_id: plugin.instance_id.to_string(),
-            name: plugin.name.to_string(),
-            version: plugin.version.to_string(),
-        }),
+        root_plugin: RootPluginResponse {
+            instance_id: bootstrap.root_plugin.instance_id.to_string(),
+            name: bootstrap.root_plugin.name.to_string(),
+            version: bootstrap.root_plugin.version.to_string(),
+        },
     }))
 }
 
@@ -38,6 +57,9 @@ impl From<BootstrapServiceError> for ApiError {
                 (StatusCode::UNAUTHORIZED, "Authentication is required")
             }
             BootstrapServiceError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, ""),
+            BootstrapServiceError::TenantMissingSetup => {
+                (StatusCode::CONFLICT, "tenant has not yet been configured")
+            }
         };
 
         Self::new(status, message)

@@ -49,6 +49,9 @@ impl From<BootstrapServiceError> for McpToolResult {
 
                 McpError::internal_error("discovery is unavailable", None)
             }
+            BootstrapServiceError::TenantMissingSetup => {
+                McpError::invalid_request("tenant has not been configured", None)
+            }
         };
 
         Self(Err(error))

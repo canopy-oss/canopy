@@ -62,7 +62,7 @@ impl TryFrom<Window> for WebsocketUrl {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum EventStreamLoopError {
+pub(crate) enum EventStreamLoopError {
     #[error("invalid websocket configuration")]
     InvalidWebsocketConfiguration,
     #[error("failed to verify session before opening event stream: {0}")]
@@ -75,7 +75,9 @@ impl EventStreamLoopError {
     fn retryable(&self) -> bool {
         match self {
             Self::InvalidWebsocketConfiguration => false,
-            Self::BootstrapFailed(error) => !matches!(error, ApiError::Unauthorized),
+            Self::BootstrapFailed(error) => {
+                !matches!(error, ApiError::Unauthorized | ApiError::TenantMissingSetup)
+            }
             Self::EventBusError(EventBusError::AlreadyConnected) => false,
             Self::EventBusError(EventBusError::Stream(_)) => true,
         }
@@ -112,7 +114,7 @@ impl WebsocketEventStream {
     }
 
     /// Runs the reconnect loop until a fatal or unauthorized error occurs.
-    pub async fn run<O>(&self, handler: &PluginHostBridge<O>)
+    pub async fn run<O>(&self, handler: &PluginHostBridge<O>) -> EventStreamLoopError
     where
         O: OutboundConnection,
     {
@@ -149,7 +151,8 @@ impl WebsocketEventStream {
                 Ok(()) => tracing::info!("event websocket disconnected, reconnecting ..."),
                 Err(error) => {
                     tracing::error!(?error, "unexpected end to event stream loop, terminating");
-                    break;
+
+                    return error;
                 }
             }
         }

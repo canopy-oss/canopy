@@ -3,31 +3,28 @@
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, State},
-    http::{HeaderValue, StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
-    routing::get,
 };
-use canopy_protocol::{GroupId, UserId};
+use canopy_protocol::{GroupId, UserId, api::ErrorResponse};
 use canopy_services::tenant::{NewUserGroup, TenantService, TenantServiceError, UserGroup};
 use serde::{Deserialize, Serialize};
-use tower_http::set_header::SetResponseHeaderLayer;
+use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::extractors::session::AuthenticatedSession;
 
-pub fn router(service: Arc<TenantService>) -> Router {
-    Router::new()
-        .route("/api/groups", get(list_groups).post(create_group))
-        .route(
-            "/api/groups/{id}",
-            get(get_group).put(update_group).delete(delete_group),
-        )
-        .layer(SetResponseHeaderLayer::overriding(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-store"),
-        ))
-        .with_state(service)
+pub fn router<S>() -> OpenApiRouter<S>
+where
+    S: Clone + Send + Sync + 'static,
+    Arc<TenantService>: axum::extract::FromRef<S>,
+{
+    super::no_store(
+        OpenApiRouter::default()
+            .routes(routes!(list_groups, create_group))
+            .routes(routes!(get_group, update_group, delete_group)),
+    )
 }
 
 struct TenantHttpError(TenantServiceError);
@@ -57,10 +54,11 @@ impl IntoResponse for TenantHttpError {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct SaveGroupRequest {
     name: String,
+    #[schema(value_type = Vec<Uuid>)]
     users: Vec<UserId>,
 }
 
@@ -73,10 +71,12 @@ impl From<SaveGroupRequest> for NewUserGroup {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 struct GroupResponse {
+    #[schema(value_type = Uuid)]
     id: GroupId,
     name: String,
+    #[schema(value_type = Vec<Uuid>)]
     users: Vec<UserId>,
 }
 
@@ -90,11 +90,25 @@ impl From<UserGroup> for GroupResponse {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 struct GroupListResponse {
     groups: Vec<GroupResponse>,
 }
 
+/// List tenant groups.
+#[utoipa::path(
+    get,
+    path = "/api/groups",
+    tag = "groups",
+    operation_id = "list_groups",
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 200, description = "Tenant groups", body = GroupListResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Tenant management role required", body = String, content_type = "text/plain"),
+        (status = 500, description = "Internal server error", body = String, content_type = "text/plain"),
+    )
+)]
 async fn list_groups(
     session: AuthenticatedSession,
     State(service): State<Arc<TenantService>>,
@@ -108,6 +122,23 @@ async fn list_groups(
     }))
 }
 
+/// Read a tenant group.
+#[utoipa::path(
+    get,
+    path = "/api/groups/{id}",
+    tag = "groups",
+    operation_id = "get_group",
+    params(("id" = Uuid, Path, description = "Group identifier")),
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 200, description = "Tenant group", body = GroupResponse),
+        (status = 400, description = "Invalid request", body = String, content_type = "text/plain"),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Tenant management role required", body = String, content_type = "text/plain"),
+        (status = 404, description = "Not found", body = String, content_type = "text/plain"),
+        (status = 500, description = "Internal server error", body = String, content_type = "text/plain"),
+    )
+)]
 async fn get_group(
     session: AuthenticatedSession,
     State(service): State<Arc<TenantService>>,
@@ -120,6 +151,27 @@ async fn get_group(
     Ok(Json(group.into()))
 }
 
+/// Create a tenant group.
+#[utoipa::path(
+    post,
+    path = "/api/groups",
+    tag = "groups",
+    operation_id = "create_group",
+    request_body = SaveGroupRequest,
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 201, description = "Tenant group", body = GroupResponse),
+        (status = 400, description = "Invalid request", body = String, content_type = "text/plain"),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Tenant management role required", body = String, content_type = "text/plain"),
+        (status = 404, description = "Not found", body = String, content_type = "text/plain"),
+        (status = 409, description = "Tenant update conflicted", body = String, content_type = "text/plain"),
+        (status = 413, description = "Body too large", body = String, content_type = "text/plain"),
+        (status = 415, description = "Expected JSON", body = String, content_type = "text/plain"),
+        (status = 422, description = "Invalid request fields", body = String, content_type = "text/plain"),
+        (status = 500, description = "Internal server error", body = String, content_type = "text/plain"),
+    )
+)]
 async fn create_group(
     session: AuthenticatedSession,
     State(service): State<Arc<TenantService>>,
@@ -132,6 +184,28 @@ async fn create_group(
     Ok((StatusCode::CREATED, Json(created.into())))
 }
 
+/// Replace a tenant group.
+#[utoipa::path(
+    put,
+    path = "/api/groups/{id}",
+    tag = "groups",
+    operation_id = "update_group",
+    params(("id" = Uuid, Path, description = "Group identifier")),
+    request_body = SaveGroupRequest,
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 200, description = "Tenant group", body = GroupResponse),
+        (status = 400, description = "Invalid request", body = String, content_type = "text/plain"),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Tenant management role required", body = String, content_type = "text/plain"),
+        (status = 404, description = "Not found", body = String, content_type = "text/plain"),
+        (status = 409, description = "Tenant update conflicted", body = String, content_type = "text/plain"),
+        (status = 413, description = "Body too large", body = String, content_type = "text/plain"),
+        (status = 415, description = "Expected JSON", body = String, content_type = "text/plain"),
+        (status = 422, description = "Invalid request fields", body = String, content_type = "text/plain"),
+        (status = 500, description = "Internal server error", body = String, content_type = "text/plain"),
+    )
+)]
 async fn update_group(
     session: AuthenticatedSession,
     State(service): State<Arc<TenantService>>,
@@ -145,6 +219,24 @@ async fn update_group(
     Ok(Json(updated.into()))
 }
 
+/// Delete a tenant group.
+#[utoipa::path(
+    delete,
+    path = "/api/groups/{id}",
+    tag = "groups",
+    operation_id = "delete_group",
+    params(("id" = Uuid, Path, description = "Group identifier")),
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 204, description = "Group deleted"),
+        (status = 400, description = "Invalid request", body = String, content_type = "text/plain"),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Tenant management role required", body = String, content_type = "text/plain"),
+        (status = 404, description = "Not found", body = String, content_type = "text/plain"),
+        (status = 409, description = "Tenant update conflicted", body = String, content_type = "text/plain"),
+        (status = 500, description = "Internal server error", body = String, content_type = "text/plain"),
+    )
+)]
 async fn delete_group(
     session: AuthenticatedSession,
     State(service): State<Arc<TenantService>>,

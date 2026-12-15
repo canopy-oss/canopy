@@ -13,7 +13,7 @@ use crate::{rpc::PluginDescription, tenant::PublicTenantInfo, user::PublicUserPr
 pub struct ClientBootstrap {
     pub user_profile: PublicUserProfile,
     pub tenant_info: PublicTenantInfo,
-    pub root_plugin: Option<PluginDescription>,
+    pub root_plugin: PluginDescription,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -22,6 +22,8 @@ pub enum BootstrapServiceError {
     UserNotFound,
     #[error("tenant not found")]
     TenantNotFound,
+    #[error("tenant has not completed setup")]
+    TenantMissingSetup,
     #[error("internal error: {0}")]
     Internal(anyhow::Error),
 }
@@ -89,7 +91,8 @@ impl BootstrapService {
         .await
         .transpose()?
         .flatten()
-        .map(PluginDescription::from);
+        .map(PluginDescription::from)
+        .ok_or(BootstrapServiceError::TenantMissingSetup)?;
 
         Ok(ClientBootstrap {
             user_profile: user.into(),

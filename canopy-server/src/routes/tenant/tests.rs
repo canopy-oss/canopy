@@ -48,7 +48,7 @@ fn app(users: MockUserRepository, tenants: MockTenantRepository) -> axum::Router
     let authz = Arc::new(AuthorizationService::new(users, tenants.clone(), plugins));
     let service = Arc::new(TenantService::new(tenants, authz));
 
-    super::router(service).layer(Extension(session::verifier()))
+    axum::Router::from(super::router().with_state(service)).layer(Extension(session::verifier()))
 }
 
 fn request(

@@ -1,13 +1,28 @@
 use super::{ApiError, extractors::session::AuthenticatedSession, no_store};
-use axum::{Extension, Json, Router, http::StatusCode, routing::get};
-use canopy_protocol::api::{CurrentUserResponse, Role};
+use axum::{Extension, Json, http::StatusCode};
+use canopy_protocol::api::{CurrentUserResponse, ErrorResponse, Role};
 use canopy_services::user::{PublicUserProfile, UserRole, UserService, UserServiceError};
 use std::sync::Arc;
+use utoipa_axum::{router::OpenApiRouter, routes};
 
-pub fn router() -> Router {
-    no_store(Router::new().route("/api/user/me", get(me)))
+pub fn router() -> OpenApiRouter {
+    no_store(OpenApiRouter::default().routes(routes!(me)))
 }
 
+/// Read the signed-in user profile.
+#[utoipa::path(
+    get,
+    path = "/api/user/me",
+    tag = "user",
+    operation_id = "me",
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 200, description = "Public user profile", body = CurrentUserResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Access denied", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
 async fn me(
     session: AuthenticatedSession,
     Extension(users): Extension<Arc<UserService>>,

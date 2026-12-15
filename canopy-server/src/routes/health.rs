@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
-use axum::{Json, Router, extract::State, routing::get};
+use axum::{Json, extract::State};
 use canopy_services::health::{Health, HealthCheckService};
+use utoipa_axum::{router::OpenApiRouter, routes};
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct HealthResponse {
     pub status: String,
 }
@@ -16,12 +17,24 @@ impl From<Health> for HealthResponse {
     }
 }
 
-pub fn router(service: Arc<HealthCheckService>) -> Router {
-    Router::new()
-        .route("/api/health", get(health))
-        .with_state(service)
+pub fn router<S>() -> OpenApiRouter<S>
+where
+    S: Clone + Send + Sync + 'static,
+    Arc<HealthCheckService>: axum::extract::FromRef<S>,
+{
+    OpenApiRouter::default().routes(routes!(health))
 }
 
+/// Check server health.
+#[utoipa::path(
+    get,
+    path = "/api/health",
+    tag = "health",
+    operation_id = "health",
+    responses(
+        (status = 200, description = "Server status", body = HealthResponse),
+    )
+)]
 async fn health(State(service): State<Arc<HealthCheckService>>) -> Json<HealthResponse> {
     Json(service.check().into())
 }
@@ -39,7 +52,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_endpoint_returns_ok() {
-        let response = router(Arc::new(HealthCheckService))
+        let response = axum::Router::from(router().with_state(Arc::new(HealthCheckService)))
             .oneshot(Request::get("/api/health").body(Body::empty()).unwrap())
             .await
             .unwrap();

@@ -73,7 +73,7 @@ async fn build_app() -> Router {
     let origins = RequestOrigins::new(Some(ORIGIN.parse().unwrap()));
 
     router(server, oauth_consent.clone())
-        .merge(consent_router(origins))
+        .merge(Router::from(consent_router().with_state(origins)))
         .layer(Extension(oauth_consent))
         .layer(Extension(verifier()))
         .layer(Extension(AuthCookies::Secure))
