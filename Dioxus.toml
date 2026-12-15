@@ -1,2 +1,23 @@
 [web.app]
 title = "Canopy"
+
+[[web.proxy]]
+backend = "http://127.0.0.1:3001/api"
+
+[[web.proxy]]
+backend = "http://127.0.0.1:3001/plugins"
+
+[[web.proxy]]
+backend = "http://127.0.0.1:3001/mcp"
+
+[[web.proxy]]
+backend = "http://127.0.0.1:3001/.well-known"
+
+[[web.proxy]]
+backend = "http://127.0.0.1:3001/authorize"
+
+[[web.proxy]]
+backend = "http://127.0.0.1:3001/token"
+
+[[web.proxy]]
+backend = "http://127.0.0.1:3001/revoke"

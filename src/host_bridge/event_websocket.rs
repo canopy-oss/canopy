@@ -1,10 +1,10 @@
 use std::time::Duration;
 
+use crate::api::ApiError;
 use anyhow::anyhow;
 use backon::{ExponentialBuilder, Retryable};
 use canopy_host_bridge::{EventBusError, OutboundConnection, PluginHostBridge};
 use canopy_protocol::events::{ClientMessage, EventStreamError, ServerMessage};
-use dioxus::fullstack::{HttpError, StatusCode};
 use futures_util::{SinkExt, StreamExt, future};
 use gloo_net::websocket::{Message, WebSocketError, futures::WebSocket};
 use web_sys::{Window, js_sys};
@@ -66,7 +66,7 @@ enum EventStreamLoopError {
     #[error("invalid websocket configuration")]
     InvalidWebsocketConfiguration,
     #[error("failed to verify session before opening event stream: {0}")]
-    BootstrapFailed(#[from] HttpError),
+    BootstrapFailed(#[from] ApiError),
     #[error("event bus produced an error: {0}")]
     EventBusError(#[from] EventBusError),
 }
@@ -75,7 +75,7 @@ impl EventStreamLoopError {
     fn retryable(&self) -> bool {
         match self {
             Self::InvalidWebsocketConfiguration => false,
-            Self::BootstrapFailed(error) => error.status != StatusCode::UNAUTHORIZED,
+            Self::BootstrapFailed(error) => !matches!(error, ApiError::Unauthorized),
             Self::EventBusError(EventBusError::AlreadyConnected) => false,
             Self::EventBusError(EventBusError::Stream(_)) => true,
         }
@@ -118,7 +118,7 @@ impl WebsocketEventStream {
     {
         loop {
             let result = (|| async {
-                crate::routes::bootstrap::client_bootstrap().await?;
+                crate::api::client_bootstrap().await?;
 
                 let Ok(socket) = WebSocket::open(self.url.as_str()) else {
                     return Err(EventStreamLoopError::InvalidWebsocketConfiguration);

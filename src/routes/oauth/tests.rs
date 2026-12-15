@@ -18,7 +18,9 @@ use tower::ServiceExt;
 
 use crate::routes::auth::cookies::AuthCookies;
 
-use super::router;
+use super::{RequestOrigins, consent_router, router};
+use crate::routes::extractors::session::tests::{claims, token, verifier};
+use canopy_protocol::api::{ConsentDecision, ConsentDecisionResponse};
 
 const ORIGIN: &str = "https://canopy.example.com";
 const CLIENT_ID: &str = "https://client.example.com/oauth/client.json";
@@ -68,7 +70,13 @@ async fn build_app() -> Router {
         Arc::new(resolver),
     ));
 
-    router(server, oauth_consent).layer(Extension(AuthCookies::Secure))
+    let origins = RequestOrigins::new(Some(ORIGIN.parse().unwrap()));
+
+    router(server, oauth_consent.clone())
+        .merge(consent_router(origins))
+        .layer(Extension(oauth_consent))
+        .layer(Extension(verifier()))
+        .layer(Extension(AuthCookies::Secure))
 }
 
 #[tokio::test]
@@ -150,4 +158,76 @@ fn urlencoding_minimal(input: &str) -> String {
     }
 
     out
+}
+
+#[tokio::test]
+async fn denial_requires_same_origin_and_clears_the_binding_cookie() {
+    let app = build_app().await;
+    let challenge =
+        code_challenge_s256("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+
+    let uri = format!(
+        "/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={challenge}&code_challenge_method=S256&scope=mcp%3Aaccess&state=s1",
+        urlencoding_minimal(CLIENT_ID),
+        urlencoding_minimal(REDIRECT_URI),
+    );
+
+    let response = app
+        .clone()
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    let txn = response.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .strip_prefix("/oauth/consent?txn=")
+        .unwrap();
+
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+
+    let decision = ConsentDecision {
+        txn: txn.to_owned(),
+        approved: false,
+    };
+
+    let request = |origin: &str| {
+        Request::post("/api/oauth/consent/decision")
+            .header(header::ORIGIN, origin)
+            .header(header::COOKIE, cookie)
+            .header(header::AUTHORIZATION, format!("Bearer {}", token(claims())))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&decision).unwrap()))
+            .unwrap()
+    };
+
+    let refused = app
+        .clone()
+        .oneshot(request("https://other.example"))
+        .await
+        .unwrap();
+
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    let denied = app.oneshot(request(ORIGIN)).await.unwrap();
+
+    assert_eq!(denied.status(), StatusCode::OK);
+    assert_eq!(denied.headers()[header::CACHE_CONTROL], "no-store");
+
+    let cleared = denied.headers()[header::SET_COOKIE].to_str().unwrap();
+
+    assert!(cleared.starts_with(&format!("__Host-canopy_oauth_{txn}=")));
+    assert!(cleared.contains("Max-Age=0"));
+
+    let body = denied.into_body().collect().await.unwrap().to_bytes();
+    let decision: ConsentDecisionResponse = serde_json::from_slice(&body).unwrap();
+
+    assert!(decision.redirect_url.is_none());
 }

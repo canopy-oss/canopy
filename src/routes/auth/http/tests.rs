@@ -57,19 +57,18 @@ fn invalid_cookie_headers_fail_with_a_safe_internal_error() {
     let Err(error) = LoginHttpResponse::try_from((login, AuthCookies::Secure)) else {
         panic!("expected invalid cookie header to fail");
     };
-    let error = HttpError::from(error);
 
     assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(error.message.as_deref(), Some("Login is unavailable"));
+    assert_eq!(error.message, "Login is unavailable");
 }
 
 #[test]
 fn invalid_tenant_ids_convert_to_bad_request() {
     let error = uuid::Uuid::parse_str("invalid-tenant-id").unwrap_err();
-    let error = HttpError::from(AuthHttpError::from(error));
+    let error = ApiError::from(error);
 
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
-    assert_eq!(error.message.as_deref(), Some("Invalid tenant ID"));
+    assert_eq!(error.message, "Invalid tenant ID");
 }
 
 #[test]
@@ -179,10 +178,10 @@ fn service_errors_convert_to_http_statuses_and_safe_public_messages() {
             "Login is unavailable",
         ),
     ] {
-        let error = HttpError::from(AuthHttpError::from(error));
+        let error = ApiError::from(error);
 
         assert_eq!(error.status, status);
-        assert_eq!(error.message.as_deref(), Some(message));
+        assert_eq!(error.message, message);
     }
 }
 

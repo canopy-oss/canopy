@@ -1,7 +1,9 @@
-use dioxus::prelude::*;
-use serde::{Deserialize, Serialize};
-
-#[cfg(feature = "server")]
+use super::{
+    ApiError,
+    extractors::origin::{RequestOrigins, VerifiedOrigin},
+    no_store,
+};
+use canopy_protocol::api::{ConsentDecision, ConsentDecisionResponse, ConsentDetailsResponse};
 use {
     crate::routes::{auth::cookies::AuthCookies, extractors::session::AuthenticatedSession},
     axum::{
@@ -13,8 +15,8 @@ use {
     },
     axum_extra::extract::cookie::{Cookie, CookieJar, SameSite},
     canopy_services::oauth::{
-        AuthorizationRequest, AuthorizationServer, CanopyOAuthSubject, ConsentDetails,
-        OAuthConsentError, OAuthConsentService, Storage,
+        AuthorizationRequest, AuthorizationServer, CanopyOAuthSubject, OAuthConsentError,
+        OAuthConsentService, Storage,
     },
     oauth_as::{AuthorizationService, ServiceBuilder, SystemClock},
     std::sync::Arc,
@@ -22,68 +24,42 @@ use {
     uuid::Uuid,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConsentDetailsResponse {
-    pub transaction_id: String,
-    pub client_id: String,
-    pub client_name: String,
-    pub client_host: String,
-    pub redirect_host: String,
-    pub redirect_is_loopback: bool,
-    pub resource: String,
-    pub scopes: Vec<String>,
-    pub tenant_slug: String,
-    pub user_display_name: String,
-    pub user_email: String,
+#[derive(serde::Deserialize)]
+struct ConsentQuery {
+    txn: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConsentDecisionResponse {
-    pub redirect_url: Option<String>,
+pub fn consent_router(origins: RequestOrigins) -> Router {
+    no_store(
+        Router::new()
+            .route("/api/oauth/consent", get(get_oauth_consent))
+            .route("/api/oauth/consent/decision", post(submit_oauth_consent))
+            .with_state(origins),
+    )
 }
 
-#[cfg(feature = "server")]
-impl From<ConsentDetails> for ConsentDetailsResponse {
-    fn from(value: ConsentDetails) -> Self {
-        Self {
-            transaction_id: value.transaction_id.to_string(),
-            client_id: value.client_id,
-            client_name: value.client_name,
-            client_host: value.client_host,
-            redirect_host: value.redirect_host,
-            redirect_is_loopback: value.redirect_is_loopback,
-            resource: value.resource,
-            scopes: value.scopes,
-            tenant_slug: value.tenant_slug,
-            user_display_name: value.user_display_name,
-            user_email: value.user_email,
-        }
-    }
-}
-
-/// Fetches consent details for a pending OAuth authorization transaction and binds
-/// the pending request to the currently signed-in account and session.
-#[get("/api/oauth/consent?txn", session: AuthenticatedSession, oauth: Extension<Arc<OAuthConsentService>>, cookies: CookieJar, policy: Extension<AuthCookies>)]
-pub async fn get_oauth_consent(txn: String) -> Result<ConsentDetailsResponse, HttpError> {
-    if let Some(context) = FullstackContext::current() {
-        context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    }
-
+async fn get_oauth_consent(
+    session: AuthenticatedSession,
+    Extension(oauth): Extension<Arc<OAuthConsentService>>,
+    cookies: CookieJar,
+    Extension(policy): Extension<AuthCookies>,
+    Query(ConsentQuery { txn }): Query<ConsentQuery>,
+) -> Result<Json<ConsentDetailsResponse>, ApiError> {
     let txn_id = txn
         .parse::<Uuid>()
-        .map_err(|_| HttpError::new(StatusCode::BAD_REQUEST, "Invalid authorization request"))?;
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Invalid authorization request"))?;
 
     let browser_binding = cookies
         .get(&policy.oauth_name(&txn))
         .map(|cookie| cookie.value())
         .ok_or_else(|| {
-            HttpError::new(
+            ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "Missing authorization session cookie",
             )
         })?;
 
-    let details = oauth
+    let value = oauth
         .get_consent_details(
             txn_id,
             browser_binding,
@@ -93,23 +69,32 @@ pub async fn get_oauth_consent(txn: String) -> Result<ConsentDetailsResponse, Ht
         .await
         .map_err(convert_consent_error)?;
 
-    Ok(details.into())
+    Ok(Json(ConsentDetailsResponse {
+        transaction_id: value.transaction_id.to_string(),
+        client_id: value.client_id,
+        client_name: value.client_name,
+        client_host: value.client_host,
+        redirect_host: value.redirect_host,
+        redirect_is_loopback: value.redirect_is_loopback,
+        resource: value.resource,
+        scopes: value.scopes,
+        tenant_slug: value.tenant_slug,
+        user_display_name: value.user_display_name,
+        user_email: value.user_email,
+    }))
 }
 
-/// Approves or denies a pending OAuth authorization transaction.
-#[post("/api/oauth/consent/decision", session: AuthenticatedSession, oauth: Extension<Arc<OAuthConsentService>>, cookies: CookieJar, policy: Extension<AuthCookies>)]
-pub async fn submit_oauth_consent(
-    txn: String,
-    approved: bool,
-) -> Result<ConsentDecisionResponse, HttpError> {
-    let context = FullstackContext::current()
-        .ok_or_else(|| HttpError::new(StatusCode::INTERNAL_SERVER_ERROR, "Unavailable"))?;
-
-    context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-
+async fn submit_oauth_consent(
+    _: VerifiedOrigin,
+    session: AuthenticatedSession,
+    Extension(oauth): Extension<Arc<OAuthConsentService>>,
+    cookies: CookieJar,
+    Extension(policy): Extension<AuthCookies>,
+    Json(ConsentDecision { txn, approved }): Json<ConsentDecision>,
+) -> Result<impl IntoResponse, ApiError> {
     let txn_id = txn
         .parse::<Uuid>()
-        .map_err(|_| HttpError::new(StatusCode::BAD_REQUEST, "Invalid authorization request"))?;
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Invalid authorization request"))?;
 
     let cookie_name = policy.oauth_name(&txn);
 
@@ -117,7 +102,7 @@ pub async fn submit_oauth_consent(
         .get(&cookie_name)
         .map(|cookie| cookie.value())
         .ok_or_else(|| {
-            HttpError::new(
+            ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "Missing authorization session cookie",
             )
@@ -153,15 +138,13 @@ pub async fn submit_oauth_consent(
         .max_age(time::Duration::ZERO)
         .build();
 
-    if let Ok(header_value) = HeaderValue::from_str(&clear_cookie.to_string()) {
-        context.add_response_header(header::SET_COOKIE, header_value);
-    }
-
-    Ok(ConsentDecisionResponse { redirect_url })
+    Ok((
+        cookies.add(clear_cookie),
+        Json(ConsentDecisionResponse { redirect_url }),
+    ))
 }
 
-#[cfg(feature = "server")]
-fn convert_consent_error(error: OAuthConsentError) -> HttpError {
+fn convert_consent_error(error: OAuthConsentError) -> ApiError {
     let (status, message) = match error {
         OAuthConsentError::InvalidTransaction => (
             StatusCode::BAD_REQUEST,
@@ -178,15 +161,13 @@ fn convert_consent_error(error: OAuthConsentError) -> HttpError {
         ),
     };
 
-    HttpError::new(status, message)
+    ApiError::new(status, message)
 }
 
-#[cfg(feature = "server")]
 const MAX_CONCURRENT_AUTHORIZATIONS: usize = 32;
 
 /// Mounts the canonical `oauth-as` HTTP endpoints (`/.well-known/oauth-authorization-server`,
 /// `/token`, `/revoke`) alongside Canopy's browser-bound `/authorize` handoff.
-#[cfg(feature = "server")]
 pub fn router<S: Storage + Send + Sync + 'static>(
     server: Arc<AuthorizationServer<S>>,
     consent: Arc<OAuthConsentService>,
@@ -212,7 +193,6 @@ pub fn router<S: Storage + Send + Sync + 'static>(
         .merge(protocol_routes)
 }
 
-#[cfg(feature = "server")]
 async fn handle_oauth_as<S: Storage + Send + Sync + 'static>(
     State(service): State<AuthorizationService<S, SystemClock>>,
     request: Request,
@@ -223,7 +203,6 @@ async fn handle_oauth_as<S: Storage + Send + Sync + 'static>(
     }
 }
 
-#[cfg(feature = "server")]
 async fn authorize(
     State(oauth): State<Arc<OAuthConsentService>>,
     Extension(policy): Extension<AuthCookies>,
@@ -277,7 +256,6 @@ async fn authorize(
     response
 }
 
-#[cfg(feature = "server")]
 fn authorize_error_response(error: OAuthConsentError) -> Response {
     let mut response = match error {
         OAuthConsentError::Direct(body) => {

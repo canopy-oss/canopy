@@ -1,76 +1,75 @@
-use dioxus::fullstack::response::Response;
-use dioxus::prelude::*;
+use axum::{
+    Extension, Json, Router,
+    extract::Query,
+    http::{HeaderValue, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use axum_extra::extract::cookie::CookieJar;
+use canopy_protocol::api::LoginResponse;
+use canopy_services::authn::AuthenticationService;
+use std::sync::Arc;
+use tower_http::set_header::SetResponseHeaderLayer;
 
-#[cfg(feature = "server")]
-use {
-    self::cookies::AuthCookies,
-    self::http::{
-        AuthHttpError, CallbackHttpRequest, CallbackHttpResponse, CallbackQuery, LoginHttpResponse,
-    },
-    axum::{
-        Extension,
-        extract::Query,
-        http::{HeaderValue, header},
-    },
-    axum_extra::extract::cookie::CookieJar,
-    canopy_services::authn::AuthenticationService,
-    std::sync::Arc,
+use self::cookies::AuthCookies;
+use self::http::{CallbackHttpRequest, CallbackHttpResponse, CallbackQuery, LoginHttpResponse};
+use super::{
+    ApiError,
+    extractors::origin::{RequestOrigins, VerifiedOrigin},
+    no_store,
 };
 
-#[cfg(feature = "server")]
-pub(super) mod http;
-
-#[cfg(feature = "server")]
 pub(crate) mod cookies;
+mod http;
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct LoginResponse {
-    pub authorization_url: String,
-    /// RFC 3339 timestamp for the pending login's expiry.
-    pub expires_at: String,
+#[derive(serde::Deserialize)]
+struct LoginQuery {
+    tenant_slug: String,
+    return_path: Option<String>,
 }
 
-/// Provider redirect endpoint. Tenant selection and all callback values are untrusted input.
-#[get("/api/auth/callback", auth: Extension<Arc<AuthenticationService>>, query: Query<CallbackQuery>, cookies: CookieJar, policy: Extension<AuthCookies>)]
-pub async fn oidc_callback() -> Result<Response, HttpError> {
-    let context = FullstackContext::current().ok_or_else(AuthHttpError::unavailable)?;
-
-    context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-
-    context.add_response_header(
+pub fn router(origins: RequestOrigins) -> Router {
+    let callback = get(oidc_callback).layer(SetResponseHeaderLayer::overriding(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
-    );
+    ));
 
-    let request = CallbackHttpRequest::try_from((query.0, cookies, policy.0))?;
+    no_store(
+        Router::new()
+            .route("/api/auth/callback", callback)
+            .route("/api/auth/login", post(login_tenant))
+            .with_state(origins),
+    )
+}
+
+async fn oidc_callback(
+    Extension(auth): Extension<Arc<AuthenticationService>>,
+    Query(query): Query<CallbackQuery>,
+    cookies: CookieJar,
+    Extension(policy): Extension<AuthCookies>,
+) -> Result<Response, ApiError> {
+    let request = CallbackHttpRequest::try_from((query, cookies, policy))?;
 
     let session = auth
         .callback_tenant(request.tenant_id, request.callback)
-        .await
-        .map_err(AuthHttpError::from)?;
+        .await?;
 
-    let response = CallbackHttpResponse::try_from((session, policy.0))?;
+    let response = CallbackHttpResponse::try_from((session, policy))?;
 
     Ok(response.0)
 }
 
-/// Start login, then navigate the browser to the returned authorization URL.
-/// Dioxus serializes HttpError as JSON containing `code` and `message`.
-#[post("/api/auth/login?tenant_slug&return_path", auth: Extension<Arc<AuthenticationService>>, policy: Extension<AuthCookies>)]
-pub async fn login_tenant(
-    tenant_slug: String,
-    return_path: Option<String>,
-) -> Result<LoginResponse, HttpError> {
-    let context = FullstackContext::current().ok_or_else(AuthHttpError::unavailable)?;
-    context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-
+async fn login_tenant(
+    _: VerifiedOrigin,
+    Extension(auth): Extension<Arc<AuthenticationService>>,
+    Extension(policy): Extension<AuthCookies>,
+    Query(query): Query<LoginQuery>,
+) -> Result<impl IntoResponse, ApiError> {
     let login = auth
-        .login_tenant_with_return_path(&tenant_slug, return_path.as_deref())
-        .await
-        .map_err(AuthHttpError::from)?;
+        .login_tenant_with_return_path(&query.tenant_slug, query.return_path.as_deref())
+        .await?;
 
-    let response = LoginHttpResponse::try_from((login, policy.0))?;
-    context.add_response_header(header::SET_COOKIE, response.cookie);
+    let response = LoginHttpResponse::try_from((login, policy))?;
 
-    Ok(response.body)
+    Ok(([(header::SET_COOKIE, response.cookie)], Json(response.body)))
 }

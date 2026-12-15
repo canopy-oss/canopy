@@ -1,10 +1,10 @@
+use axum::http::header;
 use axum::{Router, body::Body, http::Request};
 use canopy_server_repositories::{
     plugin::{MockPluginRepository, PluginInstance, PluginInstanceId},
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantId},
     users::{MockUserRepository, Profile, User, UserId, UserStatus},
 };
-use dioxus::server::{DioxusRouterExt, FullstackState, ServeConfig};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -74,16 +74,13 @@ fn app(root: Option<PluginInstanceId>) -> Router {
 
     let bootstrap = BootstrapService::new(Arc::new(users), Arc::new(tenants), Arc::new(plugins));
 
-    Router::new()
-        .register_server_functions()
-        .route("/", axum::routing::get(FullstackState::render_handler))
-        .with_state(FullstackState::new(ServeConfig::new(), crate::App))
+    router()
         .layer(Extension(Arc::new(bootstrap)))
         .layer(Extension(verifier()))
 }
 
 #[tokio::test]
-async fn bootstrap_and_main_page_use_the_signed_in_tenant() {
+async fn bootstrap_uses_the_signed_in_tenant() {
     let root = PluginInstanceId::from(Uuid::from_u128(3));
     let authorization = format!("Bearer {}", token(claims()));
 
@@ -106,7 +103,7 @@ async fn bootstrap_and_main_page_use_the_signed_in_tenant() {
     assert_eq!(bootstrap.user_profile.display_name, "Alice Example");
     assert_eq!(
         bootstrap.user_profile.role,
-        crate::routes::user::Role::Owner
+        canopy_protocol::api::Role::Owner
     );
     assert_eq!(bootstrap.tenant_info.slug, "test-tenant");
 
@@ -121,7 +118,7 @@ async fn bootstrap_and_main_page_use_the_signed_in_tenant() {
 
     let response = app(None)
         .oneshot(
-            Request::get("/")
+            Request::get("/api/client/bootstrap")
                 .header(header::AUTHORIZATION, authorization)
                 .body(Body::empty())
                 .unwrap(),
@@ -132,11 +129,29 @@ async fn bootstrap_and_main_page_use_the_signed_in_tenant() {
     assert_eq!(response.status(), StatusCode::OK);
 
     let body = response.into_body().collect().await.unwrap().to_bytes();
-    let page = std::str::from_utf8(&body).unwrap();
 
-    assert!(page.contains("Alice Example"));
-    assert!(page.contains("alice@example.com"));
-    assert!(page.contains("test-tenant"));
-    assert!(page.contains("Contact your tenant admin."));
-    assert!(!page.contains("canopy-root-plugin"));
+    let bootstrap: ClientBootstrapResponse = serde_json::from_slice(&body).unwrap();
+
+    assert!(bootstrap.root_plugin.is_none());
+}
+
+#[tokio::test]
+async fn anonymous_bootstrap_returns_json() {
+    let response = app(None)
+        .oneshot(
+            Request::get("/api/client/bootstrap")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let error: canopy_protocol::api::ErrorResponse = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(error.code, 401);
+    assert_eq!(error.message, "Authentication is required");
 }

@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use gloo_net::http::Request;
 use serde_json::Value;
 
-use crate::routes::rpc::{RPC_MESSAGE_HEADER, RPC_STATUS_HEADER};
+use canopy_protocol::rpc::{RPC_MESSAGE_HEADER, RPC_STATUS_HEADER};
 
 /// Sends host requests to a plugin instance over the HTTP RPC endpoint.
 #[derive(Clone)]

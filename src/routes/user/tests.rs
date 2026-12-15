@@ -7,7 +7,7 @@ use super::*;
 
 #[test]
 fn profile_conversion_only_exposes_the_public_fields() {
-    let response = CurrentUserResponse::from(PublicUserProfile {
+    let response = public_profile(PublicUserProfile {
         user_id: uuid::Uuid::from_u128(2).into(),
         role: UserRole::Admin,
         display_name: "Alice".into(),
@@ -43,9 +43,9 @@ fn user_errors_map_to_http_statuses_without_leaking_repository_errors() {
             "",
         ),
     ] {
-        let error = errors::convert_user_error(error);
+        let error = ApiError::from(error);
 
         assert_eq!(error.status, status);
-        assert_eq!(error.message.as_deref(), Some(message));
+        assert_eq!(error.message, message);
     }
 }

@@ -92,7 +92,7 @@ impl AuthenticationService {
         http_client: &C,
     ) -> Result<TenantLogin, AuthenticationServiceError>
     where
-        C: for<'c> AsyncHttpClient<'c>,
+        C: for<'c> AsyncHttpClient<'c, Future: Send> + Sync,
     {
         self.login_tenant_with_return_path_and_http_client(tenant_slug, None, http_client)
             .await
@@ -105,7 +105,7 @@ impl AuthenticationService {
         http_client: &C,
     ) -> Result<TenantLogin, AuthenticationServiceError>
     where
-        C: for<'c> AsyncHttpClient<'c>,
+        C: for<'c> AsyncHttpClient<'c, Future: Send> + Sync,
     {
         let tenant_slug = TenantSlug::try_from(tenant_slug.to_owned())
             .map_err(|_| AuthenticationServiceError::InvalidTenantSlug)?;
@@ -284,27 +284,47 @@ pub(super) fn http_client(
         .map_err(|_| AuthenticationServiceError::ProviderDiscovery)
 }
 
+struct DiscoveryClient<'a, C> {
+    http_client: &'a C,
+    allow_insecure_loopback: bool,
+}
+
+impl<'c, C> AsyncHttpClient<'c> for DiscoveryClient<'_, C>
+where
+    C: AsyncHttpClient<'c, Future: Send> + Sync,
+{
+    type Error = std::io::Error;
+    type Future = futures::future::BoxFuture<'c, Result<openidconnect::HttpResponse, Self::Error>>;
+
+    fn call(&'c self, request: HttpRequest) -> Self::Future {
+        let allowed = Url::parse(&request.uri().to_string())
+            .is_ok_and(|url| is_allowed_oidc_url(&url, self.allow_insecure_loopback));
+
+        if !allowed {
+            return Box::pin(std::future::ready(Err(std::io::Error::other(
+                "insecure OIDC endpoint",
+            ))));
+        }
+
+        let response = self.http_client.call(request);
+
+        Box::pin(futures::TryFutureExt::map_err(response, |_| {
+            std::io::Error::other("OIDC request failed")
+        }))
+    }
+}
+
 pub(super) async fn discover<C>(
     issuer: IssuerUrl,
     http_client: &C,
     allow_insecure_loopback: bool,
 ) -> Result<OidcProviderMetadata, AuthenticationServiceError>
 where
-    C: for<'c> AsyncHttpClient<'c>,
+    C: for<'c> AsyncHttpClient<'c, Future: Send> + Sync,
 {
-    // Discovery also fetches JWKS, so validate every outbound URL before it is contacted.
-    let guarded_client = |request: HttpRequest| async move {
-        let url = Url::parse(&request.uri().to_string())
-            .map_err(|_| std::io::Error::other("invalid OIDC endpoint"))?;
-
-        if !is_allowed_oidc_url(&url, allow_insecure_loopback) {
-            return Err(std::io::Error::other("insecure OIDC endpoint"));
-        }
-
-        http_client
-            .call(request)
-            .await
-            .map_err(|_| std::io::Error::other("OIDC request failed"))
+    let guarded_client = DiscoveryClient {
+        http_client,
+        allow_insecure_loopback,
     };
 
     OidcProviderMetadata::discover_async(issuer, &guarded_client)

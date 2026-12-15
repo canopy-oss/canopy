@@ -1,4 +1,8 @@
+#[cfg(feature = "web")]
+mod api;
+#[cfg(feature = "web")]
 mod app;
+#[cfg(feature = "web")]
 pub use app::App;
 #[cfg(feature = "web")]
 pub use app::launch;
@@ -10,26 +14,33 @@ pub use host_bridge::{InboundBridgeError, OutboundHostConnection, PluginHostBrid
 
 #[cfg(feature = "server")]
 mod config;
+#[cfg(feature = "server")]
 pub mod routes;
 #[cfg(feature = "server")]
 mod state;
 
-/// Initialize resources once, then compose Dioxus and custom Axum routes.
 #[cfg(feature = "server")]
 pub async fn router() -> anyhow::Result<axum::Router> {
-    use std::path::PathBuf;
-    use tokio::sync::OnceCell;
-    // Router rebuilds reuse the cache lock and database connection.
-    static STATE: OnceCell<state::AppState> = OnceCell::const_new();
-    let state = STATE
-        .get_or_try_init(|| async {
-            let path = std::env::var_os("CANOPY_CONFIG")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| "canopy.toml".into());
-            state::AppState::new(&config::Config::load(&path)?).await
-        })
-        .await?;
-    Ok(with_routes(dioxus::server::router(App), state.clone()))
+    let path = std::env::var_os("CANOPY_CONFIG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "canopy.toml".into());
+
+    let state = state::AppState::new(&config::Config::load(&path)?).await?;
+
+    let public = std::env::var_os("CANOPY_PUBLIC_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "target/dx/canopy/debug/web/public".into());
+
+    Ok(with_routes(frontend(public), state))
+}
+
+#[cfg(feature = "server")]
+fn frontend(public: std::path::PathBuf) -> axum::Router {
+    use tower_http::services::{ServeDir, ServeFile};
+
+    axum::Router::new()
+        .route_service("/oauth/consent", ServeFile::new(public.join("index.html")))
+        .fallback_service(ServeDir::new(public))
 }
 
 #[cfg(feature = "server")]
@@ -48,6 +59,10 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
             header::X_FRAME_OPTIONS,
             HeaderValue::from_static("DENY"),
         ))
+        .merge(routes::auth::router(origins.clone()))
+        .merge(routes::bootstrap::router())
+        .merge(routes::user::router())
+        .merge(routes::oauth::consent_router(origins.clone()))
         .merge(routes::tenant::router(state.tenants))
         .merge(routes::plugin::router(state.plugins))
         .merge(routes::events::router(state.events, origins.clone()))

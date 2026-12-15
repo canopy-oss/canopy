@@ -11,7 +11,7 @@ use axum::{
 use canopy_services::events::EventService;
 
 use super::{
-    auth::http::AuthHttpError,
+    ApiError,
     extractors::{
         origin::{RequestOrigins, VerifiedOrigin},
         session::AuthenticatedSession,
@@ -59,7 +59,7 @@ async fn events(
     session: AuthenticatedSession,
     _origin: VerifiedOrigin,
     ws: WebSocketUpgrade,
-) -> Result<Response, AuthHttpError> {
+) -> Result<Response, ApiError> {
     let tenant_id = session.tenant_id();
     let user_id = session.user_id();
 

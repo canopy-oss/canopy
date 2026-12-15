@@ -1,9 +1,4 @@
-/// HTTP header carrying the numeric gRPC-style RPC status code (`0..=16`).
-pub const RPC_STATUS_HEADER: &str = "x-rpc-status";
-
-/// HTTP header carrying the human-readable RPC status message on plugin errors.
-pub const RPC_MESSAGE_HEADER: &str = "x-rpc-message";
-
+use canopy_protocol::rpc::{RPC_MESSAGE_HEADER, RPC_STATUS_HEADER};
 #[cfg(feature = "server")]
 use std::sync::Arc;
 

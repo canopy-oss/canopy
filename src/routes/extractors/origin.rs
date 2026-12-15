@@ -1,10 +1,9 @@
-use crate::routes::auth::http::AuthHttpError;
+use crate::routes::ApiError;
 use axum::{
     extract::{FromRef, FromRequestParts},
     http::{StatusCode, header, request::Parts},
 };
 use canopy_services::oauth::PublicOrigin;
-use dioxus::prelude::HttpError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestOrigins {
@@ -37,7 +36,7 @@ where
     S: Send + Sync,
     RequestOrigins: FromRef<S>,
 {
-    type Rejection = AuthHttpError;
+    type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let origins = RequestOrigins::from_ref(state);
@@ -57,8 +56,8 @@ where
     }
 }
 
-fn forbidden() -> AuthHttpError {
-    HttpError::new(StatusCode::FORBIDDEN, "Origin is not allowed").into()
+fn forbidden() -> ApiError {
+    ApiError::new(StatusCode::FORBIDDEN, "Origin is not allowed")
 }
 
 #[cfg(test)]
@@ -72,7 +71,7 @@ mod tests {
     async fn origin_verdict(
         origin_headers: &[HeaderValue],
         configured: Option<&str>,
-    ) -> Result<(), AuthHttpError> {
+    ) -> Result<(), ApiError> {
         let (mut parts, _) = Request::new(()).into_parts();
 
         for value in origin_headers {
@@ -110,11 +109,9 @@ mod tests {
     async fn a_cross_site_origin_is_refused() {
         let header = HeaderValue::from_static("https://evil.example");
 
-        let error = HttpError::from(
-            origin_verdict(&[header], Some(ORIGIN))
-                .await
-                .expect_err("cross-site origin must be refused"),
-        );
+        let error = origin_verdict(&[header], Some(ORIGIN))
+            .await
+            .expect_err("cross-site origin must be refused");
 
         assert_eq!(error.status, StatusCode::FORBIDDEN);
     }
@@ -129,11 +126,9 @@ mod tests {
         ];
 
         for header in cases {
-            let error = HttpError::from(
-                origin_verdict(&[header], Some(ORIGIN))
-                    .await
-                    .expect_err("malformed origin must be refused"),
-            );
+            let error = origin_verdict(&[header], Some(ORIGIN))
+                .await
+                .expect_err("malformed origin must be refused");
 
             assert_eq!(error.status, StatusCode::FORBIDDEN);
         }
@@ -146,11 +141,9 @@ mod tests {
             HeaderValue::from_static("https://evil.example"),
         ];
 
-        let error = HttpError::from(
-            origin_verdict(&headers, Some(ORIGIN))
-                .await
-                .expect_err("duplicate origin headers must be refused"),
-        );
+        let error = origin_verdict(&headers, Some(ORIGIN))
+            .await
+            .expect_err("duplicate origin headers must be refused");
 
         assert_eq!(error.status, StatusCode::FORBIDDEN);
     }
@@ -165,11 +158,9 @@ mod tests {
     async fn an_unconfigured_allowlist_refuses_a_browser_origin() {
         let header = HeaderValue::from_static(ORIGIN);
 
-        let error = HttpError::from(
-            origin_verdict(&[header], None)
-                .await
-                .expect_err("unverifiable browser origin must be refused"),
-        );
+        let error = origin_verdict(&[header], None)
+            .await
+            .expect_err("unverifiable browser origin must be refused");
 
         assert_eq!(error.status, StatusCode::FORBIDDEN);
     }

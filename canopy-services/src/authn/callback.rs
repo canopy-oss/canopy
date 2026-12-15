@@ -52,7 +52,7 @@ impl AuthenticationService {
         http_client: &C,
     ) -> Result<LoginSession, AuthenticationServiceError>
     where
-        C: for<'c> AsyncHttpClient<'c>,
+        C: for<'c> AsyncHttpClient<'c, Future: Send> + Sync,
     {
         if !valid_login_secret(&callback.state)
             || !callback

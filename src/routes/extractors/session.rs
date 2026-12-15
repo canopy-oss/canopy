@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::routes::auth::{cookies::AuthCookies, http::AuthHttpError};
+use crate::routes::{ApiError, auth::cookies::AuthCookies};
 use axum::{
     Extension,
     extract::FromRequestParts,
@@ -9,7 +9,6 @@ use axum::{
 use axum_extra::extract::cookie::CookieJar;
 use canopy_server_repositories::{tenant::TenantId, users::UserId};
 use canopy_services::authn::{SessionTokenVerifier, VerifiedSession};
-use dioxus::prelude::HttpError;
 
 /// A verified Canopy session.
 pub(crate) struct AuthenticatedSession(VerifiedSession);
@@ -29,17 +28,17 @@ impl AuthenticatedSession {
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
-    type Rejection = AuthHttpError;
+    type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let Extension(verifier) =
             Extension::<Arc<SessionTokenVerifier>>::from_request_parts(parts, state)
                 .await
                 .map_err(|_| {
-                    AuthHttpError::from(HttpError::new(
+                    ApiError::new(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "Authentication is unavailable",
-                    ))
+                    )
                 })?;
 
         let policy = parts
@@ -82,7 +81,7 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
     }
 }
 
-fn unauthorized() -> AuthHttpError {
+fn unauthorized() -> ApiError {
     canopy_services::authn::AuthenticationServiceError::InvalidSessionToken.into()
 }
 
@@ -142,7 +141,7 @@ pub(in crate::routes) mod tests {
         cookie: Option<&str>,
         authorization: Option<&str>,
         configured: bool,
-    ) -> Result<AuthenticatedSession, AuthHttpError> {
+    ) -> Result<AuthenticatedSession, ApiError> {
         let (mut parts, _) = Request::new(()).into_parts();
 
         if configured {
@@ -200,9 +199,8 @@ pub(in crate::routes) mod tests {
                 panic!("expected unauthorized");
             };
 
-            let error = HttpError::from(error);
             assert_eq!(error.status, StatusCode::UNAUTHORIZED);
-            assert_eq!(error.message.as_deref(), Some("Authentication is required"));
+            assert_eq!(error.message, "Authentication is required");
         }
     }
 
@@ -220,7 +218,6 @@ pub(in crate::routes) mod tests {
                 panic!("expected unauthorized");
             };
 
-            let error = HttpError::from(error);
             assert_eq!(error.status, StatusCode::UNAUTHORIZED);
         }
     }
@@ -231,7 +228,6 @@ pub(in crate::routes) mod tests {
             panic!("expected configuration error");
         };
 
-        let error = HttpError::from(error);
         assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
     }
 
@@ -259,8 +255,7 @@ pub(in crate::routes) mod tests {
             if development {
                 assert!(result.is_ok());
             } else {
-                let error =
-                    HttpError::from(result.err().expect("development cookie must be rejected"));
+                let error = result.err().expect("development cookie must be rejected");
 
                 assert_eq!(error.status, StatusCode::UNAUTHORIZED);
             }

@@ -16,6 +16,7 @@ fi
 # whole group, including Cargo's compiler and Dioxus subprocesses on macOS/Linux.
 set -m
 child_pid=''
+server_pid=''
 dev_dir=''
 compose_started=false
 compose=(docker compose -f compose.yaml -p canopy-dev)
@@ -27,6 +28,10 @@ cleanup() {
     if [[ -n "$child_pid" ]]; then
         kill -TERM -- "-$child_pid" 2>/dev/null || true
         wait "$child_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$server_pid" ]]; then
+        kill -TERM -- "-$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
     fi
     if [[ "$compose_started" == true ]]; then
         echo 'Stopping development dependencies...'
@@ -113,9 +118,25 @@ run cargo run --locked -p canopy-cli -- plugin build \
 run cargo run --locked -p canopy-cli -- plugin push \
     "$dev_dir/workspace.plugin" 127.0.0.1:5000/canopy/workspace:1.0.0 --plain-http
 
-# Dioxus builds both targets and manages the native server and hot reload.
 export CANOPY_CONFIG="$dev_dir/canopy.toml"
 echo 'Starting Canopy Workspace at http://localhost:3000/ (Ctrl-C to stop).'
 echo 'Sign in with tenant acme, Keycloak user alice, password alice-dev-password.'
-run dx serve --web --fullstack true --package canopy --bin canopy \
-    --addr 127.0.0.1 --port 3000 --open false --interactive false "$@"
+CANOPY_LISTEN=127.0.0.1:3001 cargo run --locked -p canopy --no-default-features --features server --bin canopy &
+server_pid=$!
+
+# Suppress proxy logs containing OAuth callback query parameters.
+export DIOXUS_LOG="${DIOXUS_LOG:-error,dx=info,dioxus_cli=info},dx::serve::proxy=off,dioxus_cli::serve::proxy=off"
+dx serve --web --package canopy --bin canopy \
+    --addr 127.0.0.1 --port 3000 --open false --interactive false "$@" &
+child_pid=$!
+
+# Stop both process groups when either server exits.
+while kill -0 "$server_pid" 2>/dev/null && kill -0 "$child_pid" 2>/dev/null; do
+    sleep 1
+done
+
+if ! kill -0 "$server_pid" 2>/dev/null; then
+    wait "$server_pid"
+else
+    wait "$child_pid"
+fi
