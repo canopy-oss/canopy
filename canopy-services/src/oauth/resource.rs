@@ -4,7 +4,7 @@ use canopy_server_repositories::{
     tenant::{AuthConfig, TenantRepository, TenantRepositoryError},
     users::{UserRepository, UserRepositoryError, UserStatus},
 };
-use oauth_as::ProtectedResourceConfig;
+use oauth_as::{ClientId, ProtectedResourceConfig, ProtectedResourceMetadata, ScopeSet};
 
 use super::{CanopyOAuthSubject, OAuthConfig, OAuthServer, OAuthServerError};
 
@@ -40,8 +40,8 @@ impl From<TenantRepositoryError> for OAuthResourceError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthenticatedOAuthPrincipal {
     pub subject: CanopyOAuthSubject,
-    pub client_id: String,
-    pub scopes: Vec<String>,
+    pub client_id: ClientId,
+    pub scopes: ScopeSet,
 }
 
 /// Resource server verification service for OAuth 2.1 opaque Bearer tokens.
@@ -50,6 +50,7 @@ pub struct OAuthResourceService {
     server: Arc<dyn OAuthServer>,
     user_repository: Arc<dyn UserRepository>,
     tenant_repository: Arc<dyn TenantRepository>,
+    protected_resources: Vec<ProtectedResourceConfig>,
 }
 
 impl OAuthResourceService {
@@ -64,20 +65,49 @@ impl OAuthResourceService {
             server,
             user_repository,
             tenant_repository,
+            protected_resources: Vec::new(),
         }
+    }
+
+    /// Registers a protected resource configuration with this service.
+    pub fn with_protected_resource(mut self, entry: ProtectedResourceConfig) -> Self {
+        if let Some(existing) = self
+            .protected_resources
+            .iter_mut()
+            .find(|registered| registered.resource == entry.resource)
+        {
+            *existing = entry;
+        } else {
+            self.protected_resources.push(entry);
+        }
+
+        self
     }
 
     pub fn issuer(&self) -> &str {
         &self.config.issuer
     }
 
-    pub fn protected_resource_config(
-        &self,
-        resource: impl Into<String>,
-        scopes_supported: Option<Vec<String>>,
-    ) -> ProtectedResourceConfig {
-        self.config
-            .protected_resource_config(resource, scopes_supported)
+    pub fn resource_metadata(&self, resource: &str) -> Option<ProtectedResourceMetadata> {
+        self.protected_resources
+            .iter()
+            .find(|registered| registered.resource == resource)
+            .map(ProtectedResourceMetadata::from_config)
+    }
+
+    pub fn resource_metadata_url(&self) -> String {
+        format!(
+            "{}{}",
+            self.config.issuer,
+            oauth_as::PROTECTED_RESOURCE_WELL_KNOWN_PATH
+        )
+    }
+
+    pub fn well_known_paths(resource: &str) -> (&'static str, String) {
+        (
+            oauth_as::PROTECTED_RESOURCE_WELL_KNOWN_PATH,
+            oauth_as::resource_metadata::well_known_path(resource),
+        )
     }
 
     /// Authenticates an opaque Bearer token for `expected_resource` and verifies
@@ -136,16 +166,10 @@ impl OAuthResourceService {
             return Err(OAuthResourceError::InsufficientScope);
         }
 
-        let scopes = issued
-            .scope
-            .iter()
-            .map(|scope| scope.as_str().to_owned())
-            .collect();
-
         Ok(AuthenticatedOAuthPrincipal {
             subject,
-            client_id: issued.client_id.as_str().to_owned(),
-            scopes,
+            client_id: issued.client_id.clone(),
+            scopes: issued.scope.clone(),
         })
     }
 }
@@ -161,8 +185,10 @@ mod tests {
         users::{MockUserRepository, Profile, User, UserId, UserRole, UserStatus},
     };
     use chrono::Utc;
-    use oauth_as::{AuthorizationServer, ClientId, IssuedToken, MemoryStorage, ScopeSet, Storage};
+    use oauth_as::{ClientId, IssuedToken, ScopeSet};
     use uuid::Uuid;
+
+    use crate::oauth::MockOAuthServer;
 
     use super::*;
 
@@ -223,14 +249,13 @@ mod tests {
             .build()
     }
 
-    async fn server_with_token(
+    fn server_with_token(
         raw_token: &str,
         scopes: &str,
         resource: &str,
-        expires_at: SystemTime,
-    ) -> Arc<AuthorizationServer<MemoryStorage>> {
-        let config = test_config();
-        let store = MemoryStorage::new();
+        active: bool,
+    ) -> Arc<MockOAuthServer> {
+        let expected_token = raw_token.to_owned();
         let now = SystemTime::now();
 
         let mut token = IssuedToken::new(
@@ -239,26 +264,28 @@ mod tests {
             Some(CanopyOAuthSubject::new(tenant_id(), user_id()).to_string()),
             ScopeSet::parse(scopes).unwrap(),
             now,
-            expires_at,
+            now + Duration::from_secs(900),
         );
 
         token.resource = vec![resource.to_owned()];
 
-        let outcome = store.put_token(token).await.unwrap();
-        assert!(outcome.is_applied());
+        let token = Arc::new(token);
+        let mut server = MockOAuthServer::new();
 
-        Arc::new(AuthorizationServer::new(config.to_server_config(), store))
+        server.expect_introspect().returning(move |presented| {
+            if active && presented == expected_token {
+                Ok(Some(token.clone()))
+            } else {
+                Ok(None)
+            }
+        });
+
+        Arc::new(server)
     }
 
     #[tokio::test]
     async fn authenticates_valid_token() {
-        let server = server_with_token(
-            "opaque-token",
-            "mcp:access mcp:read",
-            MCP_RESOURCE,
-            SystemTime::now() + Duration::from_secs(900),
-        )
-        .await;
+        let server = server_with_token("opaque-token", "mcp:access mcp:read", MCP_RESOURCE, true);
 
         let mut users = MockUserRepository::new();
 
@@ -284,18 +311,12 @@ mod tests {
             principal.subject,
             CanopyOAuthSubject::new(tenant_id(), user_id())
         );
-        assert!(principal.scopes.contains(&"mcp:access".to_owned()));
+        assert!(principal.scopes.contains("mcp:access"));
     }
 
     #[tokio::test]
     async fn rejects_missing_required_scope_with_insufficient_scope() {
-        let server = server_with_token(
-            "narrow-token",
-            "mcp:read",
-            MCP_RESOURCE,
-            SystemTime::now() + Duration::from_secs(900),
-        )
-        .await;
+        let server = server_with_token("narrow-token", "mcp:read", MCP_RESOURCE, true);
 
         let mut users = MockUserRepository::new();
 
@@ -321,38 +342,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_expired_wrong_resource_inactive_user_and_disabled_tenant() {
-        let now = SystemTime::now();
-
+    async fn rejects_inactive_token_wrong_resource_inactive_user_and_disabled_tenant() {
         let cases = [
+            (false, MCP_RESOURCE, oidc_auth(), UserStatus::Active),
             (
-                now - Duration::from_secs(1),
-                MCP_RESOURCE,
-                oidc_auth(),
-                UserStatus::Active,
-            ),
-            (
-                now + Duration::from_secs(900),
+                true,
                 "https://canopy.example.com/api",
                 oidc_auth(),
                 UserStatus::Active,
             ),
-            (
-                now + Duration::from_secs(900),
-                MCP_RESOURCE,
-                AuthConfig::Disabled,
-                UserStatus::Active,
-            ),
-            (
-                now + Duration::from_secs(900),
-                MCP_RESOURCE,
-                oidc_auth(),
-                UserStatus::Inactive,
-            ),
+            (true, MCP_RESOURCE, AuthConfig::Disabled, UserStatus::Active),
+            (true, MCP_RESOURCE, oidc_auth(), UserStatus::Inactive),
         ];
 
-        for (expires_at, resource, auth, status) in cases {
-            let server = server_with_token("tok", "mcp:access", resource, expires_at).await;
+        for (active, resource, auth, status) in cases {
+            let server = server_with_token("tok", "mcp:access", resource, active);
 
             let mut users = MockUserRepository::new();
 
@@ -380,5 +384,41 @@ mod tests {
                 Err(OAuthResourceError::InvalidToken)
             ));
         }
+    }
+
+    #[test]
+    fn registers_protected_resources_and_builds_metadata() {
+        let server = Arc::new(MockOAuthServer::new());
+        let config = test_config();
+        let mcp = config.protected_resource_config(MCP_RESOURCE, Some(vec!["mcp:access".into()]));
+        let api = config.protected_resource_config(
+            "https://canopy.example.com/api",
+            Some(vec!["api:read".into(), "api:write".into()]),
+        );
+
+        let service = OAuthResourceService::new(
+            config,
+            server,
+            Arc::new(MockUserRepository::new()),
+            Arc::new(MockTenantRepository::new()),
+        )
+        .with_protected_resource(mcp)
+        .with_protected_resource(api);
+
+        assert_eq!(
+            service.resource_metadata_url(),
+            "https://canopy.example.com/.well-known/oauth-protected-resource"
+        );
+
+        let mcp_meta = service.resource_metadata(MCP_RESOURCE).unwrap();
+
+        assert_eq!(mcp_meta.resource, MCP_RESOURCE);
+        assert_eq!(mcp_meta.scopes_supported, Some(vec!["mcp:access".into()]));
+
+        assert!(
+            service
+                .resource_metadata("https://canopy.example.com/unknown")
+                .is_none()
+        );
     }
 }

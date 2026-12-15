@@ -7,13 +7,13 @@ use canopy_server_repositories::{
 };
 use futures::future::OptionFuture;
 
-use crate::{rpc::PublicPluginInstance, tenant::PublicTenantInfo, user::PublicUserProfile};
+use crate::{rpc::PluginDescription, tenant::PublicTenantInfo, user::PublicUserProfile};
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ClientBootstrap {
     pub user_profile: PublicUserProfile,
     pub tenant_info: PublicTenantInfo,
-    pub root_plugin: Option<PublicPluginInstance>,
+    pub root_plugin: Option<PluginDescription>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,7 +89,7 @@ impl BootstrapService {
         .await
         .transpose()?
         .flatten()
-        .map(PublicPluginInstance::from);
+        .map(PluginDescription::from);
 
         Ok(ClientBootstrap {
             user_profile: user.into(),

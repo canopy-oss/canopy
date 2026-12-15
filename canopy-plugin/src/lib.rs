@@ -1,6 +1,9 @@
-pub use canopy_plugin_macros::{CanopyPluginError, service};
+pub use canopy_plugin_macros::{error, event, parameter, service};
 pub use canopy_protocol::rpc::{RpcCode, RpcError};
-pub use canopy_protocol::{ChildCursor, GroupId, PluginPolicy, UserId};
+pub use canopy_protocol::{
+    CanopyParameter, ChildCursor, EnumVariantSchema, GroupId, MethodDescriptor, ParameterSchema,
+    PluginApiManifest, PluginDescription, PluginInstanceId, PluginPolicy, UserId,
+};
 
 #[doc(hidden)]
 pub mod __private {
@@ -115,6 +118,11 @@ pub use server::RpcContext;
 macro_rules! export_service {
     ($plugin:ident, $service:path) => {
         impl $crate::CanopyServerPlugin for $plugin {
+            fn describe() -> ::std::result::Result<::std::string::String, ::std::string::String> {
+                $crate::__private::serde_json::to_string(&<Self as $service>::manifest())
+                    .map_err(|error| error.to_string())
+            }
+
             async fn invoke(
                 context: $crate::RequestContext,
                 name: ::std::string::String,
@@ -145,7 +153,10 @@ pub use web::{
 
 /// Common traits, macros, and types for building Canopy plugins.
 pub mod prelude {
-    pub use crate::{CanopyPluginError, IntoPluginStatus, RpcCode, RpcError, RpcResult, service};
+    pub use crate::{
+        CanopyParameter, IntoPluginStatus, RpcCode, RpcError, RpcResult, error, event, parameter,
+        service,
+    };
 
     #[cfg(feature = "server")]
     pub use crate::{

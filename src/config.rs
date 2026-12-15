@@ -1,8 +1,11 @@
 use anyhow::{Context, Result, ensure};
+use canopy_services::oauth::PublicOrigin;
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
+    num::{NonZeroU64, NonZeroUsize},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 #[derive(Debug, Deserialize)]
@@ -14,10 +17,12 @@ pub struct Config {
     pub database: Database,
     pub session: Session,
     /// Browser-facing origin when a reverse proxy changes the Host header.
-    pub public_origin: Option<String>,
+    pub public_origin: Option<PublicOrigin>,
     pub registries: Vec<Registry>,
     #[serde(default)]
     pub plugin_cache: Cache,
+    #[serde(default)]
+    pub rpc: Rpc,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,6 +86,54 @@ impl Default for Cache {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rpc {
+    pub manifest_cache_capacity: NonZeroUsize,
+    pub invocation_timeout_seconds: NonZeroU64,
+    pub max_component_bytes: NonZeroU64,
+    pub max_payload_bytes: NonZeroUsize,
+    pub max_memory_bytes: NonZeroUsize,
+    pub max_fuel: NonZeroU64,
+}
+
+impl Default for Rpc {
+    fn default() -> Self {
+        let service = canopy_services::rpc::PluginServiceConfig::default();
+        let executor = canopy_plugin_executor_wasmtime::WasmtimeExecutorConfig::default();
+
+        Self {
+            manifest_cache_capacity: service.manifest_cache_capacity,
+            invocation_timeout_seconds: NonZeroU64::new(executor.invocation_timeout.as_secs())
+                .unwrap(),
+            max_component_bytes: NonZeroU64::new(executor.max_component_bytes).unwrap(),
+            max_payload_bytes: NonZeroUsize::new(service.max_payload_bytes).unwrap(),
+            max_memory_bytes: NonZeroUsize::new(executor.max_memory_bytes).unwrap(),
+            max_fuel: NonZeroU64::new(executor.max_fuel).unwrap(),
+        }
+    }
+}
+
+impl From<&Rpc> for canopy_services::rpc::PluginServiceConfig {
+    fn from(rpc: &Rpc) -> Self {
+        Self {
+            manifest_cache_capacity: rpc.manifest_cache_capacity,
+            max_payload_bytes: rpc.max_payload_bytes.get(),
+        }
+    }
+}
+
+impl From<&Rpc> for canopy_plugin_executor_wasmtime::WasmtimeExecutorConfig {
+    fn from(rpc: &Rpc) -> Self {
+        Self {
+            invocation_timeout: Duration::from_secs(rpc.invocation_timeout_seconds.get()),
+            max_component_bytes: rpc.max_component_bytes.get(),
+            max_memory_bytes: rpc.max_memory_bytes.get(),
+            max_fuel: rpc.max_fuel.get(),
+        }
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let path = path
@@ -100,30 +153,18 @@ impl Config {
                 .context("configuration directory")?
                 .join(&config.session.public_key_file);
         }
-        if let Some(origin) = &mut config.public_origin {
-            *origin = origin.trim_end_matches('/').to_owned();
-            let uri: axum::http::Uri = origin.parse().context("invalid public_origin")?;
-            let authority = uri.authority().context("public_origin requires a host")?;
+        if let Some(origin) = &config.public_origin {
             if config.allow_insecure_loopback_auth {
                 ensure!(
-                    matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]"),
+                    origin.is_loopback(),
                     "insecure auth is restricted to loopback development origins"
                 );
             } else {
                 ensure!(
-                    uri.scheme_str() == Some("https"),
+                    origin.is_https(),
                     "public_origin must use https unless allow_insecure_loopback_auth is enabled"
                 );
             }
-            ensure!(
-                matches!(uri.scheme_str(), Some("http" | "https"))
-                    && authority
-                        .as_str()
-                        .bytes()
-                        .all(|byte| { byte.is_ascii_alphanumeric() || b".:-[]".contains(&byte) })
-                    && *origin == format!("{}://{authority}", uri.scheme_str().unwrap_or_default()),
-                "public_origin must be an HTTP(S) origin without a path, query, or credentials"
-            );
         }
         ensure!(
             !config.allow_insecure_loopback_auth || config.public_origin.is_some(),
@@ -236,7 +277,11 @@ mod tests {
         for origin in ["https://canopy.example/", "https://localhost:3000"] {
             std::fs::write(&path, format!("public_origin = '{origin}'\n{text}")).unwrap();
             assert_eq!(
-                Config::load(&path).unwrap().public_origin.as_deref(),
+                Config::load(&path)
+                    .unwrap()
+                    .public_origin
+                    .as_ref()
+                    .map(PublicOrigin::as_str),
                 Some(origin.trim_end_matches('/'))
             );
         }
@@ -251,7 +296,11 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                Config::load(&path).unwrap().public_origin.as_deref(),
+                Config::load(&path)
+                    .unwrap()
+                    .public_origin
+                    .as_ref()
+                    .map(PublicOrigin::as_str),
                 Some(origin)
             );
         }
@@ -311,5 +360,48 @@ mod tests {
             std::fs::write(&path, format!("{base}\n[database]\nurl = '{invalid}'\n")).unwrap();
             assert!(Config::load(&path).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn rpc_config_uses_defaults_and_accepts_overrides() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("canopy.toml");
+        let base = format!(
+            "[[registries]]\nhost = 'localhost:5000'\n{}",
+            session_settings()
+        );
+
+        std::fs::write(&path, &base).unwrap();
+
+        let default_config = Config::load(&path).unwrap();
+        let rpc_config = canopy_services::rpc::PluginServiceConfig::from(&default_config.rpc);
+        let executor_config =
+            canopy_plugin_executor_wasmtime::WasmtimeExecutorConfig::from(&default_config.rpc);
+
+        assert_eq!(rpc_config.manifest_cache_capacity.get(), 256);
+        assert_eq!(executor_config.invocation_timeout, Duration::from_secs(5));
+
+        std::fs::write(
+            &path,
+            format!(
+                "{base}\n[rpc]\nmanifest_cache_capacity = 512\ninvocation_timeout_seconds = 10\n"
+            ),
+        )
+        .unwrap();
+
+        let custom_config = Config::load(&path).unwrap();
+        let custom_rpc = canopy_services::rpc::PluginServiceConfig::from(&custom_config.rpc);
+        let custom_executor =
+            canopy_plugin_executor_wasmtime::WasmtimeExecutorConfig::from(&custom_config.rpc);
+
+        assert_eq!(custom_rpc.manifest_cache_capacity.get(), 512);
+        assert_eq!(custom_executor.invocation_timeout, Duration::from_secs(10));
+
+        std::fs::write(
+            &path,
+            format!("{base}\n[rpc]\nmanifest_cache_capacity = 0\n"),
+        )
+        .unwrap();
+        assert!(Config::load(&path).is_err());
     }
 }

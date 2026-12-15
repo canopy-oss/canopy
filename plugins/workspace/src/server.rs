@@ -4,7 +4,8 @@ use canopy_plugin::runtime::{
 use canopy_plugin::{ChildCursor, prelude::*};
 
 use crate::protocol::{
-    WorkspaceApi, WorkspaceConfig, WorkspaceEntry, WorkspaceError, WorkspaceEvent, WorkspaceState,
+    AllowedWorkspacePlugin, WorkspaceApi, WorkspaceConfig, WorkspaceEntry, WorkspaceError,
+    WorkspaceEvent, WorkspacePage,
 };
 
 struct WorkspacePlugin;
@@ -18,22 +19,28 @@ impl From<PluginInstance> for WorkspaceEntry {
             .unwrap_or(instance.identity.name.as_str())
             .to_owned();
 
+        let created_at = instance.created_at.to_rfc3339();
+
         Self {
-            id: instance.id.to_string(),
             name,
-            plugin_name: instance.identity.name.to_string(),
-            plugin_version: instance.identity.version.to_string(),
-            created_at: instance.created_at.to_rfc3339(),
+            plugin: instance.into(),
+            created_at,
         }
     }
 }
 
 impl WorkspaceApi for WorkspacePlugin {
-    async fn list(
+    async fn allowed_workspace_plugins(
+        ctx: &mut RpcContext<WorkspaceConfig>,
+    ) -> RpcResult<Vec<AllowedWorkspacePlugin>, WorkspaceError> {
+        Ok(ctx.config().plugins.clone())
+    }
+
+    async fn list_workspaces(
         ctx: &mut RpcContext<WorkspaceConfig>,
         limit: std::num::NonZeroU16,
         after: Option<ChildCursor>,
-    ) -> RpcResult<WorkspaceState, WorkspaceError> {
+    ) -> RpcResult<WorkspacePage, WorkspaceError> {
         let page = ctx
             .runtime()
             .list_children(ChildQuery {
@@ -43,8 +50,7 @@ impl WorkspaceApi for WorkspacePlugin {
             })
             .await?;
 
-        Ok(WorkspaceState {
-            available_plugins: ctx.config().plugins.clone(),
+        Ok(WorkspacePage {
             entries: page.children.into_iter().map(Into::into).collect(),
             next: page.next,
         })
@@ -96,9 +102,9 @@ impl WorkspaceApi for WorkspacePlugin {
 
     async fn delete(
         ctx: &mut RpcContext<WorkspaceConfig>,
-        id: String,
+        instance_id: String,
     ) -> RpcResult<Option<WorkspaceEntry>, WorkspaceError> {
-        let instance_id = id
+        let instance_id = instance_id
             .parse::<PluginInstanceId>()
             .map_err(|_| WorkspaceError::InvalidEntryId)?;
 

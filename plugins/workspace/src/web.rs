@@ -1,17 +1,17 @@
-use canopy_plugin::{ChildCursor, prelude::*};
+use canopy_plugin::{ChildCursor, PluginInstanceId, prelude::*};
 use dioxus::prelude::*;
 
 use crate::protocol::{
-    AvailablePlugin, WorkspaceApiClient, WorkspaceEntry, WorkspaceEvent, WorkspaceState,
+    AllowedWorkspacePlugin, WorkspaceApiClient, WorkspaceEntry, WorkspaceEvent, WorkspacePage,
 };
 
 const PAGE_SIZE: std::num::NonZeroU16 = std::num::NonZeroU16::new(50).unwrap();
 
-fn plugin_option_value(plugin: &AvailablePlugin) -> String {
+fn plugin_option_value(plugin: &AllowedWorkspacePlugin) -> String {
     format!("{}@{}", plugin.name, plugin.version)
 }
 
-fn plugin_display_name(plugin: &AvailablePlugin) -> &str {
+fn plugin_display_name(plugin: &AllowedWorkspacePlugin) -> &str {
     plugin.label.as_deref().unwrap_or(&plugin.name)
 }
 
@@ -23,17 +23,33 @@ pub fn App() -> Element {
     let mut selected_plugin_key = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    let mut workspace = use_signal(|| None::<Result<WorkspaceState, String>>);
-    let mut selected = use_signal(|| None::<String>);
+    let mut allowed_plugins = use_signal(Vec::<AllowedWorkspacePlugin>::new);
+    let mut workspace = use_signal(|| None::<Result<WorkspacePage, String>>);
+    let mut selected = use_signal(|| None::<PluginInstanceId>);
     let mut history = use_signal(Vec::<ChildCursor>::new);
     let mut loading = use_signal(|| false);
     let mut revision = use_signal(|| 0_u64);
     let mut generation = use_signal(|| 0_u64);
     let link = use_host_link_state();
+    let plugins_client = client.clone();
     let load_client = client.clone();
 
     use_events::<WorkspaceEvent>(move |_| {
         revision += 1;
+    });
+
+    use_effect(move || {
+        if link() != HostLinkState::Connected {
+            return;
+        }
+
+        let client = plugins_client.clone();
+
+        spawn(async move {
+            if let Ok(plugins) = client.allowed_workspace_plugins().await {
+                allowed_plugins.set(plugins);
+            }
+        });
     });
 
     use_effect(move || {
@@ -53,7 +69,7 @@ pub fn App() -> Element {
 
         spawn(async move {
             let result = client
-                .list(PAGE_SIZE, after)
+                .list_workspaces(PAGE_SIZE, after)
                 .await
                 .map_err(|error| error.to_string());
 
@@ -73,17 +89,18 @@ pub fn App() -> Element {
     });
 
     let state = workspace.read().clone();
+    let available_plugins = allowed_plugins.read().clone();
 
-    let (available_plugins, entries, next) = match &state {
-        Some(Ok(page)) => (page.available_plugins.clone(), &page.entries[..], page.next),
-        _ => (Vec::new(), &[][..], None),
+    let (entries, next) = match &state {
+        Some(Ok(page)) => (&page.entries[..], page.next),
+        _ => (&[][..], None),
     };
 
     let selected_id = selected();
 
     let active_entry = entries
         .iter()
-        .find(|entry| Some(&entry.id) == selected_id.as_ref())
+        .find(|entry| Some(entry.plugin.instance_id) == selected_id)
         .or_else(|| entries.first())
         .cloned();
 
@@ -93,7 +110,7 @@ pub fn App() -> Element {
         selected_plugin_key.set(plugin_option_value(first));
     }
 
-    let active_id = active_entry.as_ref().map(|entry| entry.id.clone());
+    let active_id = active_entry.as_ref().map(|entry| entry.plugin.instance_id);
 
     let create_client = client.clone();
     let create_available = available_plugins.clone();
@@ -154,7 +171,7 @@ pub fn App() -> Element {
                                         new_name.set(String::new());
                                         creating.set(false);
 
-                                        selected.set(Some(entry.id));
+                                        selected.set(Some(entry.plugin.instance_id));
                                         revision += 1;
                                     }
                                     Err(err) => error.set(Some(err.to_string())),
@@ -222,23 +239,23 @@ pub fn App() -> Element {
                             ul {
                                 for entry in entries.iter() {
                                     {
-                                        let is_active = active_id.as_deref() == Some(entry.id.as_str());
-                                        let select_id = entry.id.clone();
-                                        let delete_id = entry.id.clone();
+                                        let is_active = active_id == Some(entry.plugin.instance_id);
+                                        let select_id = entry.plugin.instance_id;
+                                        let delete_id = entry.plugin.instance_id.to_string();
                                         let delete_client = client.clone();
 
                                         rsx! {
                                             li {
-                                                key: "{entry.id}",
+                                                key: "{entry.plugin.instance_id}",
                                                 class: if is_active { "entry active" } else { "entry" },
                                                 button {
                                                     r#type: "button",
                                                     class: "entry-select",
                                                     onclick: move |_| {
-                                                        selected.set(Some(select_id.clone()));
+                                                        selected.set(Some(select_id));
                                                     },
                                                     span { class: "entry-name", "{entry.name}" }
-                                                    span { class: "entry-meta", "{entry.plugin_name}" }
+                                                    span { class: "entry-meta", "{entry.plugin.name}" }
                                                 }
                                                 button {
                                                     r#type: "button",
@@ -301,11 +318,11 @@ pub fn App() -> Element {
             }
 
             main { class: "content",
-                if let Some(WorkspaceEntry { id, name, plugin_name, plugin_version, .. }) = active_entry {
+                if let Some(WorkspaceEntry { name, plugin, .. }) = active_entry {
                     PluginInstance {
-                        instance_id: id,
-                        name: plugin_name,
-                        version: plugin_version,
+                        instance_id: plugin.instance_id.to_string(),
+                        name: plugin.name.to_string(),
+                        version: plugin.version.to_string(),
                         class: Some("plugin-frame".into()),
                         title: Some(name),
                     }

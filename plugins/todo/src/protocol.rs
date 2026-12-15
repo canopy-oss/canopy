@@ -1,4 +1,3 @@
-use canopy_plugin::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -17,39 +16,62 @@ pub struct TodoPage {
     pub next: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, CanopyPluginError)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[canopy_plugin::error]
 pub enum TodoError {
-    #[rpc_error("Invalid task ID", InvalidArgument)]
+    #[canopy_error(message = "Invalid task ID", code = InvalidArgument)]
     InvalidTaskId,
-    #[rpc_error("Use a task title between 1 and 200 characters", InvalidArgument)]
+    #[canopy_error(
+        message = "Use a task title between 1 and 200 characters",
+        code = InvalidArgument
+    )]
     InvalidTitle,
-    #[rpc_error("Task already exists", AlreadyExists)]
+    #[canopy_error(message = "Task already exists", code = AlreadyExists)]
     AlreadyExists,
-    #[rpc_error("Task no longer exists", NotFound)]
+    #[canopy_error(message = "Task no longer exists", code = NotFound)]
     NotFound,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "name", content = "payload")]
+#[canopy_plugin::event(prefix = "todo")]
 pub enum TodoEvent {
-    #[serde(rename = "todo.created")]
     Created(Todo),
-    #[serde(rename = "todo.updated")]
     Updated(Todo),
-    #[serde(rename = "todo.deleted")]
     Deleted(Todo),
 }
 
-#[canopy_plugin::service]
+#[canopy_plugin::service(description = "Manages a list of todo tasks")]
 pub trait TodoApi {
-    async fn create(id: String, title: String) -> Result<Todo, TodoError>;
-    async fn get(id: String) -> Result<Option<Todo>, TodoError>;
+    #[canopy_function(description = "Create a new todo task")]
+    async fn create(
+        #[canopy_parameter(description = "Caller-chosen unique task ID")] id: String,
+        #[canopy_parameter(description = "Task title between 1 and 200 characters")] title: String,
+    ) -> Result<Todo, TodoError>;
+
+    #[canopy_function(description = "Fetch a single todo task by ID")]
+    async fn get(
+        #[canopy_parameter(description = "ID of the task to fetch")] id: String,
+    ) -> Result<Option<Todo>, TodoError>;
+
+    #[canopy_function(
+        description = "List todo tasks with cursor pagination, returning items and next cursor"
+    )]
     async fn list(
+        #[canopy_parameter(description = "Maximum number of tasks to return")]
         limit: std::num::NonZeroU16,
-        descending: bool,
+        #[canopy_parameter(description = "Sort newest-first when true")] descending: bool,
+        #[canopy_parameter(
+            description = "Omit to start from the first page; pass previous next cursor to paginate"
+        )]
         after: Option<String>,
     ) -> Result<TodoPage, TodoError>;
-    async fn complete(id: String, completed: bool) -> Result<Todo, TodoError>;
-    async fn delete(id: String) -> Result<Option<Todo>, TodoError>;
+
+    #[canopy_function(description = "Set whether a todo task is completed or incomplete")]
+    async fn complete(
+        #[canopy_parameter(description = "ID of the task to update")] id: String,
+        #[canopy_parameter(description = "Desired completion state")] completed: bool,
+    ) -> Result<Todo, TodoError>;
+
+    #[canopy_function(description = "Permanently delete a todo task")]
+    async fn delete(
+        #[canopy_parameter(description = "ID of the task to delete")] id: String,
+    ) -> Result<Option<Todo>, TodoError>;
 }

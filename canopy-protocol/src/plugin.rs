@@ -210,6 +210,24 @@ pub struct PluginInstance {
     pub updated_by: crate::UserId,
 }
 
+/// Public summary of a plugin instance without server-only configuration or metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginDescription {
+    pub instance_id: PluginInstanceId,
+    pub name: PluginName,
+    pub version: PluginVersion,
+}
+
+impl From<PluginInstance> for PluginDescription {
+    fn from(value: PluginInstance) -> Self {
+        Self {
+            instance_id: value.id,
+            name: value.identity.name,
+            version: value.identity.version,
+        }
+    }
+}
+
 /// Parameters for creating a new plugin instance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewPluginInstance {

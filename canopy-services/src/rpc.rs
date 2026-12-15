@@ -1,71 +1,159 @@
-use std::{sync::Arc, time::Duration};
+use std::{num::NonZeroUsize, sync::Arc};
 
-use canopy_plugin_cache::{
-    PluginCache, PluginCacheError, PluginFilePath, PluginName, PluginVersion,
+use async_trait::async_trait;
+use canopy_plugin_cache::{PluginIdentity, PluginName, PluginVersion};
+use canopy_protocol::{
+    ChildPage, ChildQuery, CompositeKey, JsonObject, NewPluginInstance, ObjectPage,
+    PluginApiManifest,
+    rpc::{PluginStatus, RpcRequest},
 };
-use canopy_protocol::rpc::{PluginStatus, RpcCode, RpcRequest};
 use canopy_server_event_bus::{Event, EventBus, EventBusMessage, EventSource};
 use canopy_server_repositories::{
     plugin::{
-        AccessScope, PluginInstance, PluginPolicy, PluginRepository, PluginRepositoryError,
-        PluginRepositoryTransaction,
+        AccessScope, Object, PluginInstance, PluginPolicy, PluginRepository, PluginRepositoryError,
+        Put, Query,
     },
     tenant::TenantId,
     users::UserId,
 };
+use moka::future::Cache as MokaCache;
 
 use crate::authz::{AccessRequirement, AuthorizationError, AuthorizationService};
-use tokio::{
-    io::AsyncReadExt,
-    sync::{Mutex, Semaphore},
-};
-use wasmtime::{
-    Cache, Inlining, OptLevel,
-    component::{Component, Linker, ResourceTable},
-};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
-use wasmtime_wasi::{
-    clocks::{WasiClocks, WasiClocksCtx, WasiClocksCtxView},
-    p2::bindings::{clocks, random},
-    random::{WasiRandom, WasiRandomCtx},
-};
 
+pub use canopy_protocol::PluginDescription;
 pub use canopy_server_repositories::plugin::PluginInstanceId;
 
-#[derive(Debug, serde::Deserialize, serde::Serialize)]
-pub struct PublicPluginInstance {
+mod runtime;
+mod validation;
+
+use runtime::TransactionalPluginRuntime;
+use validation::ValidatePayload;
+
+const DEFAULT_MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
+const DEFAULT_MANIFEST_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DescribedPluginInstance {
     pub instance_id: PluginInstanceId,
     pub name: PluginName,
     pub version: PluginVersion,
+    #[serde(flatten)]
+    pub manifest: Arc<PluginApiManifest>,
 }
 
-impl From<PluginInstance> for PublicPluginInstance {
-    fn from(value: PluginInstance) -> Self {
+/// Decoded plugin output paired with its raw serialized byte size.
+#[derive(Debug, Clone)]
+pub struct PluginData<T> {
+    pub value: T,
+    pub raw_bytes: usize,
+}
+
+impl<T> PluginData<T> {
+    pub fn new(value: T, raw_bytes: usize) -> Self {
+        Self { value, raw_bytes }
+    }
+}
+
+/// Service-level limits and cache settings for [`PluginService`].
+#[derive(Debug, Clone)]
+pub struct PluginServiceConfig {
+    pub manifest_cache_capacity: NonZeroUsize,
+    pub max_payload_bytes: usize,
+}
+
+impl Default for PluginServiceConfig {
+    fn default() -> Self {
         Self {
-            instance_id: value.id,
-            name: value.identity.name,
-            version: value.identity.version,
+            manifest_cache_capacity: DEFAULT_MANIFEST_CACHE_CAPACITY,
+            max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
         }
     }
 }
 
-mod runtime;
+/// Errors returned by [`CanopyPluginRuntime`] host operations during plugin execution.
+#[derive(Debug, thiserror::Error)]
+pub enum PluginRuntimeError {
+    #[error("{0}")]
+    InvalidArgument(String),
+    #[error("plugin runtime storage error: {0}")]
+    Engine(#[source] anyhow::Error),
+}
 
-wasmtime::component::bindgen!({
-    path: "../canopy-plugin/wit/canopy-server-plugin.wit",
-    world: "canopy-server-plugin",
-    imports: { default: trappable },
-    exports: { default: async },
-});
+impl From<PluginRepositoryError> for PluginRuntimeError {
+    fn from(error: PluginRepositoryError) -> Self {
+        match error {
+            PluginRepositoryError::NotFound => {
+                Self::InvalidArgument("plugin instance not found".into())
+            }
+            PluginRepositoryError::InvalidRequest(error) => {
+                Self::InvalidArgument(error.to_string())
+            }
+            other => Self::Engine(other.into()),
+        }
+    }
+}
 
-use exports::canopy::server_plugin::server_plugin_runtime::{
-    PluginError, PluginEvent, RequestContext,
-};
+/// Host runtime capabilities exposed to an executing plugin within its scoped transaction.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+#[async_trait]
+pub trait CanopyPluginRuntime: Send + Sync {
+    async fn put_object(&self, object: Put) -> Result<Object, PluginRuntimeError>;
 
-const MAX_COMPONENT_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
-const MAX_EVENTS_PER_INVOCATION: usize = 64;
-const MAX_EVENT_NAME_BYTES: usize = 128;
+    async fn get_object(&self, key: CompositeKey) -> Result<Option<Object>, PluginRuntimeError>;
+
+    async fn query_objects(&self, query: Query) -> Result<ObjectPage, PluginRuntimeError>;
+
+    async fn delete_object(&self, key: CompositeKey) -> Result<Option<Object>, PluginRuntimeError>;
+
+    async fn create_instance(
+        &self,
+        instance: NewPluginInstance,
+    ) -> Result<PluginInstance, PluginRuntimeError>;
+
+    async fn list_children(&self, query: ChildQuery) -> Result<ChildPage, PluginRuntimeError>;
+
+    async fn get_child_instance(
+        &self,
+        id: PluginInstanceId,
+    ) -> Result<Option<PluginInstance>, PluginRuntimeError>;
+
+    async fn delete_child_instance(
+        &self,
+        id: PluginInstanceId,
+    ) -> Result<Option<PluginInstance>, PluginRuntimeError>;
+
+    async fn update_metadata(
+        &self,
+        patch: JsonObject,
+    ) -> Result<PluginInstance, PluginRuntimeError>;
+
+    async fn update_child_config(
+        &self,
+        id: PluginInstanceId,
+        patch: JsonObject,
+    ) -> Result<PluginInstance, PluginRuntimeError>;
+
+    async fn update_child_access_policy(
+        &self,
+        id: PluginInstanceId,
+        policy: PluginPolicy,
+    ) -> Result<PluginInstance, PluginRuntimeError>;
+}
+
+/// Errors returned by a [`PluginExecutor`] implementation.
+#[derive(Debug, thiserror::Error)]
+pub enum PluginExecutorError {
+    #[error("plugin does not contain server module")]
+    MissingServerModule,
+    #[error("{}", .0.value)]
+    PluginError(PluginData<PluginStatus>),
+    #[error("plugin execution timed out")]
+    Timeout,
+    #[error("plugin fault: {0}")]
+    PluginFault(#[source] anyhow::Error),
+    #[error("internal executor error: {0}")]
+    Internal(#[source] anyhow::Error),
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PluginServiceError {
@@ -73,16 +161,44 @@ pub enum PluginServiceError {
     PluginInstanceNotFound,
     #[error("plugin does not contain server module")]
     MissingServerModule,
+    #[error("RPC payload exceeds maximum allowed size")]
+    PayloadTooLarge,
     #[error(transparent)]
     PluginError(#[from] PluginStatus),
     #[error("internal engine error: {0}")]
-    InternalEngineError(anyhow::Error),
-    #[error("plugin runtime error: {0}")]
-    PluginRuntimeError(anyhow::Error),
-    #[error("plugin execution capacity is exhausted")]
-    Busy,
+    InternalEngineError(#[source] anyhow::Error),
+    #[error("plugin fault: {0}")]
+    PluginFault(#[source] anyhow::Error),
     #[error("plugin execution timed out")]
     Timeout,
+}
+
+impl PluginServiceError {
+    fn clone_shared(shared: &Arc<Self>) -> Self {
+        match shared.as_ref() {
+            Self::PluginInstanceNotFound => Self::PluginInstanceNotFound,
+            Self::MissingServerModule => Self::MissingServerModule,
+            Self::PayloadTooLarge => Self::PayloadTooLarge,
+            Self::PluginError(status) => Self::PluginError(status.clone()),
+            Self::InternalEngineError(error) => {
+                Self::InternalEngineError(anyhow::anyhow!("{error}"))
+            }
+            Self::PluginFault(error) => Self::PluginFault(anyhow::anyhow!("{error}")),
+            Self::Timeout => Self::Timeout,
+        }
+    }
+}
+
+impl From<PluginExecutorError> for PluginServiceError {
+    fn from(value: PluginExecutorError) -> Self {
+        match value {
+            PluginExecutorError::MissingServerModule => Self::MissingServerModule,
+            PluginExecutorError::PluginError(status) => Self::PluginError(status.value),
+            PluginExecutorError::Timeout => Self::Timeout,
+            PluginExecutorError::PluginFault(error) => Self::PluginFault(error),
+            PluginExecutorError::Internal(error) => Self::InternalEngineError(error),
+        }
+    }
 }
 
 impl From<PluginRepositoryError> for PluginServiceError {
@@ -91,102 +207,124 @@ impl From<PluginRepositoryError> for PluginServiceError {
     }
 }
 
-impl From<PluginCacheError> for PluginServiceError {
-    fn from(value: PluginCacheError) -> Self {
-        Self::InternalEngineError(value.into())
-    }
-}
-
-impl From<std::io::Error> for PluginServiceError {
-    fn from(value: std::io::Error) -> Self {
-        Self::InternalEngineError(value.into())
-    }
-}
-
-impl From<wasmtime::Error> for PluginServiceError {
-    fn from(value: wasmtime::Error) -> Self {
-        Self::PluginRuntimeError(value.into())
-    }
-}
-
-struct ExecutionState {
-    instance_id: PluginInstanceId,
-    transaction: Arc<Mutex<Box<dyn PluginRepositoryTransaction>>>,
-    table: ResourceTable,
-    clocks: WasiClocksCtx,
-    random: WasiRandomCtx,
-    limits: StoreLimits,
-}
-
-fn create_linker(engine: &Engine) -> wasmtime::Result<Linker<ExecutionState>> {
-    let mut linker: Linker<ExecutionState> = Linker::new(engine);
-
-    canopy::server_plugin::plugin_runtime_service::add_to_linker::<
-        _,
-        wasmtime::component::HasSelf<_>,
-    >(&mut linker, |state| state)?;
-
-    clocks::wall_clock::add_to_linker::<_, WasiClocks>(&mut linker, |state| WasiClocksCtxView {
-        ctx: &mut state.clocks,
-        table: &mut state.table,
-    })?;
-
-    clocks::monotonic_clock::add_to_linker::<_, WasiClocks>(&mut linker, |state| {
-        WasiClocksCtxView {
-            ctx: &mut state.clocks,
-            table: &mut state.table,
+impl From<AuthorizationError> for PluginServiceError {
+    fn from(value: AuthorizationError) -> Self {
+        match value {
+            AuthorizationError::Forbidden => Self::PluginInstanceNotFound,
+            AuthorizationError::Internal(error) => Self::InternalEngineError(error),
         }
-    })?;
+    }
+}
 
-    random::random::add_to_linker::<_, WasiRandom>(&mut linker, |state| &mut state.random)?;
-    random::insecure::add_to_linker::<_, WasiRandom>(&mut linker, |state| &mut state.random)?;
-    random::insecure_seed::add_to_linker::<_, WasiRandom>(&mut linker, |state| &mut state.random)?;
+/// Request context and serialized arguments passed to a [`PluginExecutor`].
+#[derive(Debug)]
+pub struct PluginInvocation {
+    pub tenant_id: TenantId,
+    pub user_id: UserId,
+    pub instance: PluginInstance,
+    pub function: String,
+    pub args: String,
+}
 
-    Ok(linker)
+/// Event emitted by a plugin invocation before its delivery policy and source are finalized.
+#[derive(Debug, Clone)]
+pub struct EmittedPluginEvent {
+    pub name: String,
+    pub payload: serde_json::Value,
+    pub access: PluginPolicy,
+}
+
+/// JSON result and emitted events returned by a successful [`PluginExecutor::invoke`].
+#[derive(Debug)]
+pub struct InvocationOutput {
+    pub data: PluginData<serde_json::Value>,
+    pub events: PluginData<Vec<EmittedPluginEvent>>,
+}
+
+/// Outbound execution port for inspecting and invoking server plugins.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+#[async_trait]
+pub trait PluginExecutor: Send + Sync {
+    async fn describe(
+        &self,
+        identity: &PluginIdentity,
+    ) -> Result<PluginData<PluginApiManifest>, PluginExecutorError>;
+
+    async fn invoke(
+        &self,
+        invocation: PluginInvocation,
+        runtime: Arc<dyn CanopyPluginRuntime>,
+    ) -> Result<InvocationOutput, PluginExecutorError>;
 }
 
 pub struct PluginService {
     plugins: Arc<dyn PluginRepository>,
     authorization: Arc<AuthorizationService>,
-    data: Arc<dyn PluginCache>,
     events: Arc<dyn EventBus>,
-    engine: Engine,
-    linker: Linker<ExecutionState>,
-    permits: Semaphore,
+    executor: Arc<dyn PluginExecutor>,
+    manifests: MokaCache<PluginIdentity, Arc<PluginApiManifest>>,
+    config: PluginServiceConfig,
 }
 
 impl PluginService {
     pub fn new(
         plugins: Arc<dyn PluginRepository>,
         authorization: Arc<AuthorizationService>,
-        data: Arc<dyn PluginCache>,
         events: Arc<dyn EventBus>,
-    ) -> Result<Self, PluginServiceError> {
-        let mut config = Config::new();
+        executor: Arc<dyn PluginExecutor>,
+        config: PluginServiceConfig,
+    ) -> Self {
+        let manifests = MokaCache::new(config.manifest_cache_capacity.get() as u64);
 
-        config
-            .cache(Some(Cache::from_file(None)?))
-            .wasm_component_model(true)
-            .wasm_component_model_async(true)
-            .concurrency_support(true)
-            .parallel_compilation(true)
-            .cranelift_opt_level(OptLevel::Speed)
-            .compiler_inlining(Inlining::Yes)
-            .strategy(wasmtime::Strategy::Cranelift)
-            .consume_fuel(true);
-
-        let engine = Engine::new(&config)?;
-        let linker = create_linker(&engine)?;
-
-        Ok(Self {
+        Self {
             plugins,
             authorization,
-            data,
             events,
-            engine,
-            linker,
-            permits: Semaphore::new(16),
+            executor,
+            manifests,
+            config,
+        }
+    }
+
+    /// Authorizes access to `instance_id` and returns its cached API manifest.
+    pub async fn describe_instance(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        instance_id: PluginInstanceId,
+    ) -> Result<DescribedPluginInstance, PluginServiceError> {
+        let instance = self
+            .load_authorized_instance(tenant_id, user_id, instance_id)
+            .await?;
+
+        let manifest = self.describe_plugin(&instance.identity).await?;
+
+        Ok(DescribedPluginInstance {
+            instance_id: instance.id,
+            name: instance.identity.name,
+            version: instance.identity.version,
+            manifest,
         })
+    }
+
+    /// Loads and caches the API manifest for `identity` in memory.
+    pub async fn describe_plugin(
+        &self,
+        identity: &PluginIdentity,
+    ) -> Result<Arc<PluginApiManifest>, PluginServiceError> {
+        self.manifests
+            .try_get_with(identity.clone(), async {
+                let data = self.executor.describe(identity).await?;
+
+                data.validate(self.config.max_payload_bytes)?;
+
+                Ok::<_, PluginServiceError>(Arc::new(data.value))
+            })
+            .await
+            .map_err(|error| {
+                Arc::try_unwrap(error)
+                    .unwrap_or_else(|shared| PluginServiceError::clone_shared(&shared))
+            })
     }
 
     pub async fn execute_rpc(
@@ -198,65 +336,11 @@ impl PluginService {
     ) -> Result<serde_json::Value, PluginServiceError> {
         let args = request.data.to_string();
 
-        if args.len() > MAX_PAYLOAD_BYTES {
-            return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-                "RPC payload exceeds 1 MiB"
-            )));
-        }
-
-        let _permit = self
-            .permits
-            .try_acquire()
-            .map_err(|_| PluginServiceError::Busy)?;
-
-        match self
-            .authorization
-            .authorize(
-                tenant_id,
-                user_id,
-                &AccessRequirement::PluginInstance(instance_id),
-            )
-            .await
-        {
-            Ok(()) => {}
-            Err(AuthorizationError::Forbidden) => {
-                return Err(PluginServiceError::PluginInstanceNotFound);
-            }
-            Err(AuthorizationError::Internal(error)) => {
-                return Err(PluginServiceError::InternalEngineError(error));
-            }
-        }
+        args.validate(self.config.max_payload_bytes)?;
 
         let instance = self
-            .plugins
-            .get_instance(tenant_id, instance_id)
-            .await?
-            .ok_or(PluginServiceError::PluginInstanceNotFound)?;
-
-        let data = self
-            .data
-            .open(&instance.identity, &PluginFilePath::server_module())
-            .await?
-            .ok_or(PluginServiceError::MissingServerModule)?;
-
-        let mut data_buffer = Vec::new();
-
-        data.take(MAX_COMPONENT_BYTES + 1)
-            .read_to_end(&mut data_buffer)
+            .load_authorized_instance(tenant_id, user_id, instance_id)
             .await?;
-
-        if data_buffer.len() as u64 > MAX_COMPONENT_BYTES {
-            return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-                "server component exceeds 64 MiB"
-            )));
-        }
-
-        let engine = self.engine.clone();
-
-        let component =
-            tokio::task::spawn_blocking(move || Component::from_binary(&engine, &data_buffer))
-                .await
-                .map_err(|error| PluginServiceError::InternalEngineError(error.into()))??;
 
         let mut transaction = self.plugins.begin_transaction(tenant_id, user_id).await?;
 
@@ -265,128 +349,49 @@ impl PluginService {
             .await?;
 
         if AuthorizationService::evaluate_access(&path, AccessScope::Ancestors).is_err() {
+            if let Err(rollback_error) = transaction.rollback().await {
+                tracing::warn!(%rollback_error, "failed to roll back unauthorized plugin transaction");
+            }
+
             return Err(PluginServiceError::PluginInstanceNotFound);
         }
 
-        let context = RequestContext {
-            tenant_id: tenant_id.to_string(),
-            user_id: user_id.to_string(),
-            instance_id: instance.id.to_string(),
-            config: serde_json::Value::Object(instance.config).to_string(),
+        let runtime = Arc::new(TransactionalPluginRuntime::new(instance.id, transaction));
+        let runtime_port: Arc<dyn CanopyPluginRuntime> = runtime.clone();
+
+        let invocation = PluginInvocation {
+            tenant_id,
+            user_id,
+            instance,
+            function: request.function,
+            args,
         };
 
-        let state = ExecutionState {
-            instance_id: instance.id,
-            transaction: Arc::new(Mutex::new(transaction)),
-            table: ResourceTable::new(),
-            clocks: WasiClocksCtx::default(),
-            random: WasiRandomCtx::default(),
-            limits: StoreLimitsBuilder::new()
-                .memory_size(64 * 1024 * 1024)
-                .table_elements(10_000)
-                .instances(16)
-                .memories(4)
-                .tables(4)
-                .trap_on_grow_failure(true)
-                .build(),
-        };
+        let outcome = self.executor.invoke(invocation, runtime_port).await;
 
-        let mut store = Store::new(&self.engine, state);
-        store.limiter(|state| &mut state.limits);
+        let mut transaction = Arc::into_inner(runtime)
+            .ok_or_else(|| {
+                PluginServiceError::InternalEngineError(anyhow::anyhow!(
+                    "plugin runtime still referenced after invocation completed"
+                ))
+            })?
+            .into_transaction();
 
-        let invocation = async {
-            store.set_fuel(10_000_000)?;
-            store.fuel_async_yield_interval(Some(10_000))?;
+        let validated = outcome
+            .validate(self.config.max_payload_bytes)
+            .and_then(|()| outcome.map_err(PluginServiceError::from));
 
-            let result = tokio::time::timeout(Duration::from_secs(5), async {
-                let plugin =
-                    CanopyServerPlugin::instantiate_async(&mut store, &component, &self.linker)
-                        .await?;
+        match validated {
+            Ok(output) => {
+                let data = output.data.value;
+                let emitted_events = output.events.value;
 
-                store
-                    .run_concurrent(async |accessor| {
-                        plugin
-                            .canopy_server_plugin_server_plugin_runtime()
-                            .call_invoke(accessor, context, request.function, args)
-                            .await
-                    })
-                    .await?
-            })
-            .await
-            .map_err(|_| PluginServiceError::Timeout)??;
-
-            match result {
-                Ok(response) => {
-                    if response.data.len() > MAX_PAYLOAD_BYTES {
-                        return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-                            "plugin response exceeds 1 MiB"
-                        )));
-                    }
-
-                    let data = serde_json::from_str(&response.data)
-                        .map_err(|error| PluginServiceError::PluginRuntimeError(error.into()))?;
-
-                    let events = parse_plugin_events(instance.id, response.events)?;
-
-                    Ok((data, events))
-                }
-                Err(PluginError::Status(status)) => {
-                    let code = RpcCode::try_from(status.code)
-                        .ok()
-                        .filter(|code| *code != RpcCode::Ok)
-                        .ok_or_else(|| {
-                            PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-                                "plugin returned invalid RPC status code: {}",
-                                status.code
-                            ))
-                        })?;
-
-                    let details = match status.details {
-                        Some(raw) => {
-                            if raw.len() > MAX_PAYLOAD_BYTES {
-                                return Err(PluginServiceError::PluginRuntimeError(
-                                    anyhow::anyhow!("plugin error details exceed 1 MiB"),
-                                ));
-                            }
-
-                            Some(serde_json::from_str(&raw).map_err(|error| {
-                                PluginServiceError::PluginRuntimeError(error.into())
-                            })?)
-                        }
-                        None => None,
-                    };
-
-                    Err(PluginServiceError::PluginError(PluginStatus {
-                        code,
-                        message: status.message,
-                        details,
-                    }))
-                }
-                Err(PluginError::RuntimeError(message)) => Err(
-                    PluginServiceError::PluginRuntimeError(anyhow::anyhow!(message)),
-                ),
-            }
-        }
-        .await;
-
-        let state = store.into_data();
-
-        let transaction = Arc::into_inner(state.transaction).ok_or_else(|| {
-            PluginServiceError::InternalEngineError(anyhow::anyhow!(
-                "plugin transaction still referenced after invocation completed"
-            ))
-        })?;
-
-        let mut transaction = transaction.into_inner();
-
-        match invocation {
-            Ok((data, mut events)) => {
-                if events
+                let instance_policy = if emitted_events
                     .iter()
                     .any(|published| published.access == PluginPolicy::Inherited)
                 {
-                    let instance_policy = match transaction.effective_policy(instance.id).await {
-                        Ok(policy) => policy,
+                    match transaction.effective_policy(instance_id).await {
+                        Ok(policy) => Some(policy),
                         Err(error) => {
                             if let Err(rollback_error) = transaction.rollback().await {
                                 tracing::warn!(%rollback_error, "failed to roll back plugin transaction");
@@ -394,18 +399,34 @@ impl PluginService {
 
                             return Err(error.into());
                         }
-                    };
-
-                    for published in &mut events {
-                        if published.access == PluginPolicy::Inherited {
-                            published.access = instance_policy.clone();
-                        }
                     }
-                }
+                } else {
+                    None
+                };
 
                 transaction.commit().await?;
 
-                self.announce(tenant_id, events).await;
+                let source = EventSource::PluginInstance { instance_id };
+
+                for emitted in emitted_events {
+                    let access = match (&emitted.access, &instance_policy) {
+                        (PluginPolicy::Inherited, Some(policy)) => policy.clone(),
+                        _ => emitted.access,
+                    };
+
+                    let published = EventBusMessage {
+                        event: Event {
+                            name: emitted.name,
+                            source,
+                            payload: emitted.payload,
+                        },
+                        access,
+                    };
+
+                    if let Err(error) = self.events.publish(tenant_id, published).await {
+                        tracing::warn!(tenant_id = %tenant_id, ?source, %error, "plugin event was not published");
+                    }
+                }
 
                 Ok(data)
             }
@@ -419,70 +440,25 @@ impl PluginService {
         }
     }
 
-    /// Publishes events returned by a successful invocation.
-    async fn announce(&self, tenant_id: TenantId, events: Vec<EventBusMessage>) {
-        for published in events {
-            let source = published.event.source;
+    async fn load_authorized_instance(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        instance_id: PluginInstanceId,
+    ) -> Result<PluginInstance, PluginServiceError> {
+        self.authorization
+            .authorize(
+                tenant_id,
+                user_id,
+                &AccessRequirement::PluginInstance(instance_id),
+            )
+            .await?;
 
-            if let Err(error) = self.events.publish(tenant_id, published).await {
-                tracing::warn!(tenant_id = %tenant_id, ?source, %error, "plugin event was not published");
-            }
-        }
+        self.plugins
+            .get_instance(tenant_id, instance_id)
+            .await?
+            .ok_or(PluginServiceError::PluginInstanceNotFound)
     }
-}
-
-fn parse_plugin_events(
-    instance_id: PluginInstanceId,
-    raw_events: Vec<PluginEvent>,
-) -> Result<Vec<EventBusMessage>, PluginServiceError> {
-    if raw_events.len() > MAX_EVENTS_PER_INVOCATION {
-        return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-            "plugin emitted more than {MAX_EVENTS_PER_INVOCATION} events"
-        )));
-    }
-
-    let source = EventSource::PluginInstance { instance_id };
-    let mut total_payload_bytes = 0usize;
-    let mut events = Vec::with_capacity(raw_events.len());
-
-    for event in raw_events {
-        if event.name.is_empty() || event.name.len() > MAX_EVENT_NAME_BYTES {
-            return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-                "plugin event name must be between 1 and {MAX_EVENT_NAME_BYTES} bytes"
-            )));
-        }
-
-        total_payload_bytes = total_payload_bytes.saturating_add(event.payload.len());
-
-        if total_payload_bytes > MAX_PAYLOAD_BYTES {
-            return Err(PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-                "plugin event payloads exceed 1 MiB"
-            )));
-        }
-
-        let payload = serde_json::from_str(&event.payload).map_err(|error| {
-            PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-                "plugin event payload is not valid JSON: {error}"
-            ))
-        })?;
-
-        let access = PluginPolicy::try_from(event.access).map_err(|error| {
-            PluginServiceError::PluginRuntimeError(anyhow::anyhow!(
-                "plugin event access policy is invalid: {error:?}"
-            ))
-        })?;
-
-        events.push(EventBusMessage {
-            event: Event {
-                name: event.name,
-                source,
-                payload,
-            },
-            access,
-        });
-    }
-
-    Ok(events)
 }
 
 #[cfg(test)]

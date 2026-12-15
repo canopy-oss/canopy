@@ -145,6 +145,9 @@ interface server-plugin-runtime {
         events: list<plugin-event>,
     }
 
+    /// Returns the JSON-encoded API manifest describing this plugin's RPC methods.
+    describe: func() -> result<string, string>;
+
     /// Invokes a named plugin function with JSON arguments and returns the JSON response and events.
     invoke: async func(context: request-context, name: string, args: string) -> result<invoke-response, plugin-error>;
 

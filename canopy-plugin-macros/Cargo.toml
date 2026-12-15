@@ -7,6 +7,12 @@ edition = "2024"
 proc-macro = true
 
 [dependencies]
+darling = "0.21"
+heck = "0.5"
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
+
+[dev-dependencies]
+prettyplease = "0.3"
+syn3 = { package = "syn", version = "3", features = ["full"] }

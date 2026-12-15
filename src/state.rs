@@ -16,7 +16,7 @@ use canopy_services::{
     health::HealthCheckService,
     oauth::{
         AuthorizationServer, HttpClientMetadataResolver, OAuthConfig, OAuthConsentService,
-        OAuthResourceService, Storage,
+        OAuthResourceService, PublicOrigin, Storage,
     },
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
@@ -45,7 +45,7 @@ pub struct AppState {
     pub health_check: Arc<HealthCheckService>,
     pub bootstrap: Arc<BootstrapService>,
     pub rpc: Arc<PluginRpcService>,
-    pub public_origin: Option<String>,
+    pub public_origin: Option<PublicOrigin>,
 }
 
 impl AppState {
@@ -115,22 +115,19 @@ impl AppState {
             auth = auth.with_insecure_loopback_for_development();
         }
 
-        let oauth_origin = config
-            .public_origin
-            .clone()
-            .unwrap_or_else(|| config.session.issuer.trim_end_matches('/').to_owned());
+        let oauth_origin = match &config.public_origin {
+            Some(origin) => origin.clone(),
+            None => config
+                .session
+                .issuer
+                .parse::<PublicOrigin>()
+                .map_err(|error| anyhow::anyhow!("invalid OAuth origin: {error}"))?,
+        };
 
-        let oauth_uri: axum::http::Uri = oauth_origin
-            .parse()
-            .map_err(|_| anyhow::anyhow!("invalid OAuth origin"))?;
+        let mcp_resource = oauth_origin.join_path("/mcp");
 
-        anyhow::ensure!(
-            oauth_uri.path() == "/" && oauth_uri.query().is_none(),
-            "OAuth origin must not contain a path or query"
-        );
-
-        let oauth_config = OAuthConfig::builder(&oauth_origin)
-            .allowed_resource(format!("{oauth_origin}/mcp"))
+        let oauth_config = OAuthConfig::builder(oauth_origin.as_str())
+            .allowed_resource(&mcp_resource)
             .supported_scope("mcp:access")
             .default_scope("mcp:access")
             .allow_insecure_loopback(config.allow_insecure_loopback_auth)
@@ -174,12 +171,18 @@ impl AppState {
             oauth_resolver,
         ));
 
-        let oauth_resource = Arc::new(OAuthResourceService::new(
-            oauth_config,
-            oauth_server.clone(),
-            user_repository.clone(),
-            tenant_repository.clone(),
-        ));
+        let mcp_protected_resource =
+            oauth_config.protected_resource_config(&mcp_resource, Some(vec!["mcp:access".into()]));
+
+        let oauth_resource = Arc::new(
+            OAuthResourceService::new(
+                oauth_config,
+                oauth_server.clone(),
+                user_repository.clone(),
+                tenant_repository.clone(),
+            )
+            .with_protected_resource(mcp_protected_resource),
+        );
 
         let authorization = Arc::new(AuthorizationService::new(
             user_repository.clone(),
@@ -187,12 +190,20 @@ impl AppState {
             plugin_repository.clone(),
         ));
 
+        let plugin_executor = Arc::new(
+            canopy_plugin_executor_wasmtime::WasmtimePluginExecutor::new(
+                plugins.clone(),
+                (&config.rpc).into(),
+            )?,
+        );
+
         let rpc = Arc::new(PluginRpcService::new(
             plugin_repository.clone(),
             authorization.clone(),
-            plugins.clone(),
             events_bus.clone(),
-        )?);
+            plugin_executor,
+            (&config.rpc).into(),
+        ));
 
         let tenants = Arc::new(TenantService::new(
             tenant_repository.clone(),
@@ -209,7 +220,7 @@ impl AppState {
 
         Ok(Self {
             auth_cookies: AuthCookies::for_origin(
-                config.public_origin.as_deref(),
+                config.public_origin.as_ref().map(PublicOrigin::as_str),
                 config.allow_insecure_loopback_auth,
             ),
             auth: Arc::new(auth),
@@ -222,7 +233,7 @@ impl AppState {
             rpc,
             plugins: Arc::new(PluginAssetService::new(
                 plugins,
-                config.public_origin.clone(),
+                config.public_origin.as_ref().map(ToString::to_string),
             )),
             events: Arc::new(EventService::new(
                 authorization,

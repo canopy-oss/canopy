@@ -1,17 +1,25 @@
-use std::{path::PathBuf, process::Command, sync::Arc, sync::OnceLock};
+use std::sync::Arc;
 
 use axum::{
     Extension, Router,
     body::Body,
     http::{HeaderMap, Request, StatusCode, header},
 };
-use canopy_plugin_cache::MockPluginCache;
-use canopy_protocol::rpc::{PluginStatus, RpcCode};
+use canopy_protocol::{
+    MethodDescriptor, ParameterSchema, PluginApiManifest,
+    rpc::{PluginStatus, RpcCode},
+};
 use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::plugin::{
-    MockPluginRepository, MockPluginRepositoryTransaction, PluginRepositoryTransaction,
+    AccessMode, InstanceAccess, MockPluginRepository, MockPluginRepositoryTransaction,
+    PluginRepositoryTransaction,
 };
-use canopy_services::authn::{SessionTokenConfig, SessionTokenIssuer};
+use canopy_services::{
+    authn::{SessionTokenConfig, SessionTokenIssuer},
+    rpc::{
+        InvocationOutput, MockPluginExecutor, PluginData, PluginExecutorError, PluginServiceConfig,
+    },
+};
 use http_body_util::BodyExt;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde_json::{Value, json};
@@ -19,7 +27,6 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::*;
-use canopy_server_repositories::plugin::{AccessMode, InstanceAccess};
 
 const PRIVATE_KEY: &[u8] =
     include_bytes!("../../../canopy-services/src/authn/testdata/session_private.pem");
@@ -28,56 +35,7 @@ const PUBLIC_KEY: &[u8] =
 
 const USER_ID: Uuid = Uuid::from_u128(4);
 
-pub(in crate::routes) fn component() -> &'static Vec<u8> {
-    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-
-    BYTES.get_or_init(|| {
-        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("canopy-services/tests/fixtures/async-plugin/Cargo.toml");
-
-        let target = std::env::temp_dir().join("canopy-async-plugin-fixture");
-
-        let output = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "--offline",
-                "--target",
-                "wasm32-unknown-unknown",
-                "--manifest-path",
-            ])
-            .arg(manifest)
-            .arg("--target-dir")
-            .arg(&target)
-            .output()
-            .unwrap();
-
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-
-        let path = target.join("async-plugin.wasm");
-
-        let output = Command::new("wasm-tools")
-            .args(["component", "new"])
-            .arg(target.join("wasm32-unknown-unknown/debug/async_plugin_fixture.wasm"))
-            .arg("-o")
-            .arg(&path)
-            .output()
-            .unwrap();
-
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-
-        std::fs::read(path).unwrap()
-    })
-}
-
-fn app(plugins: MockPluginRepository, cache: MockPluginCache) -> Router {
+fn app(plugins: MockPluginRepository, executor: MockPluginExecutor) -> Router {
     let issuer = SessionTokenIssuer::new(
         SessionTokenConfig {
             issuer: "https://canopy.example".into(),
@@ -101,10 +59,10 @@ fn app(plugins: MockPluginRepository, cache: MockPluginCache) -> Router {
     let rpc = PluginService::new(
         plugins,
         authz,
-        Arc::new(cache),
         Arc::new(MockEventBus::new()),
-    )
-    .unwrap();
+        Arc::new(executor),
+        PluginServiceConfig::default(),
+    );
 
     router(Arc::new(rpc)).layer(Extension(Arc::new(issuer.verifier())))
 }
@@ -133,7 +91,7 @@ fn token(user_id: Uuid) -> String {
     .unwrap()
 }
 
-pub(in crate::routes) async fn call(
+async fn call(
     app: Router,
     auth: Option<&str>,
     instance_id: &str,
@@ -228,7 +186,7 @@ fn instances() -> MockPluginRepository {
 
 #[tokio::test]
 async fn requires_authentication_and_valid_instance_before_repository_access() {
-    let app = app(MockPluginRepository::new(), MockPluginCache::new());
+    let app = app(MockPluginRepository::new(), MockPluginExecutor::new());
 
     let (status, _, _) = call(
         app.clone(),
@@ -259,16 +217,47 @@ async fn requires_authentication_and_valid_instance_before_repository_access() {
 
 #[tokio::test]
 async fn authenticated_rpc_sets_status_headers_and_preserves_payloads() {
-    let mut cache = MockPluginCache::new();
+    let mut executor = MockPluginExecutor::new();
 
-    cache.expect_open().returning(|identity, path| {
-        assert_eq!(identity.name.as_str(), "canopy/hello_world");
-        assert_eq!(path, &canopy_plugin_cache::PluginFilePath::server_module());
+    executor
+        .expect_invoke()
+        .returning(|invocation, _| match invocation.function.as_str() {
+            "echo" => {
+                let value: Value = serde_json::from_str(&invocation.args).unwrap();
+                let raw_bytes = invocation.args.len();
 
-        Ok(Some(Box::new(std::io::Cursor::new(component().clone()))))
-    });
+                Ok(InvocationOutput {
+                    data: PluginData::new(value, raw_bytes),
+                    events: PluginData::new(vec![], 0),
+                })
+            }
+            "app-error" => Err(PluginExecutorError::PluginError(PluginData::new(
+                PluginStatus {
+                    code: RpcCode::InvalidArgument,
+                    message: "invalid state".into(),
+                    details: Some(json!({ "reason": "invalid_state" })),
+                },
+                26,
+            ))),
+            "runtime-error" => Err(PluginExecutorError::PluginFault(anyhow::anyhow!(
+                "harness failure"
+            ))),
+            "request-context" => {
+                let value = json!({
+                    "tenant_id": invocation.tenant_id,
+                    "user_id": invocation.user_id,
+                    "instance_id": invocation.instance.id,
+                });
 
-    let app = app(instances(), cache);
+                Ok(InvocationOutput {
+                    data: PluginData::new(value, 128),
+                    events: PluginData::new(vec![], 0),
+                })
+            }
+            other => panic!("unexpected function: {other}"),
+        });
+
+    let app = app(instances(), executor);
     let instance_id = Uuid::from_u128(2).to_string();
     let data = json!({"message": "hello"});
 
@@ -350,7 +339,7 @@ async fn unknown_instances_and_private_engine_errors_are_mapped_to_http_errors()
     missing.expect_access_path().returning(|_, _, _| Ok(vec![]));
 
     let (status, _, _) = call(
-        app(missing, MockPluginCache::new()),
+        app(missing, MockPluginExecutor::new()),
         Some(&token(USER_ID)),
         &Uuid::from_u128(2).to_string(),
         "echo",
@@ -360,16 +349,16 @@ async fn unknown_instances_and_private_engine_errors_are_mapped_to_http_errors()
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    let mut cache = MockPluginCache::new();
+    let mut executor = MockPluginExecutor::new();
 
-    cache.expect_open().returning(|_, _| {
-        Err(canopy_plugin_cache::PluginCacheError::ProviderError(
-            anyhow::anyhow!("private credentials"),
-        ))
+    executor.expect_invoke().returning(|_, _| {
+        Err(PluginExecutorError::Internal(anyhow::anyhow!(
+            "private credentials"
+        )))
     });
 
     let (status, _, body) = call(
-        app(instances(), cache),
+        app(instances(), executor),
         Some(&token(USER_ID)),
         &Uuid::from_u128(2).to_string(),
         "echo",
@@ -381,10 +370,105 @@ async fn unknown_instances_and_private_engine_errors_are_mapped_to_http_errors()
     assert!(!String::from_utf8_lossy(&body).contains("private credentials"));
 }
 
+#[tokio::test]
+async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
+    let tenant_id = Uuid::from_u128(1);
+    let instance_id = Uuid::from_u128(2);
+
+    let mut plugins = MockPluginRepository::new();
+
+    plugins.expect_access_path().returning(|_, _, id| {
+        Ok(vec![InstanceAccess {
+            id,
+            mode: AccessMode::Public,
+            member: false,
+        }])
+    });
+
+    plugins.expect_get_instance().returning(move |tenant, id| {
+        assert_eq!(tenant, tenant_id.into());
+
+        let now = chrono::Utc::now();
+
+        Ok(Some(canopy_protocol::PluginInstance {
+            id,
+            identity: canopy_protocol::PluginIdentity::new(
+                canopy_protocol::PluginName::new("example/plugin").unwrap(),
+                canopy_protocol::PluginVersion::new("1.0.0").unwrap(),
+            ),
+            parent: None,
+            config: Default::default(),
+            metadata: Default::default(),
+            created_at: now,
+            updated_at: now,
+            created_by: USER_ID.into(),
+            updated_by: USER_ID.into(),
+        }))
+    });
+
+    let mut executor = MockPluginExecutor::new();
+
+    executor.expect_describe().returning(|_| {
+        Ok(PluginData::new(
+            PluginApiManifest {
+                description: Some("Async test fixture plugin".into()),
+                methods: vec![MethodDescriptor {
+                    name: "echo".into(),
+                    description: Some("Echoes input arguments".into()),
+                    input_schema: ParameterSchema::object(),
+                }],
+            },
+            64,
+        ))
+    });
+
+    let app = app(plugins, executor);
+
+    let unauthenticated = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/rpc/{instance_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/rpc/{instance_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {}", token(USER_ID)))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+
+    let body: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+
+    assert_eq!(body["instance_id"], instance_id.to_string());
+    assert_eq!(body["name"], "example/plugin");
+    assert_eq!(body["version"], "1.0.0");
+    assert_eq!(body["description"], "Async test fixture plugin");
+    assert_eq!(body["methods"][0]["name"], "echo");
+}
+
 #[test]
 fn service_errors_map_to_http_statuses() {
     for (error, status) in [
-        (PluginServiceError::Busy, StatusCode::SERVICE_UNAVAILABLE),
         (PluginServiceError::Timeout, StatusCode::GATEWAY_TIMEOUT),
         (
             PluginServiceError::PluginInstanceNotFound,
@@ -395,7 +479,11 @@ fn service_errors_map_to_http_statuses() {
             StatusCode::BAD_REQUEST,
         ),
         (
-            PluginServiceError::PluginRuntimeError(anyhow::anyhow!("secret")),
+            PluginServiceError::PayloadTooLarge,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        (
+            PluginServiceError::PluginFault(anyhow::anyhow!("secret")),
             StatusCode::BAD_GATEWAY,
         ),
         (

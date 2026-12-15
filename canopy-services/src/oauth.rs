@@ -2,20 +2,21 @@
 
 use std::sync::Arc;
 
-use ::oauth_as::{
-    AuthorizationResponse, Client, ClientId, ErrorResponse, IssuedToken, ScopeSet,
-    ValidatedAuthorizationRequest,
-};
+use ::oauth_as::{AuthorizationResponse, Client, ErrorResponse, ValidatedAuthorizationRequest};
 use async_trait::async_trait;
 
 pub mod authorization;
 pub mod client_metadata;
 pub mod config;
 mod oauth_as;
+pub mod origin;
 pub mod resource;
 pub mod subject;
 
-pub use ::oauth_as::{AuthorizationRequest, AuthorizationServer, ConsentRecord, Storage};
+pub use ::oauth_as::{
+    AuthorizationRequest, AuthorizationServer, ClientId, ConsentRecord, IssuedToken,
+    ProtectedResourceConfig, ProtectedResourceMetadata, ScopeSet, Storage,
+};
 pub use authorization::{
     AuthorizationRedirect, ConsentDetails, OAuthConsentError, OAuthConsentService,
     StartedAuthorization,
@@ -26,6 +27,7 @@ pub use client_metadata::{
     ClientMetadataResolver, ClientMetadataResolverError, HttpClientMetadataResolver,
 };
 pub use config::{OAuthConfig, OAuthConfigBuilder};
+pub use origin::{PublicOrigin, PublicOriginError};
 pub use resource::{AuthenticatedOAuthPrincipal, OAuthResourceError, OAuthResourceService};
 pub use subject::CanopyOAuthSubject;
 

@@ -1,46 +1,50 @@
+use darling::{FromAttributes, FromMeta, ast::NestedMeta};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::{
-    FnArg, GenericArgument, Ident, ItemTrait, Pat, PathArguments, ReturnType, Token, TraitItem,
-    TraitItemFn, Type, parse::Parse, parse_macro_input,
+    Expr, FnArg, GenericArgument, Ident, ItemTrait, Pat, PathArguments, ReturnType, TraitItem,
+    TraitItemFn, Type, parse2, spanned::Spanned,
 };
 
-struct ServiceArgs {
-    config: Option<Type>,
+use crate::parameter::parse_canopy_parameter_attrs;
+
+struct ServiceConfigType(Type);
+
+impl FromMeta for ServiceConfigType {
+    fn from_expr(expr: &Expr) -> darling::Result<Self> {
+        if let Expr::Path(expr_path) = expr {
+            let ty = Type::Path(syn::TypePath {
+                qself: expr_path.qself.clone(),
+                path: expr_path.path.clone(),
+            });
+
+            return Ok(Self(ty));
+        }
+
+        Err(darling::Error::unexpected_expr_type(expr))
+    }
+
+    fn from_string(value: &str) -> darling::Result<Self> {
+        syn::parse_str::<Type>(value)
+            .map(Self)
+            .map_err(|_| darling::Error::unknown_value(value))
+    }
 }
 
-impl Parse for ServiceArgs {
-    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
-        if input.is_empty() {
-            return Ok(Self { config: None });
-        }
+#[derive(Default, FromMeta)]
+struct ServiceArgs {
+    #[darling(default)]
+    config: Option<ServiceConfigType>,
+    #[darling(default)]
+    description: Option<String>,
+}
 
-        let ident: Ident = input.parse()?;
-
-        if ident != "config" {
-            return Err(syn::Error::new_spanned(
-                ident,
-                "expected `config = Type` in #[canopy_plugin::service(...)]",
-            ));
-        }
-
-        input.parse::<Token![=]>()?;
-
-        let config: Type = input.parse()?;
-
-        if !input.is_empty() {
-            input.parse::<Token![,]>()?;
-        }
-
-        if !input.is_empty() {
-            return Err(input.error("unexpected token in #[canopy_plugin::service(...)]"));
-        }
-
-        Ok(Self {
-            config: Some(config),
-        })
-    }
+#[derive(Default, FromAttributes)]
+#[darling(attributes(canopy_function))]
+struct CanopyFunctionAttrs {
+    #[darling(default)]
+    description: Option<String>,
 }
 
 enum MethodReturnKind {
@@ -52,6 +56,7 @@ enum MethodReturnKind {
 struct ParsedArg {
     ident: Ident,
     ty: Box<Type>,
+    description: Option<String>,
 }
 
 struct ParsedMethod {
@@ -59,25 +64,45 @@ struct ParsedMethod {
     rpc_name: String,
     args: Vec<ParsedArg>,
     return_kind: MethodReturnKind,
+    attrs: CanopyFunctionAttrs,
 }
 
 pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let args = parse_macro_input!(attr as ServiceArgs);
-    let trait_item = parse_macro_input!(item as ItemTrait);
-
-    match expand_inner(&args, &trait_item) {
+    match expand_tokens(attr.into(), item.into()) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
 }
 
+pub(crate) fn expand_tokens(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
+    let args = if attr.is_empty() {
+        ServiceArgs::default()
+    } else {
+        let nested = NestedMeta::parse_meta_list(attr).map_err(syn::Error::from)?;
+
+        ServiceArgs::from_list(&nested).map_err(syn::Error::from)?
+    };
+
+    let trait_item: ItemTrait = parse2(item)?;
+
+    expand_inner(&args, &trait_item)
+}
+
 fn expand_inner(args: &ServiceArgs, trait_item: &ItemTrait) -> syn::Result<TokenStream2> {
+    if !trait_item.generics.params.is_empty() || trait_item.generics.where_clause.is_some() {
+        return Err(syn::Error::new_spanned(
+            &trait_item.generics,
+            "#[canopy_plugin::service] traits may not declare generics",
+        ));
+    }
+
     let vis = &trait_item.vis;
     let trait_ident = &trait_item.ident;
+    let trait_attrs = &trait_item.attrs;
     let client_ident = format_ident!("{trait_ident}Client");
 
     let config_ty = match &args.config {
-        Some(ty) => quote! { #ty },
+        Some(ServiceConfigType(ty)) => quote! { #ty },
         None => quote! { ::canopy_plugin::__private::serde_json::Value },
     };
 
@@ -93,6 +118,19 @@ fn expand_inner(args: &ServiceArgs, trait_item: &ItemTrait) -> syn::Result<Token
 
         methods.push(parse_method(method)?);
     }
+
+    let param_assertions: Vec<_> = methods
+        .iter()
+        .flat_map(|method| method.args.iter())
+        .map(|arg| {
+            let ty = &arg.ty;
+            let span = ty.span();
+
+            quote_spanned! { span =>
+                assert_canopy_parameter::<#ty>();
+            }
+        })
+        .collect();
 
     let args_structs: Vec<_> = methods
         .iter()
@@ -196,6 +234,67 @@ fn expand_inner(args: &ServiceArgs, trait_item: &ItemTrait) -> syn::Result<Token
         })
         .collect();
 
+    let method_descriptors: Vec<_> = methods
+        .iter()
+        .map(|method| {
+            let rpc_name = &method.rpc_name;
+
+            let desc_expr = match &method.attrs.description {
+                Some(desc) => {
+                    quote! { ::std::option::Option::Some(::std::string::String::from(#desc)) }
+                }
+                None => quote! { ::std::option::Option::None },
+            };
+
+            let property_steps: Vec<_> = method
+                .args
+                .iter()
+                .map(|arg| {
+                    let raw_name = arg.ident.to_string();
+                    let wire_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
+                    let ty = &arg.ty;
+                    let span = ty.span();
+
+                    let schema_expr = match &arg.description {
+                        Some(desc) => quote_spanned! { span =>
+                            <#ty as ::canopy_plugin::CanopyParameter>::schema()
+                                .with_description(#desc)
+                        },
+                        None => quote_spanned! { span =>
+                            <#ty as ::canopy_plugin::CanopyParameter>::schema()
+                        },
+                    };
+
+                    quote_spanned! { span =>
+                        input_schema = input_schema.with_property(
+                            #wire_name,
+                            #schema_expr,
+                            <#ty as ::canopy_plugin::CanopyParameter>::REQUIRED,
+                        );
+                    }
+                })
+                .collect();
+
+            quote! {
+                {
+                    let mut input_schema = ::canopy_plugin::ParameterSchema::object();
+                    #(#property_steps)*
+
+                    ::canopy_plugin::MethodDescriptor {
+                        name: ::std::string::String::from(#rpc_name),
+                        description: #desc_expr,
+                        input_schema,
+                    }
+                }
+            }
+        })
+        .collect();
+
+    let trait_desc_expr = match &args.description {
+        Some(desc) => quote! { ::std::option::Option::Some(::std::string::String::from(#desc)) },
+        None => quote! { ::std::option::Option::None },
+    };
+
     let client_methods: Vec<_> = methods
         .iter()
         .map(|method| {
@@ -240,12 +339,28 @@ fn expand_inner(args: &ServiceArgs, trait_item: &ItemTrait) -> syn::Result<Token
         .collect();
 
     Ok(quote! {
+        const _: fn() = || {
+            fn assert_canopy_parameter<T: ::canopy_plugin::CanopyParameter>() {}
+            #(#param_assertions)*
+        };
+
         #(#args_structs)*
 
         #[cfg(feature = "server")]
         #[allow(async_fn_in_trait)]
+        #(#trait_attrs)*
         #vis trait #trait_ident {
             #(#server_methods)*
+
+            fn manifest() -> ::canopy_plugin::PluginApiManifest {
+                let mut methods = ::std::vec::Vec::new();
+                #(methods.push(#method_descriptors);)*
+
+                ::canopy_plugin::PluginApiManifest {
+                    description: #trait_desc_expr,
+                    methods,
+                }
+            }
 
             async fn dispatch(
                 request_context: ::canopy_plugin::RequestContext,
@@ -295,6 +410,15 @@ fn parse_method(method: &TraitItemFn) -> syn::Result<ParsedMethod> {
         ));
     }
 
+    if !method.sig.generics.params.is_empty() || method.sig.generics.where_clause.is_some() {
+        return Err(syn::Error::new_spanned(
+            &method.sig.generics,
+            "service methods may not declare generics",
+        ));
+    }
+
+    let attrs = CanopyFunctionAttrs::from_attributes(&method.attrs).map_err(syn::Error::from)?;
+
     let mut args = Vec::new();
 
     for input in &method.sig.inputs {
@@ -312,9 +436,12 @@ fn parse_method(method: &TraitItemFn) -> syn::Result<ParsedMethod> {
             ));
         };
 
+        let param_attrs = parse_canopy_parameter_attrs(&pat_type.attrs)?;
+
         args.push(ParsedArg {
             ident: pat_ident.ident.clone(),
             ty: pat_type.ty.clone(),
+            description: param_attrs.description,
         });
     }
 
@@ -328,6 +455,7 @@ fn parse_method(method: &TraitItemFn) -> syn::Result<ParsedMethod> {
         ident: method.sig.ident.clone(),
         args,
         return_kind,
+        attrs,
     })
 }
 
@@ -363,5 +491,90 @@ fn classify_return_type(ret_ty: &Type) -> MethodReturnKind {
             err: Box::new((*err).clone()),
         },
         _ => MethodReturnKind::Infallible(Box::new(ret_ty.clone())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use quote::quote;
+
+    use super::expand_tokens;
+    use crate::format_tokens;
+
+    #[test]
+    fn expands_service_with_config_and_descriptions() {
+        let expanded = expand_tokens(
+            quote! { config = WorkspaceConfig, description = "Manages workspace entries" },
+            quote! {
+                pub trait WorkspaceApi {
+                    #[canopy_function(description = "List entries")]
+                    async fn list(
+                        #[canopy_parameter(description = "Maximum entries")] limit: u16,
+                    ) -> Result<String, WorkspaceError>;
+
+                    #[canopy_function(description = "Delete entry")]
+                    async fn delete(
+                        #[canopy_parameter(description = "Entry ID")] id: String,
+                    ) -> Result<bool, WorkspaceError>;
+                }
+            },
+        )
+        .unwrap();
+
+        let rendered = format_tokens(expanded);
+
+        assert!(rendered.contains("RpcContext<WorkspaceConfig>"));
+        assert!(rendered.contains("String::from(\"Manages workspace entries\")"));
+        assert!(rendered.contains("String::from(\"List entries\")"));
+        assert!(rendered.contains("String::from(\"Delete entry\")"));
+        assert!(rendered.contains("with_description(\"Maximum entries\")"));
+        assert!(!rendered.contains("#[canopy_function"));
+        assert!(!rendered.contains("#[canopy_parameter"));
+    }
+
+    #[test]
+    fn rejects_unknown_canopy_function_attribute() {
+        let error = expand_tokens(
+            quote! {},
+            quote! {
+                pub trait BadApi {
+                    #[canopy_function(readonly)]
+                    async fn broken();
+                }
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("Unknown field"));
+    }
+
+    #[test]
+    fn rejects_generic_service_methods_and_preserves_trait_attrs() {
+        let error = expand_tokens(
+            quote! {},
+            quote! {
+                pub trait BadApi {
+                    async fn generic<T>(value: T);
+                }
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("may not declare generics"));
+
+        let expanded = expand_tokens(
+            quote! {},
+            quote! {
+                #[allow(dead_code)]
+                pub trait QuietApi {
+                    async fn ping() -> String;
+                }
+            },
+        )
+        .unwrap();
+
+        let rendered = format_tokens(expanded);
+
+        assert!(rendered.contains("#[allow(dead_code)]"));
     }
 }

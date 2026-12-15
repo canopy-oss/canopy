@@ -13,12 +13,12 @@ use axum::{
     extract::{Path, State},
     http::{HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::get,
 };
 #[cfg(feature = "server")]
 use canopy_protocol::{PluginInstanceId, rpc::RpcRequest};
 #[cfg(feature = "server")]
-use canopy_services::rpc::{PluginService, PluginServiceError};
+use canopy_services::rpc::{DescribedPluginInstance, PluginService, PluginServiceError};
 #[cfg(feature = "server")]
 use serde::Serialize;
 #[cfg(feature = "server")]
@@ -47,16 +47,32 @@ impl<T: Serialize> IntoResponse for RpcResponseBody<T> {
     }
 }
 
-/// Registers the authenticated plugin RPC endpoint.
+/// Registers the authenticated plugin RPC endpoints.
 #[cfg(feature = "server")]
 pub fn router(service: Arc<PluginService>) -> Router {
     Router::new()
-        .route("/api/rpc/{instance_id}", post(handle_rpc))
+        .route(
+            "/api/rpc/{instance_id}",
+            get(handle_describe).post(handle_rpc),
+        )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
         ))
         .with_state(service)
+}
+
+#[cfg(feature = "server")]
+async fn handle_describe(
+    session: AuthenticatedSession,
+    State(service): State<Arc<PluginService>>,
+    Path(instance_id): Path<PluginInstanceId>,
+) -> Result<Json<DescribedPluginInstance>, RpcHttpError> {
+    let described = service
+        .describe_instance(session.tenant_id(), session.user_id(), instance_id)
+        .await?;
+
+    Ok(Json(described))
 }
 
 #[cfg(feature = "server")]
@@ -112,11 +128,9 @@ impl IntoResponse for RpcHttpError {
             PluginServiceError::MissingServerModule => {
                 (StatusCode::BAD_REQUEST, "Plugin has no server module").into_response()
             }
-            PluginServiceError::Busy => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Plugin execution capacity is exhausted",
-            )
-                .into_response(),
+            PluginServiceError::PayloadTooLarge => {
+                (StatusCode::PAYLOAD_TOO_LARGE, "RPC payload is too large").into_response()
+            }
             PluginServiceError::Timeout => {
                 (StatusCode::GATEWAY_TIMEOUT, "Plugin execution timed out").into_response()
             }
@@ -125,7 +139,7 @@ impl IntoResponse for RpcHttpError {
 
                 (StatusCode::INTERNAL_SERVER_ERROR, "Plugin execution failed").into_response()
             }
-            PluginServiceError::PluginRuntimeError(error) => {
+            PluginServiceError::PluginFault(error) => {
                 tracing::error!(%error, "plugin RPC execution failed");
 
                 (StatusCode::BAD_GATEWAY, "Plugin execution failed").into_response()

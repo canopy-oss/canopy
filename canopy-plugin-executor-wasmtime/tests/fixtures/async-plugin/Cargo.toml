@@ -8,6 +8,12 @@ edition = "2024"
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+default = ["server"]
+server = ["canopy-plugin/server"]
+web = []
+
 [dependencies]
-canopy-plugin = { path = "../../../../canopy-plugin", features = ["server"] }
+canopy-plugin = { path = "../../../../canopy-plugin" }
 futures = { version = "0.3", default-features = false, features = ["async-await"] }
+serde = { version = "1", features = ["derive"] }

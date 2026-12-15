@@ -1,23 +1,18 @@
 use crate::routes::auth::http::AuthHttpError;
 use axum::{
     extract::{FromRef, FromRequestParts},
-    http::{HeaderValue, StatusCode, request::Parts},
+    http::{StatusCode, header, request::Parts},
 };
-use axum_extra::{
-    TypedHeader,
-    headers::{Header, Origin},
-};
+use canopy_services::oauth::PublicOrigin;
 use dioxus::prelude::HttpError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestOrigins {
-    public_origin: Option<Origin>,
+    public_origin: Option<PublicOrigin>,
 }
 
 impl RequestOrigins {
-    pub fn new(public_origin: Option<String>) -> Self {
-        let public_origin = public_origin.and_then(|origin| parse_origin(&origin));
-
+    pub fn new(public_origin: Option<PublicOrigin>) -> Self {
         Self { public_origin }
     }
 
@@ -25,10 +20,10 @@ impl RequestOrigins {
         self.public_origin.is_some()
     }
 
-    pub fn allows(&self, origin: Option<&Origin>) -> bool {
+    pub fn allows(&self, origin: Option<&str>) -> bool {
         match (origin, &self.public_origin) {
             (None, _) => true,
-            (Some(origin), Some(public_origin)) => origin == public_origin,
+            (Some(origin), Some(public_origin)) => public_origin.matches_origin_header(origin),
             (Some(_), None) => false,
         }
     }
@@ -46,24 +41,20 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let origins = RequestOrigins::from_ref(state);
+        let mut values = parts.headers.get_all(header::ORIGIN).iter();
 
-        let origin = Option::<TypedHeader<Origin>>::from_request_parts(parts, state)
-            .await
-            .map_err(|_| forbidden())?
-            .map(|TypedHeader(origin)| origin);
+        let origin = match (values.next(), values.next()) {
+            (None, _) => None,
+            (Some(_), Some(_)) => return Err(forbidden()),
+            (Some(value), None) => Some(value.to_str().map_err(|_| forbidden())?),
+        };
 
-        if !origins.allows(origin.as_ref()) {
+        if !origins.allows(origin) {
             return Err(forbidden());
         }
 
         Ok(Self)
     }
-}
-
-fn parse_origin(origin: &str) -> Option<Origin> {
-    let value = HeaderValue::from_str(origin).ok()?;
-
-    Origin::decode(&mut std::iter::once(&value)).ok()
 }
 
 fn forbidden() -> AuthHttpError {
@@ -72,7 +63,7 @@ fn forbidden() -> AuthHttpError {
 
 #[cfg(test)]
 mod tests {
-    use axum::http::{Request, header};
+    use axum::http::{HeaderValue, Request, header};
 
     use super::*;
 
@@ -88,7 +79,7 @@ mod tests {
             parts.headers.append(header::ORIGIN, value.clone());
         }
 
-        let origins = RequestOrigins::new(configured.map(str::to_owned));
+        let origins = RequestOrigins::new(configured.map(|raw| raw.parse().unwrap()));
 
         VerifiedOrigin::from_request_parts(&mut parts, &origins)
             .await
@@ -97,15 +88,15 @@ mod tests {
 
     #[test]
     fn an_origin_is_matched_exactly_against_the_allowlist() {
-        let origins = RequestOrigins::new(Some(ORIGIN.into()));
+        let origins = RequestOrigins::new(Some(ORIGIN.parse().unwrap()));
 
-        assert!(origins.allows(parse_origin(ORIGIN).as_ref()));
-        assert!(origins.allows(parse_origin("HTTPS://CANOPY.EXAMPLE").as_ref()));
+        assert!(origins.allows(Some(ORIGIN)));
+        assert!(origins.allows(Some("HTTPS://CANOPY.EXAMPLE")));
 
-        assert!(!origins.allows(parse_origin("https://evil.example").as_ref()));
-        assert!(!origins.allows(parse_origin("https://notcanopy.example").as_ref()));
-        assert!(!origins.allows(parse_origin("https://canopy.example:8443").as_ref()));
-        assert!(!origins.allows(Some(&Origin::NULL)));
+        assert!(!origins.allows(Some("https://evil.example")));
+        assert!(!origins.allows(Some("https://notcanopy.example")));
+        assert!(!origins.allows(Some("https://canopy.example:8443")));
+        assert!(!origins.allows(Some("null")));
     }
 
     #[tokio::test]

@@ -12,14 +12,16 @@ canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-server-event-bus = { path = "../canopy-server-event-bus" }
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 mime_guess = "2"
+moka = { version = "0.12", default-features = false, features = ["future"] }
 mockall = { version = "0.15", optional = true }
 thiserror = "2"
+url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 tracing = "0.1"
 chrono = "0.4"
 oauth-as = { version = "1", features = ["cimd", "consent", "resource-metadata"] }
 openidconnect = "4.0.1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 aws-lc-rs = "1"
 base64 = "0.22"
@@ -27,14 +29,11 @@ hex = "0.4"
 jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
 anyhow = "1"
 async-trait = "0.1.92"
-wasmtime = { version = "50", default-features = false, features = ["cache", "parallel-compilation", "anyhow", "async", "component-model", "component-model-async", "cranelift", "runtime", "std"] }
-wasmtime-wasi = { version = "50", default-features = false, features = ["p2"] }
 tokio = { version = "1", features = ["rt", "sync", "io-util", "time"] }
 futures = "0.3.34"
 
 [dev-dependencies]
 canopy-plugin-cache = { path = "../canopy-plugin-cache", features = ["mock"] }
-wasmtime = { version = "50", default-features = false, features = ["wat"] }
 canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["mock"] }
 canopy-server-repositories = { path = "../canopy-server-repositories", features = ["mock"] }
 mockall = "0.15"

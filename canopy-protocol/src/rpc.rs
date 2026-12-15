@@ -1,4 +1,11 @@
-//! RPC request, response, status, handshake, and error wire types.
+//! RPC request, response, status, handshake, schema, and error wire types.
+
+pub mod schema;
+
+pub use schema::{
+    AdditionalProperties, CanopyParameter, EnumVariantSchema, MethodDescriptor, ParameterSchema,
+    PluginApiManifest, SchemaType,
+};
 
 use anyhow::anyhow;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};

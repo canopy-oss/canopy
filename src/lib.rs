@@ -56,7 +56,12 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
             state.oauth_server,
             state.oauth_consent.clone(),
         ))
-        .merge(routes::mcp::router(state.oauth_resource.clone(), origins))
+        .merge(canopy_mcp_server::axum::router(
+            state.oauth_resource.clone(),
+            state.bootstrap.clone(),
+            state.rpc.clone(),
+            state.public_origin.clone(),
+        ))
         .merge(routes::rpc::router(state.rpc))
         .layer(axum::Extension(state.auth_cookies))
         .layer(axum::Extension(state.auth))

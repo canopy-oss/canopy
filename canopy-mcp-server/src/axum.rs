@@ -1,140 +1,103 @@
+//! Axum Streamable HTTP router and OAuth 2.1 Bearer middleware for [`CanopyMcpServer`].
+
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
-use axum_extra::headers::{Header, Origin};
-use canopy_services::oauth::{
-    AuthenticatedOAuthPrincipal, OAuthResourceError, OAuthResourceService,
+use canopy_services::{
+    bootstrap::BootstrapService,
+    oauth::{AuthenticatedOAuthPrincipal, OAuthResourceError, OAuthResourceService, PublicOrigin},
+    rpc::PluginService,
 };
-use oauth_as::ProtectedResourceMetadata;
 use rmcp::{
-    ErrorData as McpError, ServerHandler,
-    model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-        ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
-        Tool,
-    },
+    model::ProtocolVersion,
     service::{RequestContext, RoleServer},
     transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
     },
 };
 
-use crate::routes::extractors::origin::RequestOrigins;
+use crate::{CanopyMcpServer, PrincipalExtractor};
 
 const HEADER_MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
 const REQUIRED_MCP_SCOPE: &str = "mcp:access";
 
-#[derive(Clone)]
-struct McpMiddlewareState {
-    oauth: Arc<OAuthResourceService>,
-    origins: RequestOrigins,
+/// Extracts [`AuthenticatedOAuthPrincipal`] from MCP extensions or Axum HTTP request [`Parts`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AxumPrincipalExtractor;
+
+impl PrincipalExtractor for AxumPrincipalExtractor {
+    fn extract<'a>(
+        &self,
+        context: &'a RequestContext<RoleServer>,
+    ) -> Option<&'a AuthenticatedOAuthPrincipal> {
+        if let Some(principal) = context.extensions.get::<AuthenticatedOAuthPrincipal>() {
+            return Some(principal);
+        }
+
+        context
+            .extensions
+            .get::<Parts>()
+            .and_then(|parts| parts.extensions.get::<AuthenticatedOAuthPrincipal>())
+    }
 }
 
 #[derive(Clone)]
-struct CanopyMcpServer;
+struct McpMiddlewareState {
+    oauth: Arc<OAuthResourceService>,
+    mcp_resource: String,
+    public_origin: Option<PublicOrigin>,
+}
 
-impl ServerHandler for CanopyMcpServer {
-    fn get_info(&self) -> ServerConfig {
-        let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
-        info.server_info = Implementation::new("canopy", env!("CARGO_PKG_VERSION"));
-        info.protocol_version = ProtocolVersion::LATEST;
-        info.instructions =
-            Some("Canopy MCP server for authenticated tenant plugin access.".into());
-
-        info
-    }
-
-    async fn list_tools(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, McpError> {
-        let schema: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_value(serde_json::json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }))
-            .unwrap_or_default();
-
-        let whoami = Tool::new(
-            "canopy_whoami",
-            "Returns the authenticated Canopy tenant, user, client, and granted scopes.",
-            Arc::new(schema),
-        );
-
-        Ok(ListToolsResult::with_all_items(vec![whoami]))
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, McpError> {
-        if request.name.as_ref() != "canopy_whoami" {
-            return Err(McpError::invalid_params(
-                format!("unknown tool: {}", request.name),
-                None,
-            ));
-        }
-
-        let parts = context
-            .extensions
-            .get::<axum::http::request::Parts>()
-            .ok_or_else(|| McpError::internal_error("missing HTTP request context", None))?;
-
-        let principal = parts
-            .extensions
-            .get::<AuthenticatedOAuthPrincipal>()
-            .ok_or_else(|| McpError::internal_error("missing authenticated principal", None))?;
-
-        let payload = serde_json::json!({
-            "tenant_id": principal.subject.tenant_id.to_string(),
-            "user_id": principal.subject.user_id.to_string(),
-            "client_id": principal.client_id,
-            "scopes": principal.scopes,
-        });
-
-        Ok(CallToolResult::success(vec![ContentBlock::text(payload.to_string())]).into())
-    }
+#[derive(Clone)]
+struct MetadataState {
+    oauth: Arc<OAuthResourceService>,
+    mcp_resource: String,
 }
 
 fn mcp_resource_uri(issuer: &str) -> String {
     format!("{issuer}/mcp")
 }
 
-async fn protected_resource_metadata(
-    State(oauth): State<Arc<OAuthResourceService>>,
-) -> impl IntoResponse {
-    let resource = mcp_resource_uri(oauth.issuer());
-
-    Json(ProtectedResourceMetadata::from_config(
-        &oauth.protected_resource_config(resource, Some(vec![REQUIRED_MCP_SCOPE.into()])),
-    ))
+async fn protected_resource_metadata(State(state): State<MetadataState>) -> Response {
+    match state.oauth.resource_metadata(&state.mcp_resource) {
+        Some(metadata) => Json(metadata).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Builds the `/mcp` Streamable HTTP router and its RFC 9728 protected resource metadata endpoints.
-pub fn router(oauth: Arc<OAuthResourceService>, origins: RequestOrigins) -> Router {
+pub fn router(
+    oauth: Arc<OAuthResourceService>,
+    bootstrap: Arc<BootstrapService>,
+    rpc: Arc<PluginService>,
+    public_origin: Option<PublicOrigin>,
+) -> Router {
     let mut config = StreamableHttpServerConfig::default();
     config.legacy_session_mode = false;
     config.json_response = true;
-    config.allowed_origins = vec![oauth.issuer().to_owned()];
 
-    if let Ok(uri) = oauth.issuer().parse::<Uri>()
-        && let Some(authority) = uri.authority()
-    {
-        let authority_str = authority.as_str().to_owned();
-        let host = authority.host().to_owned();
+    config.allowed_origins = public_origin
+        .as_ref()
+        .map(|origin| vec![origin.as_str().to_owned()])
+        .unwrap_or_default();
 
-        if !config.allowed_hosts.contains(&authority_str) {
-            config.allowed_hosts.push(authority_str);
+    let host_origin = public_origin
+        .clone()
+        .or_else(|| oauth.issuer().parse::<PublicOrigin>().ok());
+
+    if let Some(origin) = host_origin {
+        let authority = origin.authority().to_owned();
+        let host = origin.host().to_owned();
+
+        if !config.allowed_hosts.contains(&authority) {
+            config.allowed_hosts.push(authority);
         }
 
         if !config.allowed_hosts.contains(&host) {
@@ -142,15 +105,21 @@ pub fn router(oauth: Arc<OAuthResourceService>, origins: RequestOrigins) -> Rout
         }
     }
 
+    let server =
+        CanopyMcpServer::with_principal_extractor(bootstrap, rpc, Arc::new(AxumPrincipalExtractor));
+
     let mcp_service = StreamableHttpService::new(
-        || Ok(CanopyMcpServer),
+        move || Ok(server.clone()),
         Arc::new(NeverSessionManager::default()),
         config,
     );
 
+    let mcp_resource = mcp_resource_uri(oauth.issuer());
+
     let middleware_state = McpMiddlewareState {
         oauth: oauth.clone(),
-        origins,
+        mcp_resource: mcp_resource.clone(),
+        public_origin,
     };
 
     let protected_mcp =
@@ -161,18 +130,18 @@ pub fn router(oauth: Arc<OAuthResourceService>, origins: RequestOrigins) -> Rout
                 require_mcp_origin_and_oauth,
             ));
 
-    let mcp_resource = mcp_resource_uri(oauth.issuer());
+    let (root_well_known, resource_well_known) =
+        OAuthResourceService::well_known_paths(&mcp_resource);
+
+    let metadata_state = MetadataState {
+        oauth,
+        mcp_resource,
+    };
 
     Router::new()
-        .route(
-            oauth_as::PROTECTED_RESOURCE_WELL_KNOWN_PATH,
-            get(protected_resource_metadata),
-        )
-        .route(
-            &oauth_as::resource_metadata::well_known_path(&mcp_resource),
-            get(protected_resource_metadata),
-        )
-        .with_state(oauth)
+        .route(root_well_known, get(protected_resource_metadata))
+        .route(&resource_well_known, get(protected_resource_metadata))
+        .with_state(metadata_state)
         .merge(protected_mcp)
 }
 
@@ -181,7 +150,7 @@ async fn require_mcp_origin_and_oauth(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if !origin_allowed(request.headers(), &state.origins) {
+    if !origin_allowed(request.headers(), state.public_origin.as_ref()) {
         return (StatusCode::FORBIDDEN, "Origin is not allowed").into_response();
     }
 
@@ -212,11 +181,9 @@ async fn require_mcp_origin_and_oauth(
         );
     };
 
-    let expected_resource = mcp_resource_uri(state.oauth.issuer());
-
     let principal = match state
         .oauth
-        .authenticate_bearer(token, &expected_resource, &[REQUIRED_MCP_SCOPE])
+        .authenticate_bearer(token, &state.mcp_resource, &[REQUIRED_MCP_SCOPE])
         .await
     {
         Ok(principal) => principal,
@@ -252,22 +219,22 @@ async fn require_mcp_origin_and_oauth(
     next.run(request).await
 }
 
-fn origin_allowed(headers: &HeaderMap, allowed: &RequestOrigins) -> bool {
+fn origin_allowed(headers: &HeaderMap, allowed: Option<&PublicOrigin>) -> bool {
     let mut values = headers.get_all(header::ORIGIN).iter();
 
     let Some(first) = values.next() else {
-        return allowed.allows(None);
+        return true;
     };
 
     if values.next().is_some() {
         return false;
     }
 
-    let Ok(origin) = Origin::decode(&mut std::iter::once(first)) else {
+    let Ok(raw) = first.to_str() else {
         return false;
     };
 
-    allowed.allows(Some(&origin))
+    allowed.is_some_and(|origin| origin.matches_origin_header(raw))
 }
 
 fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -296,7 +263,7 @@ fn bearer_challenge_response(
     error: Option<&str>,
     message: &'static str,
 ) -> Response {
-    let metadata_url = format!("{}/.well-known/oauth-protected-resource", oauth.issuer());
+    let metadata_url = oauth.resource_metadata_url();
 
     let challenge = match error {
         Some(code) => format!(

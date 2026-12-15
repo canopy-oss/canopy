@@ -10,7 +10,11 @@ pub use chrono::{self, DateTime, Utc};
 pub use ids::{GroupId, PluginInstanceId, TenantId, UserId};
 pub use plugin::{
     ChildCursor, ChildPage, ChildQuery, InvalidName, InvalidVersion, JsonObject, NewPluginInstance,
-    PluginIdentity, PluginInstance, PluginName, PluginPolicy, PluginVersion,
+    PluginDescription, PluginIdentity, PluginInstance, PluginName, PluginPolicy, PluginVersion,
+};
+pub use rpc::{
+    AdditionalProperties, CanopyParameter, EnumVariantSchema, MethodDescriptor, ParameterSchema,
+    PluginApiManifest, SchemaType,
 };
 pub use storage::{
     CollectionKey, CompositeKey, Direction, ObjectCursor, ObjectPage, ObjectQuery, RangeFilter,
