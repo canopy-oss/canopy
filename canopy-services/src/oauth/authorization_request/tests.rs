@@ -12,7 +12,8 @@ const METADATA: &str = "https://client.example.com/oauth/client.json";
 
 fn config() -> OAuthConfig {
     OAuthConfig::builder(ISSUER)
-        .allowed_resources([MCP, API])
+        .resource_scopes(MCP, ["mcp:access"])
+        .resource_scopes(API, ["api:read", "api:write"])
         .supported_scopes(["mcp:access", "api:read", "api:write"])
         .default_scope("mcp:access")
         .build()
@@ -144,15 +145,26 @@ fn requires_one_resource_with_matching_scopes() {
     ] {
         let resources: Vec<_> = resources.into_iter().map(String::from).collect();
         let scopes = ScopeSet::parse(scopes).unwrap();
-        let result = CanopyAuthorizationRequest::check_scopes(&config(), &resources, &scopes);
+
+        let result = CanopyAuthorizationRequest::check_scopes(
+            &config(),
+            "https://client.example.com/callback",
+            Some("req-state"),
+            &resources,
+            &scopes,
+        );
 
         if allowed {
             result.unwrap();
         } else {
-            assert!(matches!(
-                result,
-                Err(OAuthConsentError::Direct(error)) if error.error == ErrorCode::InvalidScope
-            ));
+            let Err(OAuthConsentError::AuthorizationRedirectError { location }) = result else {
+                panic!("expected redirect error, got {result:?}");
+            };
+
+            assert!(location.starts_with("https://client.example.com/callback?"));
+            assert!(location.contains("error=invalid_scope"));
+            assert!(location.contains("state=req-state"));
+            assert!(location.contains("iss=https%3A%2F%2Fcanopy.example.com"));
         }
     }
 }

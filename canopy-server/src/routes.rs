@@ -51,11 +51,21 @@ struct ErrorResponse {
 pub(crate) struct ApiError {
     status: StatusCode,
     message: &'static str,
+    www_authenticate: Option<String>,
 }
 
 impl ApiError {
     fn new(status: StatusCode, message: &'static str) -> Self {
-        Self { status, message }
+        Self {
+            status,
+            message,
+            www_authenticate: None,
+        }
+    }
+
+    pub(crate) fn with_www_authenticate(mut self, challenge: String) -> Self {
+        self.www_authenticate = Some(challenge);
+        self
     }
 }
 
@@ -97,7 +107,13 @@ impl IntoResponse for ApiError {
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
-        if self.status == StatusCode::UNAUTHORIZED {
+        if let Some(challenge) = self.www_authenticate
+            && let Ok(value) = HeaderValue::from_str(&challenge)
+        {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, value);
+        } else if self.status == StatusCode::UNAUTHORIZED {
             response
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));

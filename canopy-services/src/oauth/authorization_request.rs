@@ -3,11 +3,14 @@ use std::borrow::Cow;
 use canopy_protocol::CLI_CLIENT_ID;
 use canopy_server_repositories::oauth::PendingOAuthAuthorization;
 use oauth_as::{
-    AuthorizationRequest, ClientIdUrl, ErrorCode, ErrorResponse, ScopeSet,
-    ValidatedAuthorizationRequest, ValidatedClientIdDocument,
+    AuthorizationRequest, ClientIdUrl, ScopeSet, ValidatedAuthorizationRequest,
+    ValidatedClientIdDocument,
 };
 
-use super::{ApiScope, ClientMetadataResolver, OAuthConfig, OAuthConsentError, OAuthServer};
+use super::{
+    ClientMetadataResolver, OAuthConfig, OAuthConsentError, OAuthServer,
+    authorization::error_redirect_location,
+};
 
 #[cfg(test)]
 mod tests;
@@ -127,35 +130,45 @@ impl CanopyAuthorizationRequest {
             .validate_authorization_request(self.with_default_resource(config))
             .await?;
 
-        Self::check_scopes(config, &validated.resource, &validated.scope)?;
+        Self::check_scopes(
+            config,
+            &validated.redirect_uri,
+            validated.state.as_deref(),
+            &validated.resource,
+            &validated.scope,
+        )?;
 
         Ok(validated)
     }
 
     fn check_scopes(
         config: &OAuthConfig,
+        redirect_uri: &str,
+        state: Option<&str>,
         resources: &[String],
         scopes: &ScopeSet,
     ) -> Result<(), OAuthConsentError> {
-        let invalid_scope =
-            || OAuthConsentError::Direct(ErrorResponse::new(ErrorCode::InvalidScope));
+        let invalid_scope = || -> Result<(), OAuthConsentError> {
+            let location =
+                error_redirect_location(&config.issuer, redirect_uri, "invalid_scope", state)?;
+
+            Err(OAuthConsentError::AuthorizationRedirectError { location })
+        };
 
         let [resource] = resources else {
-            return Err(invalid_scope());
+            return invalid_scope();
         };
 
-        let valid = if resource == &format!("{}/api", config.issuer) {
-            scopes
-                .iter()
-                .all(|scope| scope.as_str().parse::<ApiScope>().is_ok())
-        } else {
-            ApiScope::ALL
-                .iter()
-                .all(|scope| !scopes.contains(scope.as_str()))
+        let Some(allowed) = config.scopes_for_resource(resource) else {
+            return invalid_scope();
         };
+
+        let valid = scopes
+            .iter()
+            .all(|scope| allowed.iter().any(|candidate| candidate == scope.as_str()));
 
         if !valid {
-            return Err(invalid_scope());
+            return invalid_scope();
         }
 
         Ok(())

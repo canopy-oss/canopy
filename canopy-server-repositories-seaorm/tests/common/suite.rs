@@ -1503,15 +1503,45 @@ pub async fn sessions(db: &Db) {
     use canopy_server_repositories::session::{Session, SessionRepository};
     use canopy_server_repositories_seaorm::SeaOrmSessionRepository;
 
+    let tenants = SeaOrmTenantRepository::new(db.clone());
+    let users = SeaOrmUserRepository::new(db.clone());
     let sessions = SeaOrmSessionRepository::new(db.clone());
     let now = Utc::now();
-    let user_id = Uuid::new_v4().into();
-    let tenant_id = Uuid::new_v4().into();
+
+    let tenant = tenants
+        .create(NewTenant {
+            slug: format!("sess-a-{}", Uuid::new_v4().simple())
+                .parse()
+                .unwrap(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    let other_tenant = tenants
+        .create(NewTenant {
+            slug: format!("sess-b-{}", Uuid::new_v4().simple())
+                .parse()
+                .unwrap(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    let user = users
+        .create(tenant.id, profile("alice@example.test"))
+        .await
+        .unwrap();
+
+    let other_user = users
+        .create(other_tenant.id, profile("bob@example.test"))
+        .await
+        .unwrap();
 
     let session = Session {
         id: Uuid::new_v4(),
-        user_id,
-        tenant_id,
+        user_id: user.id,
+        tenant_id: tenant.id,
         identity_provider_issuer: "https://example.test".into(),
         token_hash: vec![1; 32],
         authenticated_at: now,
@@ -1522,7 +1552,8 @@ pub async fn sessions(db: &Db) {
 
     let other = Session {
         id: Uuid::new_v4(),
-        tenant_id: Uuid::new_v4().into(),
+        tenant_id: other_tenant.id,
+        user_id: other_user.id,
         token_hash: vec![2; 32],
         ..session.clone()
     };
@@ -1530,7 +1561,7 @@ pub async fn sessions(db: &Db) {
     sessions.create(session.clone()).await.unwrap();
     sessions.create(other.clone()).await.unwrap();
 
-    sessions.revoke_user(tenant_id, user_id, now).await.unwrap();
+    sessions.revoke_user(tenant.id, user.id, now).await.unwrap();
 
     let found = sessions.find(&session.token_hash).await.unwrap().unwrap();
 
@@ -1559,4 +1590,21 @@ pub async fn sessions(db: &Db) {
         .unwrap();
 
     assert!(sessions.find(&session.token_hash).await.unwrap().is_none());
+
+    let cascade_session = Session {
+        id: Uuid::new_v4(),
+        token_hash: vec![3; 32],
+        ..other.clone()
+    };
+
+    sessions.create(cascade_session.clone()).await.unwrap();
+    tenants.delete(other_tenant.id).await.unwrap();
+
+    assert!(
+        sessions
+            .find(&cascade_session.token_hash)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

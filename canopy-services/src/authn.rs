@@ -9,6 +9,7 @@ use canopy_server_repositories::users::{
     UserStatus,
 };
 
+mod account;
 mod callback;
 mod login;
 mod session;
@@ -17,6 +18,7 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
+pub use account::{AccountVerifier, AccountVerifierError, ActiveAccount};
 pub use callback::{LoginCallback, LoginSession, valid_login_secret, valid_return_path};
 pub use login::TenantLogin;
 pub use session::{SessionConfig, SessionService, session_hash};
@@ -112,6 +114,15 @@ pub enum AuthenticationServiceError {
     TenantRepository(#[from] TenantRepositoryError),
     #[error(transparent)]
     PendingLoginRepository(#[from] PendingLoginRepositoryError),
+}
+
+impl From<AccountVerifierError> for AuthenticationServiceError {
+    fn from(error: AccountVerifierError) -> Self {
+        match error {
+            AccountVerifierError::TenantRepository(error) => Self::TenantRepository(error),
+            AccountVerifierError::UserRepository(error) => Self::Repository(error),
+        }
+    }
 }
 
 pub struct AuthenticationService {

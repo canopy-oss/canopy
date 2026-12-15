@@ -30,6 +30,7 @@ pub struct Config {
 pub struct Database {
     pub url: String,
     pub migrate_on_startup: bool,
+    pub sweep_expired: bool,
 }
 
 impl Default for Database {
@@ -37,6 +38,7 @@ impl Default for Database {
         Self {
             url: "sqlite://target/canopy.db".into(),
             migrate_on_startup: true,
+            sweep_expired: true,
         }
     }
 }

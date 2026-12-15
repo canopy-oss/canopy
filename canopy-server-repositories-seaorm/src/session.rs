@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::entities::session::{ActiveModel, Column, Entity, Model};
 
+#[derive(Clone)]
 pub struct SeaOrmSessionRepository {
     db: DatabaseConnection,
 }

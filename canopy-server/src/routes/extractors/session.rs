@@ -81,52 +81,84 @@ impl<S: Send + Sync> FromRequestParts<S> for ApiPrincipal {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
-        let mut headers = parts.headers.get_all(header::AUTHORIZATION).iter();
-
-        let Some(value) = headers.next() else {
-            return Ok(Self(
-                AuthenticatedSession::from_request_parts(parts, state)
-                    .await?
-                    .principal(),
-            ));
-        };
-
-        let (scheme, token) = value
-            .to_str()
-            .ok()
-            .and_then(|v| v.split_once(' '))
-            .ok_or_else(unauthorized)?;
-
-        if headers.next().is_some()
-            || !scheme.eq_ignore_ascii_case("bearer")
-            || token.is_empty()
-            || token.chars().any(char::is_whitespace)
-        {
-            return Err(unauthorized());
-        }
-
-        let service = parts
-            .extensions
-            .get::<Arc<OAuthResourceService>>()
-            .ok_or_else(unauthorized)?;
-
         let scope = if parts.method.is_safe() {
             ApiScope::Read
         } else {
             ApiScope::Write
         };
 
+        let resource_service = parts.extensions.get::<Arc<OAuthResourceService>>().cloned();
+        let mut headers = parts.headers.get_all(header::AUTHORIZATION).iter();
+
+        let Some(value) = headers.next() else {
+            return match AuthenticatedSession::from_request_parts(parts, state).await {
+                Ok(session) => Ok(Self(session.principal())),
+                Err(error) => Err(match resource_service.as_deref() {
+                    Some(service) => {
+                        error.with_www_authenticate(bearer_challenge(service, None, scope))
+                    }
+                    None => error,
+                }),
+            };
+        };
+
+        let service = resource_service.as_deref().ok_or_else(unauthorized)?;
+
+        let Some((scheme, token)) = value.to_str().ok().and_then(|v| v.split_once(' ')) else {
+            return Err(unauthorized().with_www_authenticate(bearer_challenge(
+                service,
+                Some("invalid_token"),
+                scope,
+            )));
+        };
+
+        if headers.next().is_some()
+            || !scheme.eq_ignore_ascii_case("bearer")
+            || token.is_empty()
+            || token.chars().any(char::is_whitespace)
+        {
+            return Err(unauthorized().with_www_authenticate(bearer_challenge(
+                service,
+                Some("invalid_token"),
+                scope,
+            )));
+        }
+
         service
             .authenticate_api(token, scope)
             .await
             .map(Self)
             .map_err(|error| match error {
-                OAuthResourceError::InvalidToken => unauthorized(),
+                OAuthResourceError::InvalidToken => unauthorized()
+                    .with_www_authenticate(bearer_challenge(service, Some("invalid_token"), scope)),
                 OAuthResourceError::InsufficientScope => {
                     ApiError::new(StatusCode::FORBIDDEN, "Insufficient scope")
+                        .with_www_authenticate(bearer_challenge(
+                            service,
+                            Some("insufficient_scope"),
+                            scope,
+                        ))
                 }
                 OAuthResourceError::Internal(_) => ApiError::unavailable(),
             })
+    }
+}
+
+fn bearer_challenge(
+    service: &OAuthResourceService,
+    error: Option<&str>,
+    scope: ApiScope,
+) -> String {
+    let metadata_url = service.api_resource_metadata_url();
+    let scope = scope.as_str();
+
+    match error {
+        Some(code) => {
+            format!(
+                "Bearer error=\"{code}\", resource_metadata=\"{metadata_url}\", scope=\"{scope}\""
+            )
+        }
+        None => format!("Bearer resource_metadata=\"{metadata_url}\", scope=\"{scope}\""),
     }
 }
 
@@ -136,7 +168,11 @@ fn unauthorized() -> ApiError {
 
 #[cfg(test)]
 pub(in crate::routes) mod tests {
-    use canopy_server_repositories::session::MockSessionRepository;
+    use canopy_server_repositories::{
+        session::MockSessionRepository,
+        tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
+        users::{MockUserRepository, Profile, User, UserRole, UserStatus},
+    };
     use chrono::{Duration, Utc};
     use uuid::Uuid;
 
@@ -173,9 +209,48 @@ pub(in crate::routes) mod tests {
             }))
         });
 
+        let mut users = MockUserRepository::new();
+
+        users.expect_get().returning(|_, id| {
+            let now = Utc::now();
+
+            Ok(Some(User {
+                id,
+                status: UserStatus::Active,
+                role: UserRole::Member,
+                revision: 1,
+                profile: Profile {
+                    display_name: "Alice".into(),
+                    email: "alice@example.com".into(),
+                    email_verified: true,
+                    avatar_url: None,
+                },
+                created_at: now,
+                profile_synced_at: now,
+            }))
+        });
+
+        let mut tenants = MockTenantRepository::new();
+
+        tenants.expect_get().returning(|id| {
+            Ok(Some(Tenant {
+                id,
+                slug: "acme".parse().unwrap(),
+                root_plugin_instance: None,
+                auth: AuthConfig::Oidc(TenantOidcConfig {
+                    issuer_url: "https://idp.example".into(),
+                    client_id: "canopy".into(),
+                    client_secret: "secret".into(),
+                    redirect_uri: "https://canopy.example/api/auth/callback".into(),
+                    max_age_seconds: None,
+                }),
+            }))
+        });
+
         Arc::new(
             SessionService::new(
                 Arc::new(repo),
+                canopy_services::authn::AccountVerifier::new(Arc::new(users), Arc::new(tenants)),
                 canopy_services::authn::SessionConfig::default(),
             )
             .unwrap(),
@@ -214,5 +289,140 @@ pub(in crate::routes) mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn api_bearer_errors_include_rfc_www_authenticate_challenges() {
+        use axum::response::IntoResponse;
+        use canopy_services::oauth::{
+            CanopyOAuthSubject, MockOAuthServer, OAuthConfig, OAuthResourceService,
+        };
+        use oauth_as::{ClientId, IssuedToken, ScopeSet};
+        use std::time::SystemTime;
+
+        let issuer = "https://canopy.example.com";
+        let api_resource = format!("{issuer}/api");
+        let config = OAuthConfig::builder(issuer)
+            .resource_scopes(&api_resource, ["api:read", "api:write"])
+            .build();
+
+        let mut server = MockOAuthServer::new();
+        let resource_clone = api_resource.clone();
+
+        server.expect_introspect().returning(move |token| {
+            if token != "read-only-token" {
+                return Ok(None);
+            }
+
+            let subject =
+                CanopyOAuthSubject::new(Uuid::from_u128(1).into(), Uuid::from_u128(2).into());
+            let now = SystemTime::now();
+            let mut issued = IssuedToken::new(
+                token,
+                ClientId::new("canopy-cli"),
+                Some(subject.to_string()),
+                ScopeSet::parse("api:read").unwrap(),
+                now + std::time::Duration::from_secs(600),
+                now,
+            );
+            issued.resource = vec![resource_clone.clone()];
+
+            Ok(Some(Arc::new(issued)))
+        });
+
+        let mut users = MockUserRepository::new();
+
+        users.expect_get().returning(|_, id| {
+            let now = Utc::now();
+
+            Ok(Some(User {
+                id,
+                status: UserStatus::Active,
+                role: UserRole::Member,
+                revision: 1,
+                profile: Profile {
+                    display_name: "Alice".into(),
+                    email: "alice@example.com".into(),
+                    email_verified: true,
+                    avatar_url: None,
+                },
+                created_at: now,
+                profile_synced_at: now,
+            }))
+        });
+
+        let mut tenants = MockTenantRepository::new();
+
+        tenants.expect_get().returning(|id| {
+            Ok(Some(Tenant {
+                id,
+                slug: "acme".parse().unwrap(),
+                root_plugin_instance: None,
+                auth: AuthConfig::Oidc(TenantOidcConfig {
+                    issuer_url: "https://idp.example".into(),
+                    client_id: "canopy".into(),
+                    client_secret: "secret".into(),
+                    redirect_uri: "https://canopy.example/api/auth/callback".into(),
+                    max_age_seconds: None,
+                }),
+            }))
+        });
+
+        let resource_service = Arc::new(OAuthResourceService::new(
+            config,
+            Arc::new(server),
+            canopy_services::authn::AccountVerifier::new(Arc::new(users), Arc::new(tenants)),
+        ));
+
+        let (mut parts, _) = axum::http::Request::builder()
+            .method("GET")
+            .header(header::AUTHORIZATION, "Bearer invalid")
+            .extension(resource_service.clone())
+            .body(())
+            .unwrap()
+            .into_parts();
+
+        let err = ApiPrincipal::from_request_parts(&mut parts, &())
+            .await
+            .err()
+            .unwrap()
+            .into_response();
+
+        assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+
+        let challenge = err.headers()[header::WWW_AUTHENTICATE].to_str().unwrap();
+
+        assert!(challenge.contains("error=\"invalid_token\""), "{challenge}");
+        assert!(
+            challenge.contains(
+                "resource_metadata=\"https://canopy.example.com/.well-known/oauth-protected-resource/api\""
+            ),
+            "{challenge}"
+        );
+        assert!(challenge.contains("scope=\"api:read\""), "{challenge}");
+
+        let (mut parts, _) = axum::http::Request::builder()
+            .method("POST")
+            .header(header::AUTHORIZATION, "Bearer read-only-token")
+            .extension(resource_service)
+            .body(())
+            .unwrap()
+            .into_parts();
+
+        let err = ApiPrincipal::from_request_parts(&mut parts, &())
+            .await
+            .err()
+            .unwrap()
+            .into_response();
+
+        assert_eq!(err.status(), StatusCode::FORBIDDEN);
+
+        let challenge = err.headers()[header::WWW_AUTHENTICATE].to_str().unwrap();
+
+        assert!(
+            challenge.contains("error=\"insufficient_scope\""),
+            "{challenge}"
+        );
+        assert!(challenge.contains("scope=\"api:write\""), "{challenge}");
     }
 }

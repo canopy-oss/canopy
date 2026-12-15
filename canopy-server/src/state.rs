@@ -9,7 +9,7 @@ use canopy_server_repositories_seaorm::{
     SeaOrmPluginRepository, SeaOrmTenantRepository, SeaOrmUserRepository,
 };
 use canopy_services::{
-    authn::{AuthenticationService, SessionConfig, SessionService},
+    authn::{AccountVerifier, AuthenticationService, SessionConfig, SessionService},
     authz::AuthorizationService,
     bootstrap::BootstrapService,
     events::{EventService, EventServiceConfig},
@@ -90,16 +90,18 @@ impl AppState {
             canopy_server_repositories_seaorm::validate(&db).await?;
         }
 
+        let user_repository = Arc::new(SeaOrmUserRepository::new(db.clone()));
+        let tenant_repository = Arc::new(SeaOrmTenantRepository::new(db.clone()));
+        let plugin_repository = Arc::new(SeaOrmPluginRepository::new(db.clone()));
+        let accounts = AccountVerifier::new(user_repository.clone(), tenant_repository.clone());
+
         let sessions = Arc::new(SessionService::new(
             Arc::new(canopy_server_repositories_seaorm::SeaOrmSessionRepository::new(db.clone())),
+            accounts.clone(),
             SessionConfig {
                 lifetime_seconds: config.session.lifetime_seconds,
             },
         )?);
-
-        let user_repository = Arc::new(SeaOrmUserRepository::new(db.clone()));
-        let tenant_repository = Arc::new(SeaOrmTenantRepository::new(db.clone()));
-        let plugin_repository = Arc::new(SeaOrmPluginRepository::new(db.clone()));
 
         let events_bus = Arc::new(LocalEventBus::new(InMemoryEventBusConfig::default()));
 
@@ -129,8 +131,8 @@ impl AppState {
         let api_resource = oauth_origin.join_path("/api");
 
         let oauth_config = OAuthConfig::builder(oauth_origin.as_str())
-            .allowed_resource(&mcp_resource)
-            .allowed_resource(&api_resource)
+            .resource_scopes(&mcp_resource, ["mcp:access"])
+            .resource_scopes(&api_resource, ApiScope::ALL)
             .supported_scope("mcp:access")
             .supported_scopes(ApiScope::ALL)
             .default_scope("mcp:access")
@@ -149,18 +151,37 @@ impl AppState {
 
         let oauth_server = Arc::new(oauth_server);
 
-        let sweeper = oauth_server.clone();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(60));
+        if config.database.sweep_expired {
+            use canopy_server_repositories::oauth::PendingOAuthAuthorizationRepository;
 
-            loop {
-                interval.tick().await;
+            let oauth_sweeper = oauth_server.clone();
+            let session_sweeper = sessions.clone();
+            let pending_oauth_sweeper = pending_oauth_repository.clone();
 
-                if let Err(error) = sweeper.store().sweep_expired(SystemTime::now()).await {
-                    tracing::warn!(%error, "OAuth storage sweep failed");
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(Duration::from_secs(60));
+
+                loop {
+                    interval.tick().await;
+
+                    if let Err(error) = oauth_sweeper.store().sweep_expired(SystemTime::now()).await
+                    {
+                        tracing::warn!(%error, "OAuth storage sweep failed");
+                    }
+
+                    if let Err(error) = session_sweeper.sweep_expired().await {
+                        tracing::warn!(%error, "session sweep failed");
+                    }
+
+                    if let Err(error) = pending_oauth_sweeper
+                        .delete_expired_pending_authorizations(chrono::Utc::now())
+                        .await
+                    {
+                        tracing::warn!(%error, "pending OAuth authorization sweep failed");
+                    }
                 }
-            }
-        });
+            });
+        }
 
         let oauth_http_client = CanopyHttpClient::new(
             HttpConfig::builder()
@@ -175,8 +196,7 @@ impl AppState {
             oauth_config.clone(),
             oauth_server.clone(),
             pending_oauth_repository,
-            user_repository.clone(),
-            tenant_repository.clone(),
+            accounts.clone(),
             oauth_resolver,
         ));
 
@@ -187,14 +207,9 @@ impl AppState {
             .protected_resource_config(&api_resource, Some(ApiScope::ALL.map(String::from).into()));
 
         let oauth_resource = Arc::new(
-            OAuthResourceService::new(
-                oauth_config,
-                oauth_server.clone(),
-                user_repository.clone(),
-                tenant_repository.clone(),
-            )
-            .with_protected_resource(mcp_protected_resource)
-            .with_protected_resource(api_protected_resource),
+            OAuthResourceService::new(oauth_config, oauth_server.clone(), accounts)
+                .with_protected_resource(mcp_protected_resource)
+                .with_protected_resource(api_protected_resource),
         );
 
         let authorization = Arc::new(AuthorizationService::new(

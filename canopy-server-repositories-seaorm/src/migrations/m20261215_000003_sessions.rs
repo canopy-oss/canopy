@@ -44,6 +44,23 @@ impl MigrationTrait for Migration {
                             .timestamp_with_time_zone()
                             .null(),
                     )
+                    .foreign_key(
+                        ForeignKey::create()
+                            .from("sessions", ("tenant_id", "user_id"))
+                            .to("users", ("tenant_id", "id"))
+                            .on_delete(ForeignKeyAction::Cascade),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("sessions_tenant_user")
+                    .table("sessions")
+                    .col("tenant_id")
+                    .col("user_id")
                     .to_owned(),
             )
             .await?;
@@ -56,25 +73,10 @@ impl MigrationTrait for Migration {
                     .col("expires_at")
                     .to_owned(),
             )
-            .await?;
-
-        manager
-            .create_table(
-                Table::create()
-                    .table("oauth_grant_origins")
-                    .col(ColumnDef::new("consent_id").text().not_null())
-                    .col(ColumnDef::new("session_id").uuid().not_null())
-                    .primary_key(Index::create().col("consent_id").col("session_id"))
-                    .to_owned(),
-            )
             .await
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(Table::drop().table("oauth_grant_origins").to_owned())
-            .await?;
-
         manager
             .drop_table(Table::drop().table("sessions").to_owned())
             .await

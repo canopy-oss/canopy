@@ -10,7 +10,7 @@ use chrono::{DateTime, Duration, Utc};
 use openidconnect::CsrfToken;
 use uuid::Uuid;
 
-use super::{AuthenticationServiceError as Error, valid_login_secret};
+use super::{AccountVerifier, AuthenticationServiceError as Error, valid_login_secret};
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +21,7 @@ pub fn session_hash(token: &str) -> Vec<u8> {
 
 pub struct SessionService {
     repository: Arc<dyn SessionRepository>,
+    accounts: AccountVerifier,
     lifetime: Duration,
 }
 
@@ -40,6 +41,7 @@ impl Default for SessionConfig {
 impl SessionService {
     pub fn new(
         repository: Arc<dyn SessionRepository>,
+        accounts: AccountVerifier,
         config: SessionConfig,
     ) -> Result<Self, Error> {
         if config.lifetime_seconds == 0 {
@@ -48,6 +50,7 @@ impl SessionService {
 
         Ok(Self {
             repository,
+            accounts,
             lifetime: Duration::seconds(config.lifetime_seconds.into()),
         })
     }
@@ -75,10 +78,15 @@ impl SessionService {
             token_hash: session_hash(&token),
         };
 
-        self.repository.delete_expired(created_at).await?;
         self.repository.create(session).await?;
 
         Ok((token, expires_at))
+    }
+
+    pub async fn sweep_expired(&self) -> Result<(), Error> {
+        self.repository.delete_expired(Utc::now()).await?;
+
+        Ok(())
     }
 
     pub async fn verify(&self, token: &str) -> Result<Session, Error> {
@@ -88,11 +96,19 @@ impl SessionService {
 
         let hash = session_hash(token);
 
-        self.repository
+        let session = self
+            .repository
             .find(hash.as_ref())
             .await?
             .filter(|session| session.revoked_at.is_none() && session.expires_at > Utc::now())
-            .ok_or(Error::InvalidSessionToken)
+            .ok_or(Error::InvalidSessionToken)?;
+
+        self.accounts
+            .verify(session.tenant_id, session.user_id)
+            .await?
+            .ok_or(Error::InvalidSessionToken)?;
+
+        Ok(session)
     }
 
     pub async fn logout_everywhere(

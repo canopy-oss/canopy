@@ -1,8 +1,59 @@
 use std::sync::{Arc, Mutex};
 
-use canopy_server_repositories::session::{MockSessionRepository, Session};
+use canopy_server_repositories::{
+    session::{MockSessionRepository, Session},
+    tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
+    users::{MockUserRepository, Profile, User, UserRole, UserStatus},
+};
+use chrono::Utc;
 
-use super::{SessionConfig, SessionService};
+use super::{AccountVerifier, SessionConfig, SessionService};
+
+pub(super) fn active_users() -> Arc<MockUserRepository> {
+    let mut users = MockUserRepository::new();
+
+    users.expect_get().returning(|_, id| {
+        let now = Utc::now();
+
+        Ok(Some(User {
+            id,
+            status: UserStatus::Active,
+            role: UserRole::Member,
+            revision: 1,
+            profile: Profile {
+                display_name: "Alice".into(),
+                email: "alice@example.com".into(),
+                email_verified: true,
+                avatar_url: None,
+            },
+            created_at: now,
+            profile_synced_at: now,
+        }))
+    });
+
+    Arc::new(users)
+}
+
+pub(super) fn enabled_tenants() -> Arc<MockTenantRepository> {
+    let mut tenants = MockTenantRepository::new();
+
+    tenants.expect_get().returning(|id| {
+        Ok(Some(Tenant {
+            id,
+            slug: "acme".parse().unwrap(),
+            root_plugin_instance: None,
+            auth: AuthConfig::Oidc(TenantOidcConfig {
+                issuer_url: "https://idp.example".into(),
+                client_id: "canopy".into(),
+                client_secret: "secret".into(),
+                redirect_uri: "https://canopy.example/api/auth/callback".into(),
+                max_age_seconds: None,
+            }),
+        }))
+    });
+
+    Arc::new(tenants)
+}
 
 pub(super) fn session_tokens() -> Arc<SessionService> {
     let mut repo = MockSessionRepository::new();
@@ -23,7 +74,12 @@ pub(super) fn session_tokens() -> Arc<SessionService> {
             .filter(|s| s.token_hash == hash))
     });
 
-    repo.expect_delete_expired().returning(|_| Ok(()));
-
-    Arc::new(SessionService::new(Arc::new(repo), SessionConfig::default()).unwrap())
+    Arc::new(
+        SessionService::new(
+            Arc::new(repo),
+            AccountVerifier::new(active_users(), enabled_tenants()),
+            SessionConfig::default(),
+        )
+        .unwrap(),
+    )
 }

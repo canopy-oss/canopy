@@ -55,21 +55,6 @@ impl SeaOrmPendingOAuthAuthorizationRepository {
 
 #[async_trait]
 impl PendingOAuthAuthorizationRepository for SeaOrmPendingOAuthAuthorizationRepository {
-    async fn record_grant_origin(&self, consent_id: &str, session_id: Uuid) -> Result<(), Error> {
-        use crate::entities::oauth_grant_origin::{ActiveModel, Entity};
-
-        Entity::insert(ActiveModel {
-            consent_id: Set(consent_id.to_owned()),
-            session_id: Set(session_id),
-        })
-        .on_conflict_do_nothing()
-        .exec(&self.db)
-        .await
-        .map_err(|e| Error::EngineError(e.into()))?;
-
-        Ok(())
-    }
-
     async fn create_pending_authorization(
         &self,
         pending: PendingOAuthAuthorization,

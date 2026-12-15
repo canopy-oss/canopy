@@ -272,16 +272,14 @@ async fn submit_oauth_consent(
         })?;
 
     let redirect = if approved {
-        let redirect = oauth
+        oauth
             .approve_authorization(
                 txn_id,
                 browser_binding,
                 CanopyOAuthSubject::new(session.tenant_id(), session.user_id()),
                 session.id(),
             )
-            .await?;
-
-        Some(redirect)
+            .await?
     } else {
         oauth.deny_authorization(txn_id, browser_binding).await?
     };
@@ -297,7 +295,7 @@ async fn submit_oauth_consent(
 
     Ok((
         cookies.add(clear_cookie),
-        Json(ConsentDecisionResponse::from(redirect)),
+        Json(ConsentDecisionResponse::from(Some(redirect))),
     ))
 }
 

@@ -31,17 +31,42 @@ async fn build_app() -> Router {
 
     migrate(&db).await.unwrap();
 
-    let sessions =
+    let tenants_db = canopy_server_repositories_seaorm::SeaOrmTenantRepository::new(db.clone());
+    let users_db = canopy_server_repositories_seaorm::SeaOrmUserRepository::new(db.clone());
+    let session_repo =
         Arc::new(canopy_server_repositories_seaorm::SeaOrmSessionRepository::new(db.clone()));
-    let user_id = uuid::Uuid::from_u128(2);
+    let cookie_user_id = uuid::Uuid::from_u128(2);
     let now = chrono::Utc::now();
+
+    let tenant = canopy_server_repositories::tenant::TenantRepository::create(
+        &tenants_db,
+        canopy_server_repositories::tenant::NewTenant {
+            slug: "acme".parse().unwrap(),
+            auth: canopy_server_repositories::tenant::AuthConfig::Disabled,
+        },
+    )
+    .await
+    .unwrap();
+
+    let user = canopy_server_repositories::users::UserRepository::create(
+        &users_db,
+        tenant.id,
+        canopy_server_repositories::users::Profile {
+            display_name: "Alice".into(),
+            email: "alice@example.com".into(),
+            email_verified: true,
+            avatar_url: None,
+        },
+    )
+    .await
+    .unwrap();
 
     let session = canopy_server_repositories::session::Session {
         id: uuid::Uuid::new_v4(),
-        user_id: user_id.into(),
-        tenant_id: uuid::Uuid::from_u128(1).into(),
+        user_id: user.id,
+        tenant_id: tenant.id,
         token_hash: canopy_services::authn::session_hash(
-            cookie(user_id).split_once('=').unwrap().1,
+            cookie(cookie_user_id).split_once('=').unwrap().1,
         ),
         identity_provider_issuer: "https://idp.example".into(),
         created_at: now,
@@ -50,24 +75,16 @@ async fn build_app() -> Router {
         revoked_at: None,
     };
 
-    canopy_server_repositories::session::SessionRepository::create(sessions.as_ref(), session)
+    canopy_server_repositories::session::SessionRepository::create(session_repo.as_ref(), session)
         .await
         .unwrap();
-
-    let sessions = Arc::new(
-        canopy_services::authn::SessionService::new(
-            sessions,
-            canopy_services::authn::SessionConfig::default(),
-        )
-        .unwrap(),
-    );
 
     let oauth_repository = SeaOrmOAuthRepository::new(db.clone());
     let pending_oauth_repository = Arc::new(SeaOrmPendingOAuthAuthorizationRepository::new(db));
 
     let config = OAuthConfig::builder(ORIGIN)
-        .allowed_resource(format!("{ORIGIN}/mcp"))
-        .allowed_resource(format!("{ORIGIN}/api"))
+        .resource_scopes(format!("{ORIGIN}/mcp"), ["mcp:access", "mcp:read"])
+        .resource_scopes(format!("{ORIGIN}/api"), ["api:read", "api:write"])
         .supported_scopes(["mcp:access", "mcp:read", "api:read", "api:write"])
         .default_scope("mcp:access")
         .build();
@@ -138,20 +155,28 @@ async fn build_app() -> Router {
 
     let users = Arc::new(users);
     let tenants = Arc::new(tenants);
+    let accounts = canopy_services::authn::AccountVerifier::new(users.clone(), tenants);
+
+    let sessions = Arc::new(
+        canopy_services::authn::SessionService::new(
+            session_repo,
+            accounts.clone(),
+            canopy_services::authn::SessionConfig::default(),
+        )
+        .unwrap(),
+    );
 
     let resources = Arc::new(canopy_services::oauth::OAuthResourceService::new(
         config.clone(),
         server.clone(),
-        users.clone(),
-        tenants.clone(),
+        accounts.clone(),
     ));
 
     let oauth_consent = Arc::new(OAuthConsentService::new(
         config,
         server.clone(),
         pending_oauth_repository,
-        users.clone(),
-        tenants,
+        accounts,
         Arc::new(resolver),
     ));
 
@@ -179,19 +204,15 @@ async fn native_cli_accepts_dynamic_ports_only_on_its_loopback_callback() {
     let challenge =
         code_challenge_s256("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
 
-    for (redirect, resource, status) in [
-        (REDIRECT_URI, "api", StatusCode::SEE_OTHER),
+    for (redirect, resource, expected_location) in [
+        (REDIRECT_URI, "api", Some("/oauth/consent?txn=")),
+        ("http://127.0.0.1:41234/other", "api", None),
+        ("https://other.example/callback", "api", None),
         (
-            "http://127.0.0.1:41234/other",
-            "api",
-            StatusCode::BAD_REQUEST,
+            REDIRECT_URI,
+            "mcp",
+            Some("http://127.0.0.1:41234/callback?error=invalid_scope"),
         ),
-        (
-            "https://other.example/callback",
-            "api",
-            StatusCode::BAD_REQUEST,
-        ),
-        (REDIRECT_URI, "mcp", StatusCode::BAD_REQUEST),
     ] {
         let uri = format!(
             "/authorize?response_type=code&client_id=canopy-cli&redirect_uri={}&code_challenge={challenge}&code_challenge_method=S256&scope=api%3Aread&state=s1&resource={}",
@@ -205,15 +226,17 @@ async fn native_cli_accepts_dynamic_ports_only_on_its_loopback_callback() {
             .await
             .unwrap();
 
-        assert_eq!(response.status(), status);
+        if let Some(prefix) = expected_location {
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
 
-        if status == StatusCode::SEE_OTHER {
             assert!(
                 response.headers()[header::LOCATION]
                     .to_str()
                     .unwrap()
-                    .starts_with("/oauth/consent?txn=")
+                    .starts_with(prefix)
             );
+        } else {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
     }
 }
@@ -371,13 +394,18 @@ async fn denial_requires_same_origin_and_clears_the_binding_cookie() {
     assert!(cleared.contains("Max-Age=0"));
 
     let body = denied.into_body().collect().await.unwrap().to_bytes();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let decision: ConsentDecisionResponse = serde_json::from_slice(&body).unwrap();
+    let redirect = decision
+        .redirect_url
+        .expect("expected access_denied redirect");
 
-    assert_eq!(body, serde_json::json!({}));
-
-    let decision: ConsentDecisionResponse = serde_json::from_value(body).unwrap();
-
-    assert!(decision.redirect_url.is_none());
+    assert!(redirect.starts_with(&format!("{REDIRECT_URI}?")));
+    assert!(redirect.contains("error=access_denied"), "{redirect}");
+    assert!(redirect.contains("state=s1"), "{redirect}");
+    assert!(
+        redirect.contains("iss=https%3A%2F%2Fcanopy.example.com"),
+        "{redirect}"
+    );
 }
 
 async fn json_response(app: &Router, request: Request<Body>) -> serde_json::Value {

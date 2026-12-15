@@ -6,15 +6,15 @@ use aws_lc_rs::{
     rand::fill,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use canopy_server_repositories::{
-    oauth::{OAuthRepositoryError, PendingOAuthAuthorization, PendingOAuthAuthorizationRepository},
-    tenant::{AuthConfig, TenantRepository, TenantRepositoryError},
-    users::{User, UserRepository, UserRepositoryError, UserStatus},
+use canopy_server_repositories::oauth::{
+    OAuthRepositoryError, PendingOAuthAuthorization, PendingOAuthAuthorizationRepository,
 };
 use chrono::{DateTime, Duration, Utc};
 use oauth_as::{ConsentRecord, ErrorResponse};
 use openidconnect::url::Url;
 use uuid::Uuid;
+
+use crate::authn::{AccountVerifier, AccountVerifierError, ActiveAccount};
 
 use super::{
     CanopyAuthorizationRequest, CanopyOAuthSubject, ClientMetadataResolver,
@@ -71,14 +71,8 @@ impl From<OAuthRepositoryError> for OAuthConsentError {
     }
 }
 
-impl From<UserRepositoryError> for OAuthConsentError {
-    fn from(error: UserRepositoryError) -> Self {
-        Self::Internal(error.into())
-    }
-}
-
-impl From<TenantRepositoryError> for OAuthConsentError {
-    fn from(error: TenantRepositoryError) -> Self {
+impl From<AccountVerifierError> for OAuthConsentError {
+    fn from(error: AccountVerifierError) -> Self {
         Self::Internal(error.into())
     }
 }
@@ -134,8 +128,7 @@ pub struct OAuthConsentService {
     config: OAuthConfig,
     server: Arc<dyn OAuthServer>,
     pending_repository: Arc<dyn PendingOAuthAuthorizationRepository>,
-    user_repository: Arc<dyn UserRepository>,
-    tenant_repository: Arc<dyn TenantRepository>,
+    accounts: AccountVerifier,
     client_resolver: Arc<dyn ClientMetadataResolver>,
 }
 
@@ -144,16 +137,14 @@ impl OAuthConsentService {
         config: OAuthConfig,
         server: Arc<dyn OAuthServer>,
         pending_repository: Arc<dyn PendingOAuthAuthorizationRepository>,
-        user_repository: Arc<dyn UserRepository>,
-        tenant_repository: Arc<dyn TenantRepository>,
+        accounts: AccountVerifier,
         client_resolver: Arc<dyn ClientMetadataResolver>,
     ) -> Self {
         Self {
             config,
             server,
             pending_repository,
-            user_repository,
-            tenant_repository,
+            accounts,
             client_resolver,
         }
     }
@@ -175,11 +166,6 @@ impl OAuthConsentService {
         let now = Utc::now();
         let expires_at = now + Duration::seconds(self.config.pending_authorization_ttl_seconds);
         let browser_binding = generate_secret();
-
-        let _ = self
-            .pending_repository
-            .delete_expired_pending_authorizations(now)
-            .await;
 
         let scopes = validated
             .scope
@@ -232,7 +218,7 @@ impl OAuthConsentService {
 
         validate_pending(&pending, browser_binding, Utc::now())?;
 
-        let (tenant_slug, user) = self.load_active_account(subject).await?;
+        let ActiveAccount { tenant, user } = self.verify_account(subject).await?;
 
         self.pending_repository
             .bind_pending_authorization_account(
@@ -259,7 +245,7 @@ impl OAuthConsentService {
             redirect_is_loopback,
             resource: pending.resource,
             scopes: pending.scopes,
-            tenant_slug,
+            tenant_slug: tenant.slug.into(),
             user_display_name: user.profile.display_name,
             user_email: user.profile.email,
         })
@@ -294,7 +280,7 @@ impl OAuthConsentService {
             .await?
             .ok_or(OAuthConsentError::InvalidTransaction)?;
 
-        self.load_active_account(subject).await?;
+        self.verify_account(subject).await?;
 
         let validated = CanopyAuthorizationRequest::from(consumed)
             .validate(&self.config, self.server.as_ref())
@@ -302,18 +288,13 @@ impl OAuthConsentService {
 
         let subject_str = subject.to_string();
 
-        let grant = self
-            .server
+        self.server
             .record_consent(
                 &validated.client_id,
                 &subject_str,
                 &validated.scope,
                 &validated.resource,
             )
-            .await?;
-
-        self.pending_repository
-            .record_grant_origin(&grant.consent_id, session_id)
             .await?;
 
         let response = self
@@ -330,33 +311,29 @@ impl OAuthConsentService {
         &self,
         transaction_id: Uuid,
         browser_binding: &str,
-    ) -> Result<Option<AuthorizationRedirect>, OAuthConsentError> {
+    ) -> Result<AuthorizationRedirect, OAuthConsentError> {
         let pending = self
             .pending_repository
-            .delete_pending_authorization(transaction_id)
+            .get_pending_authorization(transaction_id)
             .await?
             .ok_or(OAuthConsentError::InvalidTransaction)?;
 
         validate_pending(&pending, browser_binding, Utc::now())?;
 
-        if RequestClient::from(pending.client_id.as_str()) != RequestClient::Cli {
-            return Ok(None);
-        }
+        let consumed = self
+            .pending_repository
+            .delete_pending_authorization(transaction_id)
+            .await?
+            .ok_or(OAuthConsentError::InvalidTransaction)?;
 
-        let mut url =
-            Url::parse(&pending.redirect_uri).map_err(|_| OAuthConsentError::InvalidTransaction)?;
+        let location = error_redirect_location(
+            &self.config.issuer,
+            &consumed.redirect_uri,
+            "access_denied",
+            consumed.state.as_deref(),
+        )?;
 
-        url.query_pairs_mut()
-            .append_pair("error", "access_denied")
-            .append_pair("iss", &self.config.issuer);
-
-        if let Some(state) = pending.state {
-            url.query_pairs_mut().append_pair("state", &state);
-        }
-
-        Ok(Some(AuthorizationRedirect {
-            location: url.into(),
-        }))
+        Ok(AuthorizationRedirect { location })
     }
 
     pub async fn list_active_grants(
@@ -389,29 +366,34 @@ impl OAuthConsentService {
         Ok(true)
     }
 
-    async fn load_active_account(
+    async fn verify_account(
         &self,
         subject: CanopyOAuthSubject,
-    ) -> Result<(String, User), OAuthConsentError> {
-        let tenant = self
-            .tenant_repository
-            .get(subject.tenant_id)
+    ) -> Result<ActiveAccount, OAuthConsentError> {
+        self.accounts
+            .verify(subject.tenant_id, subject.user_id)
             .await?
-            .ok_or(OAuthConsentError::AccountUnavailable)?;
-
-        if matches!(tenant.auth, AuthConfig::Disabled) {
-            return Err(OAuthConsentError::AccountUnavailable);
-        }
-
-        let user = self
-            .user_repository
-            .get(subject.tenant_id, subject.user_id)
-            .await?
-            .filter(|user| user.status == UserStatus::Active)
-            .ok_or(OAuthConsentError::AccountUnavailable)?;
-
-        Ok((tenant.slug.into(), user))
+            .ok_or(OAuthConsentError::AccountUnavailable)
     }
+}
+
+pub(super) fn error_redirect_location(
+    issuer: &str,
+    redirect_uri: &str,
+    error: &str,
+    state: Option<&str>,
+) -> Result<String, OAuthConsentError> {
+    let mut url = Url::parse(redirect_uri).map_err(|_| OAuthConsentError::InvalidTransaction)?;
+
+    url.query_pairs_mut()
+        .append_pair("error", error)
+        .append_pair("iss", issuer);
+
+    if let Some(state) = state {
+        url.query_pairs_mut().append_pair("state", state);
+    }
+
+    Ok(url.into())
 }
 
 fn generate_secret() -> String {

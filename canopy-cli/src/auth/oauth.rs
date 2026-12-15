@@ -88,7 +88,7 @@ async fn login(origin: &ServerOrigin, no_browser: bool) -> anyhow::Result<Creden
         "/callback",
         get(move |Query(callback): Query<Callback>| {
             let valid = callback.state == *state.secret()
-                && callback.iss.as_ref().is_none_or(|iss| iss == &issuer);
+                && callback.iss.as_deref() == Some(issuer.as_str());
             let tx = tx.clone();
 
             async move {

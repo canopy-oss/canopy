@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use oauth_as::{
     CimdPolicy, GrantType, ProtectedResourceConfig, RefreshRotation, RegistrationConfig, ScopeSet,
@@ -15,6 +15,7 @@ const DEFAULT_REFRESH_TOKEN_TTL_SECONDS: u64 = 30 * 24 * 60 * 60;
 pub struct OAuthConfig {
     pub issuer: String,
     pub allowed_resources: Vec<String>,
+    pub resource_scopes: BTreeMap<String, Vec<String>>,
     pub supported_scopes: Vec<String>,
     pub default_scopes: Vec<String>,
     pub allow_insecure_loopback: bool,
@@ -31,6 +32,7 @@ impl OAuthConfig {
             config: Self {
                 issuer: issuer.into().trim_end_matches('/').to_owned(),
                 allowed_resources: Vec::new(),
+                resource_scopes: BTreeMap::new(),
                 supported_scopes: Vec::new(),
                 default_scopes: Vec::new(),
                 allow_insecure_loopback: false,
@@ -46,6 +48,11 @@ impl OAuthConfig {
     /// an explicit `resource` indicator.
     pub fn default_resource(&self) -> Option<&str> {
         self.allowed_resources.first().map(String::as_str)
+    }
+
+    /// Returns the scopes permitted for `resource`, if configured.
+    pub fn scopes_for_resource(&self, resource: &str) -> Option<&[String]> {
+        self.resource_scopes.get(resource).map(Vec::as_slice)
     }
 
     /// Builds the `CimdPolicy` enforced when validating Client ID Metadata Documents.
@@ -125,6 +132,23 @@ impl OAuthConfigBuilder {
         self.config
             .allowed_resources
             .extend(resources.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn resource_scopes<I, S>(mut self, resource: impl Into<String>, scopes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let resource = resource.into();
+
+        if !self.config.allowed_resources.contains(&resource) {
+            self.config.allowed_resources.push(resource.clone());
+        }
+
+        self.config
+            .resource_scopes
+            .insert(resource, scopes.into_iter().map(Into::into).collect());
         self
     }
 

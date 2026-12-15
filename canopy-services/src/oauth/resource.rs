@@ -1,10 +1,8 @@
 use std::sync::Arc;
 
-use canopy_server_repositories::{
-    tenant::{AuthConfig, TenantRepository, TenantRepositoryError},
-    users::{UserRepository, UserRepositoryError, UserStatus},
-};
 use oauth_as::{ClientId, ProtectedResourceConfig, ProtectedResourceMetadata, ScopeSet};
+
+use crate::authn::{AccountVerifier, AccountVerifierError};
 
 use super::{ApiScope, CanopyOAuthSubject, OAuthConfig, OAuthServer, OAuthServerError};
 
@@ -24,14 +22,8 @@ impl From<OAuthServerError> for OAuthResourceError {
     }
 }
 
-impl From<UserRepositoryError> for OAuthResourceError {
-    fn from(error: UserRepositoryError) -> Self {
-        Self::Internal(error.into())
-    }
-}
-
-impl From<TenantRepositoryError> for OAuthResourceError {
-    fn from(error: TenantRepositoryError) -> Self {
+impl From<AccountVerifierError> for OAuthResourceError {
+    fn from(error: AccountVerifierError) -> Self {
         Self::Internal(error.into())
     }
 }
@@ -50,8 +42,7 @@ pub struct AuthenticatedOAuthPrincipal {
 pub struct OAuthResourceService {
     config: OAuthConfig,
     server: Arc<dyn OAuthServer>,
-    user_repository: Arc<dyn UserRepository>,
-    tenant_repository: Arc<dyn TenantRepository>,
+    accounts: AccountVerifier,
     protected_resources: Vec<ProtectedResourceConfig>,
 }
 
@@ -59,14 +50,12 @@ impl OAuthResourceService {
     pub fn new(
         config: OAuthConfig,
         server: Arc<dyn OAuthServer>,
-        user_repository: Arc<dyn UserRepository>,
-        tenant_repository: Arc<dyn TenantRepository>,
+        accounts: AccountVerifier,
     ) -> Self {
         Self {
             config,
             server,
-            user_repository,
-            tenant_repository,
+            accounts,
             protected_resources: Vec::new(),
         }
     }
@@ -117,6 +106,16 @@ impl OAuthResourceService {
         )
     }
 
+    pub fn api_resource_metadata_url(&self) -> String {
+        let resource = format!("{}/api", self.config.issuer);
+
+        format!(
+            "{}{}",
+            self.config.issuer,
+            oauth_as::resource_metadata::well_known_path(&resource)
+        )
+    }
+
     pub fn well_known_paths(resource: &str) -> (&'static str, String) {
         (
             oauth_as::PROTECTED_RESOURCE_WELL_KNOWN_PATH,
@@ -153,25 +152,10 @@ impl OAuthResourceService {
             .parse()
             .map_err(|_| OAuthResourceError::InvalidToken)?;
 
-        let tenant = self
-            .tenant_repository
-            .get(subject.tenant_id)
+        self.accounts
+            .verify(subject.tenant_id, subject.user_id)
             .await?
             .ok_or(OAuthResourceError::InvalidToken)?;
-
-        if matches!(tenant.auth, AuthConfig::Disabled) {
-            return Err(OAuthResourceError::InvalidToken);
-        }
-
-        let active_user = self
-            .user_repository
-            .get(subject.tenant_id, subject.user_id)
-            .await?
-            .is_some_and(|user| user.status == UserStatus::Active);
-
-        if !active_user {
-            return Err(OAuthResourceError::InvalidToken);
-        }
 
         if !required_scopes
             .iter()
@@ -316,8 +300,7 @@ mod tests {
             .expect_get()
             .returning(|_| Ok(Some(sample_tenant(oidc_auth()))));
 
-        let users = Arc::new(users);
-        let tenants = Arc::new(tenants);
+        let accounts = AccountVerifier::new(Arc::new(users), Arc::new(tenants));
 
         for (granted, denied) in [
             (ApiScope::Read, ApiScope::Write),
@@ -326,8 +309,7 @@ mod tests {
             let service = OAuthResourceService::new(
                 test_config(),
                 server_with_token("token", granted.as_str(), &resource, true),
-                users.clone(),
-                tenants.clone(),
+                accounts.clone(),
             );
 
             assert!(service.authenticate_api("token", granted).await.is_ok());
@@ -362,8 +344,11 @@ mod tests {
             .expect_get()
             .returning(|_| Ok(Some(sample_tenant(oidc_auth()))));
 
-        let service =
-            OAuthResourceService::new(test_config(), server, Arc::new(users), Arc::new(tenants));
+        let service = OAuthResourceService::new(
+            test_config(),
+            server,
+            AccountVerifier::new(Arc::new(users), Arc::new(tenants)),
+        );
 
         let principal = service
             .authenticate_bearer("opaque-token", MCP_RESOURCE, &["mcp:access"])
@@ -400,8 +385,11 @@ mod tests {
             .expect_get()
             .returning(|_| Ok(Some(sample_tenant(oidc_auth()))));
 
-        let service =
-            OAuthResourceService::new(test_config(), server, Arc::new(users), Arc::new(tenants));
+        let service = OAuthResourceService::new(
+            test_config(),
+            server,
+            AccountVerifier::new(Arc::new(users), Arc::new(tenants)),
+        );
 
         assert!(matches!(
             service
@@ -443,8 +431,7 @@ mod tests {
             let service = OAuthResourceService::new(
                 test_config(),
                 server,
-                Arc::new(users),
-                Arc::new(tenants),
+                AccountVerifier::new(Arc::new(users), Arc::new(tenants)),
             );
 
             assert!(matches!(
@@ -469,8 +456,10 @@ mod tests {
         let service = OAuthResourceService::new(
             config,
             server,
-            Arc::new(MockUserRepository::new()),
-            Arc::new(MockTenantRepository::new()),
+            AccountVerifier::new(
+                Arc::new(MockUserRepository::new()),
+                Arc::new(MockTenantRepository::new()),
+            ),
         )
         .with_protected_resource(mcp)
         .with_protected_resource(api);

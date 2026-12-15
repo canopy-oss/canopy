@@ -223,8 +223,7 @@ fn build_app() -> Router {
         OAuthResourceService::new(
             config,
             Arc::new(oauth_server),
-            users.clone(),
-            tenants.clone(),
+            canopy_services::authn::AccountVerifier::new(users.clone(), tenants.clone()),
         )
         .with_protected_resource(mcp_protected_resource),
     );
