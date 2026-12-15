@@ -9,7 +9,7 @@ async fn main() -> Result<()> {
             "--check" => check = true,
             "--help" | "-h" => {
                 println!(
-                    "Usage: canopy-migrate-seaorm [--check]\n\nUses CANOPY_DATABASE_URL. --check validates without applying migrations."
+                    "Usage: canopy-migrate-seaorm [--check]\n\nUses CANOPY_SERVER_DATABASE_URL. --check validates without applying migrations."
                 );
 
                 return Ok(());
@@ -18,7 +18,8 @@ async fn main() -> Result<()> {
         }
     }
 
-    let url = std::env::var("CANOPY_DATABASE_URL").context("CANOPY_DATABASE_URL must be set")?;
+    let url = std::env::var("CANOPY_SERVER_DATABASE_URL")
+        .context("CANOPY_SERVER_DATABASE_URL must be set")?;
     let pool = canopy_server_repositories_seaorm::connect(&url).await?;
 
     if check {

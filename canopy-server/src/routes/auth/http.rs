@@ -137,7 +137,7 @@ impl TryFrom<(TenantLogin, AuthCookies)> for LoginHttpResponse {
 }
 
 impl ApiError {
-    pub(super) fn unavailable() -> Self {
+    pub(in crate::routes) fn unavailable() -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Login is unavailable")
     }
 }
@@ -180,9 +180,10 @@ impl From<AuthenticationServiceError> for ApiError {
             AuthenticationServiceError::ProviderTokenRequest => {
                 (StatusCode::BAD_GATEWAY, "Identity provider is unavailable")
             }
-            AuthenticationServiceError::InvalidSessionConfiguration
-            | AuthenticationServiceError::SessionSigning => {
-                tracing::error!(%error, "session token issuance failed");
+            AuthenticationServiceError::Grants(_)
+            | AuthenticationServiceError::InvalidSessionConfiguration
+            | AuthenticationServiceError::SessionRepository(_) => {
+                tracing::error!(%error, "session request failed");
 
                 return Self::unavailable();
             }

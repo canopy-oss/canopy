@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-for tool in docker cargo rustup dx wasm-tools openssl python3; do
+for tool in docker cargo rustup dx wasm-tools python3; do
     command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 1; }
 done
 docker compose version >/dev/null
@@ -92,20 +92,14 @@ plain_http = true
 directory = "target/plugin-cache"
 [session]
 issuer = "http://localhost:3000"
-audience = "canopy-web"
-key_id = "canopy-dev-session"
 lifetime_seconds = 3600
-private_key_file = "session-private.pem"
-public_key_file = "session-public.pem"
 CONFIG
 
-run openssl genpkey -algorithm ED25519 -out "$dev_dir/session-private.pem"
-run openssl pkey -in "$dev_dir/session-private.pem" -pubout -out "$dev_dir/session-public.pem"
 
 compose_started=true
 run "${compose[@]}" up -d --wait --wait-timeout 180
 
-export CANOPY_DATABASE_URL="${CANOPY_DATABASE_URL:-sqlite://$dev_dir/canopy.db}"
+export CANOPY_SERVER_DATABASE_URL="${CANOPY_SERVER_DATABASE_URL:-sqlite://$dev_dir/canopy.db}"
 
 echo 'Applying database schema and seeding the acme tenant...'
 run cargo run --locked -p canopy-server-repositories-seaorm --example seed_dev
@@ -118,10 +112,10 @@ run cargo run --locked -p canopy-cli -- plugin build \
 run cargo run --locked -p canopy-cli -- plugin push \
     "$dev_dir/workspace.plugin" 127.0.0.1:5000/canopy/workspace:1.0.0 --plain-http
 
-export CANOPY_CONFIG="$dev_dir/canopy.toml"
+export CANOPY_SERVER_CONFIG="$dev_dir/canopy.toml"
 echo 'Starting Canopy Workspace at http://localhost:3000/ (Ctrl-C to stop).'
 echo 'Sign in with tenant acme, Keycloak user alice, password alice-dev-password.'
-CANOPY_LISTEN=127.0.0.1:3001 cargo run --locked -p canopy-server &
+CANOPY_SERVER_LISTEN=127.0.0.1:3001 cargo run --locked -p canopy-server &
 server_pid=$!
 
 # Suppress proxy logs containing OAuth callback query parameters.

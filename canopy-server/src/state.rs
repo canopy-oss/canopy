@@ -9,14 +9,14 @@ use canopy_server_repositories_seaorm::{
     SeaOrmPluginRepository, SeaOrmTenantRepository, SeaOrmUserRepository,
 };
 use canopy_services::{
-    authn::{AuthenticationService, SessionTokenIssuer, SessionTokenVerifier},
+    authn::{AuthenticationService, SessionConfig, SessionService},
     authz::AuthorizationService,
     bootstrap::BootstrapService,
     events::{EventService, EventServiceConfig},
     health::HealthCheckService,
     oauth::{
-        AuthorizationServer, HttpClientMetadataResolver, OAuthConfig, OAuthConsentService,
-        OAuthResourceService, PublicOrigin, Storage,
+        ApiScope, AuthorizationServer, HttpClientMetadataResolver, OAuthConfig,
+        OAuthConsentService, OAuthResourceService, PublicOrigin, Storage,
     },
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
@@ -37,7 +37,7 @@ pub struct AppState {
     pub oauth_server: Arc<AuthorizationServer<SeaOrmOAuthRepository>>,
     pub oauth_consent: Arc<OAuthConsentService>,
     pub oauth_resource: Arc<OAuthResourceService>,
-    pub sessions: Arc<SessionTokenVerifier>,
+    pub sessions: Arc<SessionService>,
     pub users: Arc<UserService>,
     pub tenants: Arc<TenantService>,
     pub plugins: Arc<PluginAssetService>,
@@ -50,12 +50,6 @@ pub struct AppState {
 
 impl AppState {
     pub async fn new(config: &Config) -> anyhow::Result<Self> {
-        let private_key = tokio::fs::read(&config.session.private_key_file).await?;
-        let public_key = tokio::fs::read(&config.session.public_key_file).await?;
-        let session_tokens =
-            SessionTokenIssuer::new(config.session.token_config(), &private_key, &public_key)?;
-        let sessions = Arc::new(session_tokens.verifier());
-
         let registries = config
             .registries
             .iter()
@@ -85,8 +79,8 @@ impl AppState {
             DiskBackedPluginStorage::new(config.plugin_cache.directory.clone()),
         ));
 
-        let url =
-            std::env::var("CANOPY_DATABASE_URL").unwrap_or_else(|_| config.database.url.clone());
+        let url = std::env::var("CANOPY_SERVER_DATABASE_URL")
+            .unwrap_or_else(|_| config.database.url.clone());
 
         let db = canopy_server_repositories_seaorm::connect(&url).await?;
 
@@ -95,6 +89,13 @@ impl AppState {
         } else {
             canopy_server_repositories_seaorm::validate(&db).await?;
         }
+
+        let sessions = Arc::new(SessionService::new(
+            Arc::new(canopy_server_repositories_seaorm::SeaOrmSessionRepository::new(db.clone())),
+            SessionConfig {
+                lifetime_seconds: config.session.lifetime_seconds,
+            },
+        )?);
 
         let user_repository = Arc::new(SeaOrmUserRepository::new(db.clone()));
         let tenant_repository = Arc::new(SeaOrmTenantRepository::new(db.clone()));
@@ -108,7 +109,7 @@ impl AppState {
             user_repository.clone(),
             tenant_repository.clone(),
             Arc::new(SeaOrmPendingLoginRepository::new(db.clone())),
-            Arc::new(session_tokens),
+            sessions.clone(),
         );
 
         if config.allow_insecure_loopback_auth {
@@ -125,20 +126,28 @@ impl AppState {
         };
 
         let mcp_resource = oauth_origin.join_path("/mcp");
+        let api_resource = oauth_origin.join_path("/api");
 
         let oauth_config = OAuthConfig::builder(oauth_origin.as_str())
             .allowed_resource(&mcp_resource)
+            .allowed_resource(&api_resource)
             .supported_scope("mcp:access")
+            .supported_scopes(ApiScope::ALL)
             .default_scope("mcp:access")
             .allow_insecure_loopback(config.allow_insecure_loopback_auth)
             .build();
 
         let oauth_repository = SeaOrmOAuthRepository::new(db.clone());
         let pending_oauth_repository = Arc::new(SeaOrmPendingOAuthAuthorizationRepository::new(db));
-        let oauth_server = Arc::new(AuthorizationServer::new(
-            oauth_config.to_server_config(),
-            oauth_repository,
-        ));
+
+        let oauth_server =
+            AuthorizationServer::new(oauth_config.to_server_config(), oauth_repository);
+
+        oauth_server
+            .register_client(canopy_services::oauth::cli_client()?)
+            .await?;
+
+        let oauth_server = Arc::new(oauth_server);
 
         let sweeper = oauth_server.clone();
         tokio::spawn(async move {
@@ -174,6 +183,9 @@ impl AppState {
         let mcp_protected_resource =
             oauth_config.protected_resource_config(&mcp_resource, Some(vec!["mcp:access".into()]));
 
+        let api_protected_resource = oauth_config
+            .protected_resource_config(&api_resource, Some(ApiScope::ALL.map(String::from).into()));
+
         let oauth_resource = Arc::new(
             OAuthResourceService::new(
                 oauth_config,
@@ -181,7 +193,8 @@ impl AppState {
                 user_repository.clone(),
                 tenant_repository.clone(),
             )
-            .with_protected_resource(mcp_protected_resource),
+            .with_protected_resource(mcp_protected_resource)
+            .with_protected_resource(api_protected_resource),
         );
 
         let authorization = Arc::new(AuthorizationService::new(

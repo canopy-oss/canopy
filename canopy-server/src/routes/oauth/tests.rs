@@ -20,7 +20,7 @@ use tower::ServiceExt;
 use crate::routes::auth::cookies::AuthCookies;
 
 use super::{RequestOrigins, consent_router, router};
-use crate::routes::extractors::session::tests::{claims, token, verifier};
+use crate::routes::extractors::session::tests::cookie;
 
 const ORIGIN: &str = "https://canopy.example.com";
 const CLIENT_ID: &str = "https://client.example.com/oauth/client.json";
@@ -31,12 +31,44 @@ async fn build_app() -> Router {
 
     migrate(&db).await.unwrap();
 
+    let sessions =
+        Arc::new(canopy_server_repositories_seaorm::SeaOrmSessionRepository::new(db.clone()));
+    let user_id = uuid::Uuid::from_u128(2);
+    let now = chrono::Utc::now();
+
+    let session = canopy_server_repositories::session::Session {
+        id: uuid::Uuid::new_v4(),
+        user_id: user_id.into(),
+        tenant_id: uuid::Uuid::from_u128(1).into(),
+        token_hash: canopy_services::authn::session_hash(
+            cookie(user_id).split_once('=').unwrap().1,
+        ),
+        identity_provider_issuer: "https://idp.example".into(),
+        created_at: now,
+        authenticated_at: now,
+        expires_at: now + chrono::Duration::hours(1),
+        revoked_at: None,
+    };
+
+    canopy_server_repositories::session::SessionRepository::create(sessions.as_ref(), session)
+        .await
+        .unwrap();
+
+    let sessions = Arc::new(
+        canopy_services::authn::SessionService::new(
+            sessions,
+            canopy_services::authn::SessionConfig::default(),
+        )
+        .unwrap(),
+    );
+
     let oauth_repository = SeaOrmOAuthRepository::new(db.clone());
     let pending_oauth_repository = Arc::new(SeaOrmPendingOAuthAuthorizationRepository::new(db));
 
     let config = OAuthConfig::builder(ORIGIN)
         .allowed_resource(format!("{ORIGIN}/mcp"))
-        .supported_scopes(["mcp:access", "mcp:read"])
+        .allowed_resource(format!("{ORIGIN}/api"))
+        .supported_scopes(["mcp:access", "mcp:read", "api:read", "api:write"])
         .default_scope("mcp:access")
         .build();
 
@@ -56,27 +88,134 @@ async fn build_app() -> Router {
         .into_bytes())
     });
 
-    let server = Arc::new(AuthorizationServer::new(
-        config.to_server_config(),
-        oauth_repository,
+    let server = AuthorizationServer::new(config.to_server_config(), oauth_repository);
+
+    server
+        .register_client(canopy_services::oauth::cli_client().unwrap())
+        .await
+        .unwrap();
+
+    let server = Arc::new(server);
+
+    let mut users = MockUserRepository::new();
+    let mut tenants = MockTenantRepository::new();
+
+    users.expect_get().returning(|_, id| {
+        use canopy_server_repositories::users::{Profile, User, UserRole, UserStatus};
+
+        Ok(Some(User {
+            id,
+            status: UserStatus::Active,
+            role: UserRole::Member,
+            revision: 1,
+            profile: Profile {
+                display_name: "Alice".into(),
+                email: "alice@example.com".into(),
+                email_verified: true,
+                avatar_url: None,
+            },
+            created_at: chrono::Utc::now(),
+            profile_synced_at: chrono::Utc::now(),
+        }))
+    });
+
+    tenants.expect_get().returning(|id| {
+        use canopy_server_repositories::tenant::{AuthConfig, Tenant, TenantOidcConfig};
+
+        Ok(Some(Tenant {
+            id,
+            slug: "acme".parse().unwrap(),
+            root_plugin_instance: None,
+            auth: AuthConfig::Oidc(TenantOidcConfig {
+                issuer_url: "https://idp.example".into(),
+                client_id: "canopy".into(),
+                client_secret: "secret".into(),
+                redirect_uri: format!("{ORIGIN}/api/auth/callback"),
+                max_age_seconds: None,
+            }),
+        }))
+    });
+
+    let users = Arc::new(users);
+    let tenants = Arc::new(tenants);
+
+    let resources = Arc::new(canopy_services::oauth::OAuthResourceService::new(
+        config.clone(),
+        server.clone(),
+        users.clone(),
+        tenants.clone(),
     ));
 
     let oauth_consent = Arc::new(OAuthConsentService::new(
         config,
         server.clone(),
         pending_oauth_repository,
-        Arc::new(MockUserRepository::new()),
-        Arc::new(MockTenantRepository::new()),
+        users.clone(),
+        tenants,
         Arc::new(resolver),
     ));
 
     let origins = RequestOrigins::new(Some(ORIGIN.parse().unwrap()));
 
     router(server, oauth_consent.clone())
+        .merge(Router::from(
+            crate::routes::auth::router().with_state(origins.clone()),
+        ))
         .merge(Router::from(consent_router().with_state(origins)))
+        .merge(Router::from(crate::routes::user::router()))
+        .layer(Extension(Arc::new(
+            canopy_services::user::UserService::new(users),
+        )))
+        .layer(Extension(resources))
         .layer(Extension(oauth_consent))
-        .layer(Extension(verifier()))
+        .layer(Extension(sessions))
         .layer(Extension(AuthCookies::Secure))
+}
+
+#[tokio::test]
+async fn native_cli_accepts_dynamic_ports_only_on_its_loopback_callback() {
+    let app = build_app().await;
+
+    let challenge =
+        code_challenge_s256("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+
+    for (redirect, resource, status) in [
+        (REDIRECT_URI, "api", StatusCode::SEE_OTHER),
+        (
+            "http://127.0.0.1:41234/other",
+            "api",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "https://other.example/callback",
+            "api",
+            StatusCode::BAD_REQUEST,
+        ),
+        (REDIRECT_URI, "mcp", StatusCode::BAD_REQUEST),
+    ] {
+        let uri = format!(
+            "/authorize?response_type=code&client_id=canopy-cli&redirect_uri={}&code_challenge={challenge}&code_challenge_method=S256&scope=api%3Aread&state=s1&resource={}",
+            urlencoding_minimal(redirect),
+            urlencoding_minimal(&format!("{ORIGIN}/{resource}"))
+        );
+
+        let response = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), status);
+
+        if status == StatusCode::SEE_OTHER {
+            assert!(
+                response.headers()[header::LOCATION]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("/oauth/consent?txn=")
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -201,8 +340,13 @@ async fn denial_requires_same_origin_and_clears_the_binding_cookie() {
     let request = |origin: &str| {
         Request::post("/api/oauth/consent/decision")
             .header(header::ORIGIN, origin)
-            .header(header::COOKIE, cookie)
-            .header(header::AUTHORIZATION, format!("Bearer {}", token(claims())))
+            .header(
+                header::COOKIE,
+                format!(
+                    "{cookie}; {}",
+                    super::super::extractors::session::tests::cookie(uuid::Uuid::from_u128(2))
+                ),
+            )
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(serde_json::to_vec(&decision).unwrap()))
             .unwrap()
@@ -234,4 +378,172 @@ async fn denial_requires_same_origin_and_clears_the_binding_cookie() {
     let decision: ConsentDecisionResponse = serde_json::from_value(body).unwrap();
 
     assert!(decision.redirect_url.is_none());
+}
+
+async fn json_response(app: &Router, request: Request<Body>) -> serde_json::Value {
+    let response = app.clone().oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+
+    serde_json::from_slice(&body).unwrap()
+}
+
+fn token_request(form: String) -> Request<Body> {
+    Request::post("/token")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("client_id=canopy-cli&{form}")))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn cli_consent_refresh_and_grant_revocation() {
+    exercise_revocation(false).await;
+}
+
+#[tokio::test]
+async fn logout_everywhere_revokes_both_browser_and_cli_access() {
+    exercise_revocation(true).await;
+}
+
+async fn exercise_revocation(everywhere: bool) {
+    let app = build_app().await;
+    let verifier = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let challenge = code_challenge_s256(verifier);
+    let resource = urlencoding_minimal(&format!("{ORIGIN}/api"));
+    let redirect = urlencoding_minimal(REDIRECT_URI);
+
+    let uri = format!(
+        "/authorize?response_type=code&client_id=canopy-cli&redirect_uri={redirect}&code_challenge={challenge}&code_challenge_method=S256&scope=api%3Aread&state=s1&resource={resource}"
+    );
+
+    let response = app
+        .clone()
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+
+    let txn = response.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .strip_prefix("/oauth/consent?txn=")
+        .unwrap();
+
+    let binding = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+
+    let session = cookie(uuid::Uuid::from_u128(2));
+    let cookies = format!("{session}; {binding}");
+
+    let review = Request::get(format!("/api/oauth/consent?txn={txn}"))
+        .header(header::COOKIE, &cookies)
+        .body(Body::empty())
+        .unwrap();
+
+    assert_eq!(json_response(&app, review).await["client_id"], "canopy-cli");
+
+    let approve = Request::post("/api/oauth/consent/decision")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::COOKIE, &cookies)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"txn":txn,"approved":true}).to_string(),
+        ))
+        .unwrap();
+
+    let decision = json_response(&app, approve).await;
+
+    let code = decision["redirect_url"]
+        .as_str()
+        .unwrap()
+        .split_once("code=")
+        .unwrap()
+        .1
+        .split('&')
+        .next()
+        .unwrap();
+
+    let form = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={redirect}&code_verifier={verifier}&resource={resource}"
+    );
+
+    let tokens = json_response(&app, token_request(form)).await;
+
+    let refresh = tokens["refresh_token"].as_str().unwrap();
+
+    let rotated = json_response(
+        &app,
+        token_request(format!("grant_type=refresh_token&refresh_token={refresh}")),
+    )
+    .await;
+
+    assert_ne!(tokens["refresh_token"], rotated["refresh_token"]);
+
+    let profile = || {
+        Request::get("/api/user/me")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", rotated["access_token"].as_str().unwrap()),
+            )
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    assert_eq!(
+        json_response(&app, profile()).await["display_name"],
+        "Alice"
+    );
+
+    let grants = json_response(
+        &app,
+        Request::get("/api/oauth/grants")
+            .header(header::COOKIE, &session)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+
+    let request = if everywhere {
+        Request::post("/api/auth/logout-everywhere")
+    } else {
+        Request::delete(format!(
+            "/api/oauth/grants/{}",
+            grants[0]["id"].as_str().unwrap()
+        ))
+    };
+
+    let revoke = request
+        .header(header::COOKIE, &session)
+        .header(header::ORIGIN, ORIGIN)
+        .body(Body::empty())
+        .unwrap();
+
+    assert_eq!(
+        app.clone().oneshot(revoke).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let browser = Request::get("/api/user/me")
+        .header(header::COOKIE, &session)
+        .body(Body::empty())
+        .unwrap();
+
+    assert_eq!(
+        app.clone().oneshot(browser).await.unwrap().status(),
+        if everywhere {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::OK
+        }
+    );
+
+    assert_eq!(
+        app.oneshot(profile()).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
 }

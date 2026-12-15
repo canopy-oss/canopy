@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::routes::extractors::session::tests::{cookie as token, verifier};
 use axum::{
     Extension, Router,
     body::Body,
@@ -14,40 +15,19 @@ use canopy_server_repositories::plugin::{
     AccessMode, InstanceAccess, MockPluginRepository, MockPluginRepositoryTransaction,
     PluginRepositoryTransaction,
 };
-use canopy_services::{
-    authn::{SessionTokenConfig, SessionTokenIssuer},
-    rpc::{
-        InvocationOutput, MockPluginExecutor, PluginData, PluginExecutorError, PluginServiceConfig,
-    },
+use canopy_services::rpc::{
+    InvocationOutput, MockPluginExecutor, PluginData, PluginExecutorError, PluginServiceConfig,
 };
 use http_body_util::BodyExt;
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::*;
 
-const PRIVATE_KEY: &[u8] =
-    include_bytes!("../../../../canopy-services/src/authn/testdata/session_private.pem");
-const PUBLIC_KEY: &[u8] =
-    include_bytes!("../../../../canopy-services/src/authn/testdata/session_public.pem");
-
 const USER_ID: Uuid = Uuid::from_u128(4);
 
 fn app(plugins: MockPluginRepository, executor: MockPluginExecutor) -> Router {
-    let issuer = SessionTokenIssuer::new(
-        SessionTokenConfig {
-            issuer: "https://canopy.example".into(),
-            audience: "canopy-web".into(),
-            key_id: "test".into(),
-            lifetime_seconds: 3600,
-        },
-        PRIVATE_KEY,
-        PUBLIC_KEY,
-    )
-    .unwrap();
-
     let plugins = Arc::new(plugins);
 
     let authz = Arc::new(canopy_services::authz::AuthorizationService::new(
@@ -64,31 +44,7 @@ fn app(plugins: MockPluginRepository, executor: MockPluginExecutor) -> Router {
         PluginServiceConfig::default(),
     );
 
-    router(Arc::new(rpc)).layer(Extension(Arc::new(issuer.verifier())))
-}
-
-fn token(user_id: Uuid) -> String {
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let mut header = Header::new(Algorithm::EdDSA);
-    header.typ = Some("canopy-session+jwt".into());
-    header.kid = Some("test".into());
-
-    encode(
-        &header,
-        &json!({
-            "iss": "https://canopy.example",
-            "aud": "canopy-web",
-            "sub": format!("user:{user_id}"),
-            "iat": now,
-            "exp": now + 3600,
-            "jti": Uuid::new_v4(),
-            "tenant_id": "00000000-0000-0000-0000-000000000001",
-            "identity_provider_issuer": "https://idp.example",
-            "auth_time": now,
-        }),
-        &EncodingKey::from_ed_pem(PRIVATE_KEY).unwrap(),
-    )
-    .unwrap()
+    router(Arc::new(rpc)).layer(Extension(verifier()))
 }
 
 async fn call(
@@ -104,7 +60,7 @@ async fn call(
         .header(header::CONTENT_TYPE, "application/json");
 
     if let Some(auth) = auth {
-        request = request.header(header::AUTHORIZATION, format!("Bearer {auth}"));
+        request = request.header(header::COOKIE, auth);
     }
 
     let body = serde_json::to_vec(&json!({
@@ -443,7 +399,7 @@ async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
             Request::builder()
                 .method("GET")
                 .uri(format!("/api/rpc/{instance_id}"))
-                .header(header::AUTHORIZATION, format!("Bearer {}", token(USER_ID)))
+                .header(header::COOKIE, token(USER_ID))
                 .body(Body::empty())
                 .unwrap(),
         )

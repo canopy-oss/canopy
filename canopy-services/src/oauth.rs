@@ -6,12 +6,16 @@ use ::oauth_as::{AuthorizationResponse, Client, ErrorResponse, ValidatedAuthoriz
 use async_trait::async_trait;
 
 pub mod authorization;
+pub mod authorization_request;
 pub mod client_metadata;
+mod client_registration;
 pub mod config;
 mod oauth_as;
 pub mod origin;
 pub mod resource;
 pub mod subject;
+
+pub use client_registration::cli_client;
 
 pub use ::oauth_as::{
     AuthorizationRequest, AuthorizationServer, ClientId, ConsentRecord, IssuedToken,
@@ -21,6 +25,8 @@ pub use authorization::{
     AuthorizationRedirect, ConsentDetails, OAuthConsentError, OAuthConsentService,
     StartedAuthorization,
 };
+pub use authorization_request::CanopyAuthorizationRequest;
+pub use canopy_protocol::ApiScope;
 #[cfg(any(test, feature = "mock"))]
 pub use client_metadata::MockClientMetadataResolver;
 pub use client_metadata::{

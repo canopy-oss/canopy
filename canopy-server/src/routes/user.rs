@@ -1,4 +1,4 @@
-use super::{ApiError, ErrorResponse, extractors::session::AuthenticatedSession, no_store};
+use super::{ApiError, ErrorResponse, extractors::session::ApiPrincipal, no_store};
 use axum::{Extension, Json, http::StatusCode};
 use canopy_services::user::{UserService, UserServiceError};
 use std::sync::Arc;
@@ -66,12 +66,10 @@ pub fn router() -> OpenApiRouter {
     )
 )]
 async fn me(
-    session: AuthenticatedSession,
+    ApiPrincipal(principal): ApiPrincipal,
     Extension(users): Extension<Arc<UserService>>,
 ) -> Result<Json<UserProfile>, ApiError> {
-    let profile = users
-        .get_profile(session.tenant_id(), session.user_id())
-        .await?;
+    let profile = users.get_profile(&principal).await?;
 
     Ok(Json(profile.into()))
 }

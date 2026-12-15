@@ -9,6 +9,7 @@ mod oauth;
 mod pending_login;
 mod pending_oauth_authorization;
 mod plugin;
+mod session;
 mod tenant;
 mod user;
 
@@ -19,5 +20,6 @@ pub use oauth::SeaOrmOAuthRepository;
 pub use pending_login::SeaOrmPendingLoginRepository;
 pub use pending_oauth_authorization::SeaOrmPendingOAuthAuthorizationRepository;
 pub use plugin::SeaOrmPluginRepository;
+pub use session::SeaOrmSessionRepository;
 pub use tenant::SeaOrmTenantRepository;
 pub use user::SeaOrmUserRepository;

@@ -19,12 +19,61 @@ mod tests;
 
 pub use callback::{LoginCallback, LoginSession, valid_login_secret, valid_return_path};
 pub use login::TenantLogin;
-pub use session::{
-    SessionClaims, SessionTokenConfig, SessionTokenIssuer, SessionTokenVerifier, VerifiedSession,
-};
+pub use session::{SessionConfig, SessionService, session_hash};
+
+#[derive(Clone, Debug)]
+pub struct AuthenticatedPrincipal {
+    pub tenant_id: TenantId,
+    pub user_id: canopy_server_repositories::users::UserId,
+    pub authentication: AuthenticationContext,
+}
+
+#[derive(Clone, Debug)]
+pub enum AuthenticationContext {
+    Session {
+        session_id: uuid::Uuid,
+    },
+    OAuth {
+        client_id: crate::oauth::ClientId,
+        scopes: crate::oauth::ScopeSet,
+        family_id: Option<String>,
+        token_id: String,
+    },
+}
+
+impl AuthenticatedPrincipal {
+    pub fn session(
+        tenant_id: TenantId,
+        user_id: canopy_server_repositories::users::UserId,
+        session_id: uuid::Uuid,
+    ) -> Self {
+        Self {
+            tenant_id,
+            user_id,
+            authentication: AuthenticationContext::Session { session_id },
+        }
+    }
+}
+
+impl From<crate::oauth::AuthenticatedOAuthPrincipal> for AuthenticatedPrincipal {
+    fn from(value: crate::oauth::AuthenticatedOAuthPrincipal) -> Self {
+        Self {
+            tenant_id: value.subject.tenant_id,
+            user_id: value.subject.user_id,
+            authentication: AuthenticationContext::OAuth {
+                client_id: value.client_id,
+                scopes: value.scopes,
+                family_id: value.family_id,
+                token_id: value.token_id,
+            },
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthenticationServiceError {
+    #[error(transparent)]
+    Grants(#[from] crate::oauth::OAuthConsentError),
     #[error("invalid tenant slug")]
     InvalidTenantSlug,
     #[error("tenant was not found")]
@@ -49,8 +98,8 @@ pub enum AuthenticationServiceError {
     InvalidIdentityToken,
     #[error("invalid session token configuration")]
     InvalidSessionConfiguration,
-    #[error("session token signing failed")]
-    SessionSigning,
+    #[error(transparent)]
+    SessionRepository(#[from] canopy_server_repositories::session::SessionRepositoryError),
     #[error("invalid or expired session token")]
     InvalidSessionToken,
     #[error("user is inactive")]
@@ -69,7 +118,7 @@ pub struct AuthenticationService {
     user_repository: Arc<dyn UserRepository>,
     tenant_repository: Arc<dyn TenantRepository>,
     pending_login_repository: Arc<dyn PendingLoginRepository>,
-    session_tokens: Arc<SessionTokenIssuer>,
+    session_tokens: Arc<SessionService>,
     allow_insecure_loopback: bool,
 }
 
@@ -78,7 +127,7 @@ impl AuthenticationService {
         user_repository: Arc<dyn UserRepository>,
         tenant_repository: Arc<dyn TenantRepository>,
         pending_login_repository: Arc<dyn PendingLoginRepository>,
-        session_tokens: Arc<SessionTokenIssuer>,
+        session_tokens: Arc<SessionService>,
     ) -> Self {
         Self {
             user_repository,

@@ -45,22 +45,7 @@ impl Default for Database {
 #[serde(deny_unknown_fields)]
 pub struct Session {
     pub issuer: String,
-    pub audience: String,
-    pub key_id: String,
     pub lifetime_seconds: u32,
-    pub private_key_file: PathBuf,
-    pub public_key_file: PathBuf,
-}
-
-impl Session {
-    pub fn token_config(&self) -> canopy_services::authn::SessionTokenConfig {
-        canopy_services::authn::SessionTokenConfig {
-            issuer: self.issuer.clone(),
-            audience: self.audience.clone(),
-            key_id: self.key_id.clone(),
-            lifetime_seconds: self.lifetime_seconds,
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,21 +123,9 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let path = path
             .canonicalize()
-            .context("locate canopy.toml (set CANOPY_CONFIG to select another file)")?;
+            .context("locate canopy.toml (set CANOPY_SERVER_CONFIG to select another file)")?;
         let mut config: Self =
             toml::from_str(&std::fs::read_to_string(&path)?).context("parse canopy.toml")?;
-        if config.session.private_key_file.is_relative() {
-            config.session.private_key_file = path
-                .parent()
-                .context("configuration directory")?
-                .join(&config.session.private_key_file);
-        }
-        if config.session.public_key_file.is_relative() {
-            config.session.public_key_file = path
-                .parent()
-                .context("configuration directory")?
-                .join(&config.session.public_key_file);
-        }
         if let Some(origin) = &config.public_origin {
             if config.allow_insecure_loopback_auth {
                 ensure!(
@@ -232,7 +205,7 @@ mod tests {
     use super::*;
 
     fn session_settings() -> &'static str {
-        "\n[session]\nissuer = 'https://canopy.example.com'\naudience = 'canopy-web'\nkey_id = 'test'\nlifetime_seconds = 3600\nprivate_key_file = 'secrets/session.pem'\npublic_key_file = 'secrets/session-public.pem'\n"
+        "\n[session]\nissuer = 'https://canopy.example.com'\nlifetime_seconds = 3600\n"
     }
 
     #[test]

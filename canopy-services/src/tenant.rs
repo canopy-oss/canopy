@@ -105,10 +105,12 @@ impl TenantService {
     /// Creates a user group in `tenant_id` for an authorized tenant manager.
     pub async fn create_group(
         &self,
-        tenant_id: TenantId,
-        actor_id: UserId,
+        principal: &crate::authn::AuthenticatedPrincipal,
         group: NewUserGroup,
     ) -> Result<UserGroup, TenantServiceError> {
+        let tenant_id = principal.tenant_id;
+        let actor_id = principal.user_id;
+
         self.require_manager(tenant_id, actor_id).await?;
 
         Ok(self
@@ -120,10 +122,12 @@ impl TenantService {
     /// Reads one user group in `tenant_id` for an authorized tenant manager.
     pub async fn get_group(
         &self,
-        tenant_id: TenantId,
-        actor_id: UserId,
+        principal: &crate::authn::AuthenticatedPrincipal,
         id: GroupId,
     ) -> Result<UserGroup, TenantServiceError> {
+        let tenant_id = principal.tenant_id;
+        let actor_id = principal.user_id;
+
         self.require_manager(tenant_id, actor_id).await?;
 
         self.tenant_repository
@@ -135,9 +139,11 @@ impl TenantService {
     /// Lists all user groups in `tenant_id` for an authorized tenant manager.
     pub async fn list_groups(
         &self,
-        tenant_id: TenantId,
-        actor_id: UserId,
+        principal: &crate::authn::AuthenticatedPrincipal,
     ) -> Result<Vec<UserGroup>, TenantServiceError> {
+        let tenant_id = principal.tenant_id;
+        let actor_id = principal.user_id;
+
         self.require_manager(tenant_id, actor_id).await?;
 
         Ok(self.tenant_repository.list_groups(tenant_id).await?)
@@ -146,11 +152,13 @@ impl TenantService {
     /// Replaces a user group's name and members for an authorized tenant manager.
     pub async fn update_group(
         &self,
-        tenant_id: TenantId,
-        actor_id: UserId,
+        principal: &crate::authn::AuthenticatedPrincipal,
         id: GroupId,
         group: NewUserGroup,
     ) -> Result<UserGroup, TenantServiceError> {
+        let tenant_id = principal.tenant_id;
+        let actor_id = principal.user_id;
+
         self.require_manager(tenant_id, actor_id).await?;
 
         Ok(self
@@ -162,10 +170,12 @@ impl TenantService {
     /// Deletes a user group in `tenant_id` for an authorized tenant manager.
     pub async fn delete_group(
         &self,
-        tenant_id: TenantId,
-        actor_id: UserId,
+        principal: &crate::authn::AuthenticatedPrincipal,
         id: GroupId,
     ) -> Result<(), TenantServiceError> {
+        let tenant_id = principal.tenant_id;
+        let actor_id = principal.user_id;
+
         self.require_manager(tenant_id, actor_id).await?;
 
         self.tenant_repository

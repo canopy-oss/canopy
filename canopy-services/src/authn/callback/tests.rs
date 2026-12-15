@@ -257,29 +257,26 @@ async fn successful_callback_commits_the_user_and_issues_a_canopy_session_once()
         vec![AuthConfig::Oidc(config()), AuthConfig::Oidc(config())],
         Some(transaction(false)),
     );
+
     let claims = claims();
     let authentication_time = claims["auth_time"].as_i64().unwrap();
     let provider = Provider::new(claims);
+
     let session = auth
         .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
         .await
         .unwrap();
-    let verified = auth
-        .session_tokens
-        .verifier()
-        .verify(&session.token)
-        .unwrap();
+
+    let verified = auth.session_tokens.verify(&session.token).await.unwrap();
 
     assert_eq!(verified.user_id, user().id);
     assert_eq!(verified.tenant_id, tenant_id());
-    assert_eq!(
-        verified.claims.identity_provider_issuer,
-        "https://idp.example"
-    );
-    assert_eq!(verified.claims.authentication_time, authentication_time);
+    assert_eq!(verified.identity_provider_issuer, "https://idp.example");
+    assert_eq!(verified.authenticated_at.timestamp(), authentication_time);
     assert_eq!(session.return_path, "/");
     assert_eq!(session.state, callback().state);
     assert_eq!(provider.requests.lock().unwrap().len(), 3);
+
     assert!(matches!(
         auth.callback_tenant_with_http_client(tenant_id(), callback(), &provider)
             .await,

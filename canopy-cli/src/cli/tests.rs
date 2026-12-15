@@ -62,3 +62,25 @@ fn cli_contract() {
         _ => panic!("expected build command"),
     }
 }
+
+#[test]
+fn profiles_are_global_and_validated() {
+    for args in [
+        vec!["canopy", "--profile", "work", "whoami"],
+        vec![
+            "canopy",
+            "auth",
+            "login",
+            "--server",
+            "https://example.com",
+            "--profile",
+            "work",
+        ],
+    ] {
+        let cli = Cli::try_parse_from(args).unwrap();
+
+        assert_eq!(cli.profile.unwrap().to_string(), "work");
+    }
+
+    assert!(Cli::try_parse_from(["canopy", "profile", "use", "../bad"]).is_err());
+}

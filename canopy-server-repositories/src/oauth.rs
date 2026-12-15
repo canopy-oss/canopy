@@ -49,6 +49,12 @@ pub enum OAuthRepositoryError {
 #[cfg_attr(feature = "mock", mockall::automock)]
 #[async_trait]
 pub trait PendingOAuthAuthorizationRepository: Send + Sync {
+    async fn record_grant_origin(
+        &self,
+        consent_id: &str,
+        session_id: Uuid,
+    ) -> Result<(), OAuthRepositoryError>;
+
     async fn create_pending_authorization(
         &self,
         pending: PendingOAuthAuthorization,

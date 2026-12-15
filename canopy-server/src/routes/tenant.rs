@@ -13,7 +13,7 @@ use canopy_services::tenant::{NewUserGroup, TenantService, TenantServiceError, U
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{ApiError, ErrorResponse, extractors::session::AuthenticatedSession};
+use super::{ApiError, ErrorResponse, extractors::session::ApiPrincipal};
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub(super) struct TenantInfo {
@@ -125,12 +125,10 @@ impl From<Vec<UserGroup>> for GroupListResponse {
     )
 )]
 async fn list_groups(
-    session: AuthenticatedSession,
+    ApiPrincipal(principal): ApiPrincipal,
     State(service): State<Arc<TenantService>>,
 ) -> Result<Json<GroupListResponse>, ApiError> {
-    let groups = service
-        .list_groups(session.tenant_id(), session.user_id())
-        .await?;
+    let groups = service.list_groups(&principal).await?;
 
     Ok(Json(groups.into()))
 }
@@ -153,13 +151,11 @@ async fn list_groups(
     )
 )]
 async fn get_group(
-    session: AuthenticatedSession,
+    ApiPrincipal(principal): ApiPrincipal,
     State(service): State<Arc<TenantService>>,
     WithRejection(Path(id), _): WithRejection<Path<GroupId>, ApiError>,
 ) -> Result<Json<GroupResponse>, ApiError> {
-    let group = service
-        .get_group(session.tenant_id(), session.user_id(), id)
-        .await?;
+    let group = service.get_group(&principal, id).await?;
 
     Ok(Json(group.into()))
 }
@@ -186,13 +182,11 @@ async fn get_group(
     )
 )]
 async fn create_group(
-    session: AuthenticatedSession,
+    ApiPrincipal(principal): ApiPrincipal,
     State(service): State<Arc<TenantService>>,
     WithRejection(Json(group), _): WithRejection<Json<SaveGroupRequest>, ApiError>,
 ) -> Result<(StatusCode, Json<GroupResponse>), ApiError> {
-    let created = service
-        .create_group(session.tenant_id(), session.user_id(), group.into())
-        .await?;
+    let created = service.create_group(&principal, group.into()).await?;
 
     Ok((StatusCode::CREATED, Json(created.into())))
 }
@@ -220,14 +214,12 @@ async fn create_group(
     )
 )]
 async fn update_group(
-    session: AuthenticatedSession,
+    ApiPrincipal(principal): ApiPrincipal,
     State(service): State<Arc<TenantService>>,
     WithRejection(Path(id), _): WithRejection<Path<GroupId>, ApiError>,
     WithRejection(Json(group), _): WithRejection<Json<SaveGroupRequest>, ApiError>,
 ) -> Result<Json<GroupResponse>, ApiError> {
-    let updated = service
-        .update_group(session.tenant_id(), session.user_id(), id, group.into())
-        .await?;
+    let updated = service.update_group(&principal, id, group.into()).await?;
 
     Ok(Json(updated.into()))
 }
@@ -251,13 +243,11 @@ async fn update_group(
     )
 )]
 async fn delete_group(
-    session: AuthenticatedSession,
+    ApiPrincipal(principal): ApiPrincipal,
     State(service): State<Arc<TenantService>>,
     WithRejection(Path(id), _): WithRejection<Path<GroupId>, ApiError>,
 ) -> Result<StatusCode, ApiError> {
-    service
-        .delete_group(session.tenant_id(), session.user_id(), id)
-        .await?;
+    service.delete_group(&principal, id).await?;
 
     Ok(StatusCode::NO_CONTENT)
 }

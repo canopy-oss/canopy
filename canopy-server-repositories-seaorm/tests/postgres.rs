@@ -69,6 +69,7 @@ async fn postgres_full_repository_contract() {
     common::tenant_isolation(&repo, tenant_id, other_tenant_id, instance_id).await;
 
     common::suite::migrations_are_idempotent(&db).await;
+    common::suite::sessions(&db).await;
     common::suite::plugin_access(&db).await;
     common::suite::child_pages(&db).await;
     common::suite::access_cascades(&db).await;

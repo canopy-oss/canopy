@@ -4,13 +4,23 @@ pub mod routes;
 mod state;
 
 pub async fn router() -> anyhow::Result<axum::Router> {
-    let path = std::env::var_os("CANOPY_CONFIG")
+    let path = std::env::var_os("CANOPY_SERVER_CONFIG")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "canopy.toml".into());
+        .unwrap_or_else(|| {
+            let local = std::path::PathBuf::from("canopy.toml");
+
+            if local.exists() {
+                return local;
+            }
+
+            dirs::config_dir()
+                .map(|dir| dir.join("canopy/server/config.toml"))
+                .unwrap_or(local)
+        });
 
     let state = state::AppState::new(&config::Config::load(&path)?).await?;
 
-    let public = std::env::var_os("CANOPY_PUBLIC_DIR")
+    let public = std::env::var_os("CANOPY_SERVER_PUBLIC_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "target/dx/canopy-web/debug/web/public".into());
 
@@ -60,9 +70,12 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
             state.public_origin.clone(),
         ))
         .merge(routes::rpc::router(state.rpc))
+        .layer(axum::Extension(routes::extractors::origin::RequestOrigins::new(state.public_origin.clone())))
         .layer(axum::Extension(state.auth_cookies))
         .layer(axum::Extension(state.auth))
         .layer(axum::Extension(state.oauth_consent))
+        .route("/.well-known/oauth-protected-resource/api",axum::routing::get(routes::oauth::api_metadata))
+        .layer(axum::Extension(state.oauth_resource))
         .layer(axum::Extension(state.sessions))
         .layer(axum::Extension(state.users))
         .layer(axum::Extension(state.bootstrap))

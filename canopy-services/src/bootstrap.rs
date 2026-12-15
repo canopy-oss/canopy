@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use canopy_server_repositories::{
     plugin::{PluginRepository, PluginRepositoryError},
-    tenant::{TenantId, TenantRepository, TenantRepositoryError},
-    users::{UserId, UserRepository, UserRepositoryError},
+    tenant::{TenantRepository, TenantRepositoryError},
+    users::{UserRepository, UserRepositoryError},
 };
 use futures::future::OptionFuture;
 
@@ -68,9 +68,11 @@ impl BootstrapService {
     /// Load the authenticated user's profile and their tenant's root plugin.
     pub async fn client_bootstrap_info(
         &self,
-        tenant_id: TenantId,
-        user_id: UserId,
+        principal: &crate::authn::AuthenticatedPrincipal,
     ) -> Result<ClientBootstrap, BootstrapServiceError> {
+        let tenant_id = principal.tenant_id;
+        let user_id = principal.user_id;
+
         let tenant = self
             .tenant_repository
             .get(tenant_id)

@@ -60,9 +60,9 @@ fn request(
     let mut builder = Request::builder().method(method).uri(uri);
 
     if authenticated {
-        let token = session::token(session::claims());
+        let token = session::cookie(uuid::Uuid::from_u128(2));
 
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        builder = builder.header(header::COOKIE, token);
     }
 
     match body {

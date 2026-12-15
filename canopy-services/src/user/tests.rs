@@ -34,7 +34,14 @@ async fn reads_only_the_requested_user_within_the_verified_tenant() {
         .return_once(|_, _| Ok(Some(user())));
 
     let service = UserService::new(Arc::new(repository));
-    let profile = service.get_profile(tenant_id, user().id).await.unwrap();
+    let profile = service
+        .get_profile(&crate::authn::AuthenticatedPrincipal::session(
+            tenant_id,
+            user().id,
+            uuid::Uuid::nil(),
+        ))
+        .await
+        .unwrap();
 
     assert_eq!(
         profile,
@@ -64,7 +71,11 @@ async fn missing_and_inactive_users_do_not_return_profiles() {
         let service = UserService::new(Arc::new(repository));
 
         let result = service
-            .get_profile(Uuid::from_u128(1).into(), user().id)
+            .get_profile(&crate::authn::AuthenticatedPrincipal::session(
+                Uuid::from_u128(1).into(),
+                user().id,
+                uuid::Uuid::nil(),
+            ))
             .await;
 
         if inactive {
@@ -89,7 +100,11 @@ async fn repository_failures_propagate_without_a_profile() {
 
     assert!(matches!(
         service
-            .get_profile(Uuid::from_u128(1).into(), user().id)
+            .get_profile(&crate::authn::AuthenticatedPrincipal::session(
+                Uuid::from_u128(1).into(),
+                user().id,
+                uuid::Uuid::nil()
+            ))
             .await,
         Err(UserServiceError::Repository(_))
     ));

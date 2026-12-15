@@ -1,13 +1,16 @@
 use canopy_api_client::{Error, types::ConsentDecision};
+use canopy_protocol::ApiScope;
 use dioxus::prelude::*;
 use uuid::Uuid;
 
 use crate::component::login::LoginForm;
 
 fn scope_description(scope: &str) -> &str {
-    match scope {
-        "mcp:access" => "Access your Canopy workspace and plugins over MCP",
-        other => other,
+    match scope.parse::<ApiScope>() {
+        Ok(ApiScope::Read) => "Read your Canopy data",
+        Ok(ApiScope::Write) => "Make changes on your behalf in Canopy",
+        Err(_) if scope == "mcp:access" => "Access your Canopy workspace and plugins over MCP",
+        Err(_) => scope,
     }
 }
 
@@ -111,7 +114,7 @@ pub fn OAuthConsent(txn: String) -> Element {
                                             Ok(response) => {
                                                 if let Some(redirect_url) = response.redirect_url.as_deref()
                                                     && let Some(window) = web_sys::window()
-                                                    && let Err(err) = window.location().set_href(&redirect_url)
+                                                    && let Err(err) = window.location().set_href(redirect_url)
                                                 {
                                                     action_error.set(Some(format!("Unable to redirect to client: {err:?}")));
                                                 }
@@ -135,7 +138,15 @@ pub fn OAuthConsent(txn: String) -> Element {
                                         submitting.set(true);
                                         action_error.set(None);
                                         match client.submit_oauth_consent(&ConsentDecision { txn, approved: false }).await {
-                                            Ok(_) => denied.set(true),
+                                            Ok(response) => {
+                                                denied.set(true);
+
+                                                if let Some(url) = response.redirect_url.as_deref()
+                                                    && let Some(window) = web_sys::window()
+                                                {
+                                                    let _ = window.location().set_href(url);
+                                                }
+                                            }
                                             Err(Error::ErrorResponse(response)) => action_error.set(Some(response.message.clone())),
                                             Err(err) => action_error.set(Some(err.to_string())),
                                         }

@@ -1498,3 +1498,65 @@ pub async fn oauth_repository_contract(db: &Db) {
             .is_none()
     );
 }
+
+pub async fn sessions(db: &Db) {
+    use canopy_server_repositories::session::{Session, SessionRepository};
+    use canopy_server_repositories_seaorm::SeaOrmSessionRepository;
+
+    let sessions = SeaOrmSessionRepository::new(db.clone());
+    let now = Utc::now();
+    let user_id = Uuid::new_v4().into();
+    let tenant_id = Uuid::new_v4().into();
+
+    let session = Session {
+        id: Uuid::new_v4(),
+        user_id,
+        tenant_id,
+        identity_provider_issuer: "https://example.test".into(),
+        token_hash: vec![1; 32],
+        authenticated_at: now,
+        created_at: now,
+        expires_at: now + Duration::hours(1),
+        revoked_at: None,
+    };
+
+    let other = Session {
+        id: Uuid::new_v4(),
+        tenant_id: Uuid::new_v4().into(),
+        token_hash: vec![2; 32],
+        ..session.clone()
+    };
+
+    sessions.create(session.clone()).await.unwrap();
+    sessions.create(other.clone()).await.unwrap();
+
+    sessions.revoke_user(tenant_id, user_id, now).await.unwrap();
+
+    let found = sessions.find(&session.token_hash).await.unwrap().unwrap();
+
+    assert_eq!(found.id, session.id);
+    assert!(found.revoked_at.is_some());
+
+    let retained = sessions.find(&other.token_hash).await.unwrap().unwrap();
+
+    assert!(retained.revoked_at.is_none());
+
+    sessions.revoke(other.id, now).await.unwrap();
+
+    assert!(
+        sessions
+            .find(&other.token_hash)
+            .await
+            .unwrap()
+            .unwrap()
+            .revoked_at
+            .is_some()
+    );
+
+    sessions
+        .delete_expired(now + Duration::hours(2))
+        .await
+        .unwrap();
+
+    assert!(sessions.find(&session.token_hash).await.unwrap().is_none());
+}

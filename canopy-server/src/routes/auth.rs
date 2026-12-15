@@ -59,7 +59,77 @@ where
     no_store(
         OpenApiRouter::default()
             .route("/api/auth/callback", callback)
-            .routes(routes!(login_tenant)),
+            .routes(routes!(login_tenant))
+            .routes(routes!(logout))
+            .routes(routes!(logout_everywhere)),
+    )
+}
+
+/// End the current browser session.
+#[utoipa::path(
+    post,
+    path = "/api/auth/logout",
+    tag = "auth",
+    operation_id = "logout",
+    security(("session" = [])),
+    responses(
+        (status = 204, description = "Session revoked"),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Invalid origin", body = ErrorResponse),
+        (status = 500, description = "Session unavailable", body = ErrorResponse),
+    )
+)]
+async fn logout(
+    _: VerifiedOrigin,
+    session: super::extractors::session::AuthenticatedSession,
+    Extension(sessions): Extension<Arc<canopy_services::authn::SessionService>>,
+    Extension(policy): Extension<AuthCookies>,
+) -> Result<impl IntoResponse, ApiError> {
+    sessions.revoke(session.id()).await?;
+
+    Ok(clear_session(policy))
+}
+
+/// Revoke all sessions and application grants for the signed-in account.
+#[utoipa::path(
+    post,
+    path = "/api/auth/logout-everywhere",
+    tag = "auth",
+    operation_id = "logout_everywhere",
+    security(("session" = [])),
+    responses(
+        (status = 204, description = "Session revoked"),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Invalid origin", body = ErrorResponse),
+        (status = 500, description = "Session unavailable", body = ErrorResponse),
+    )
+)]
+async fn logout_everywhere(
+    Extension(oauth): Extension<Arc<canopy_services::oauth::OAuthConsentService>>,
+    _: VerifiedOrigin,
+    session: super::extractors::session::AuthenticatedSession,
+    Extension(sessions): Extension<Arc<canopy_services::authn::SessionService>>,
+    Extension(policy): Extension<AuthCookies>,
+) -> Result<impl IntoResponse, ApiError> {
+    sessions
+        .logout_everywhere(session.session(), &oauth)
+        .await?;
+
+    Ok(clear_session(policy))
+}
+
+fn clear_session(policy: AuthCookies) -> impl IntoResponse {
+    let secure = if policy.secure() { "; Secure" } else { "" };
+
+    (
+        axum::http::StatusCode::NO_CONTENT,
+        [(
+            header::SET_COOKIE,
+            format!(
+                "{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}",
+                policy.session_name()
+            ),
+        )],
     )
 }
 

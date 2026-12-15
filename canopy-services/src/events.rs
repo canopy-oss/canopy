@@ -122,10 +122,12 @@ impl EventService {
     /// Serves an event session over `transport` until the peer disconnects or an error occurs.
     pub async fn serve<T: Transport>(
         &self,
-        tenant_id: TenantId,
-        user_id: UserId,
+        principal: &crate::authn::AuthenticatedPrincipal,
         mut transport: T,
     ) {
+        let tenant_id = principal.tenant_id;
+        let user_id = principal.user_id;
+
         let mut subscriptions = SubscriptionSet::new();
 
         loop {

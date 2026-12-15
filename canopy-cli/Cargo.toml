@@ -2,7 +2,7 @@
 name = "canopy-cli"
 version = "0.1.0"
 edition = "2024"
-description = "Build browser plugins for Canopy"
+description = "Canopy workspace and plugin tools"
 
 [[bin]]
 name = "canopy"
@@ -12,19 +12,29 @@ path = "src/main.rs"
 mock = ["dep:mockall"]
 
 [dependencies]
+axum = "0.8"
+canopy-api-client = { path = "../canopy-api-client" }
+canopy-protocol = { path = "../canopy-protocol" }
+dirs = "6"
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
+oauth2 = { version = "5", default-features = false }
+open = "5"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form"] }
+url = "2"
 anyhow = "1"
 async-trait = "0.1"
 canopy-plugin-registry = { path = "../canopy-plugin-registry" }
 cargo_metadata = "0.19"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
 mockall = { version = "0.15", optional = true }
 oci-client = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+toml = "0.8"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "net", "sync", "time"] }
 walkdir = "2"
 
 [dev-dependencies]

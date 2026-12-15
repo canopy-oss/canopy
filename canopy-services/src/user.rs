@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
-use canopy_server_repositories::{
-    tenant::TenantId,
-    users::{User, UserId, UserRepository, UserRepositoryError, UserStatus},
+use canopy_server_repositories::users::{
+    User, UserId, UserRepository, UserRepositoryError, UserStatus,
 };
 
 pub use canopy_server_repositories::users::UserRole;
@@ -55,9 +54,11 @@ impl UserService {
     /// Read only the authenticated user's current profile within the verified tenant.
     pub async fn get_profile(
         &self,
-        tenant_id: TenantId,
-        user_id: UserId,
+        principal: &crate::authn::AuthenticatedPrincipal,
     ) -> Result<UserProfile, UserServiceError> {
+        let tenant_id = principal.tenant_id;
+        let user_id = principal.user_id;
+
         let user = self
             .user_repository
             .get(tenant_id, user_id)

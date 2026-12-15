@@ -118,7 +118,16 @@ async fn subscribe_acks_delivers_events_and_unsubscribe_drops_stream() {
     ));
 
     let session = tokio::spawn(async move {
-        service.serve(tenant_id(), user_id(), transport).await;
+        service
+            .serve(
+                &crate::authn::AuthenticatedPrincipal::session(
+                    tenant_id(),
+                    user_id(),
+                    uuid::Uuid::nil(),
+                ),
+                transport,
+            )
+            .await;
     });
 
     inbound
@@ -179,7 +188,10 @@ async fn transport_error_ends_session() {
         Arc::new(MockEventBus::new()),
         EventServiceConfig::default(),
     )
-    .serve(tenant_id(), user_id(), transport)
+    .serve(
+        &crate::authn::AuthenticatedPrincipal::session(tenant_id(), user_id(), uuid::Uuid::nil()),
+        transport,
+    )
     .await;
 }
 
@@ -221,7 +233,10 @@ async fn send_error_ends_session() {
         Arc::new(bus),
         EventServiceConfig::default(),
     )
-    .serve(tenant_id(), user_id(), transport)
+    .serve(
+        &crate::authn::AuthenticatedPrincipal::session(tenant_id(), user_id(), uuid::Uuid::nil()),
+        transport,
+    )
     .await;
 }
 
@@ -273,7 +288,10 @@ async fn failed_bus_subscription_returns_error_and_keeps_session_open() {
         Arc::new(bus),
         EventServiceConfig::default(),
     )
-    .serve(tenant_id(), user_id(), transport)
+    .serve(
+        &crate::authn::AuthenticatedPrincipal::session(tenant_id(), user_id(), uuid::Uuid::nil()),
+        transport,
+    )
     .await;
 }
 
@@ -345,7 +363,10 @@ async fn subscription_limit_returns_error_and_keeps_session_open() {
             max_subscriptions: 1,
         },
     )
-    .serve(tenant_id(), user_id(), transport)
+    .serve(
+        &crate::authn::AuthenticatedPrincipal::session(tenant_id(), user_id(), uuid::Uuid::nil()),
+        transport,
+    )
     .await;
 }
 
@@ -392,7 +413,16 @@ async fn bus_stream_error_closes_session() {
     ));
 
     let session = tokio::spawn(async move {
-        service.serve(tenant_id(), user_id(), transport).await;
+        service
+            .serve(
+                &crate::authn::AuthenticatedPrincipal::session(
+                    tenant_id(),
+                    user_id(),
+                    uuid::Uuid::nil(),
+                ),
+                transport,
+            )
+            .await;
     });
 
     in_tx
@@ -444,7 +474,16 @@ async fn revocation_discards_queued_events_and_prevents_resubscription() {
     let service = EventService::new(authz, Arc::new(bus), EventServiceConfig::default());
 
     let session = tokio::spawn(async move {
-        service.serve(tenant_id(), user_id(), transport).await;
+        service
+            .serve(
+                &crate::authn::AuthenticatedPrincipal::session(
+                    tenant_id(),
+                    user_id(),
+                    uuid::Uuid::nil(),
+                ),
+                transport,
+            )
+            .await;
     });
 
     let instance_id = instance_id();
@@ -504,7 +543,16 @@ async fn event_policy_drops_unauthorized_events_without_unsubscribing() {
     );
 
     let session = tokio::spawn(async move {
-        service.serve(tenant_id(), user_id(), transport).await;
+        service
+            .serve(
+                &crate::authn::AuthenticatedPrincipal::session(
+                    tenant_id(),
+                    user_id(),
+                    uuid::Uuid::nil(),
+                ),
+                transport,
+            )
+            .await;
     });
 
     let instance_id = instance_id();

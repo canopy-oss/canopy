@@ -235,12 +235,15 @@ impl AuthenticationService {
         // Recheck after upstream I/O and user commit so disabled/reconfigured tenants get no session.
         self.current_login_config(tenant_id, &pending).await?;
 
-        let (token, expires_at) = self.session_tokens.issue(
-            tenant_id,
-            user.id,
-            pending.expected_issuer,
-            authentication_time,
-        )?;
+        let (token, expires_at) = self
+            .session_tokens
+            .issue(
+                tenant_id,
+                user.id,
+                pending.expected_issuer,
+                authentication_time,
+            )
+            .await?;
 
         Ok(LoginSession {
             token,

@@ -305,10 +305,12 @@ impl PluginService {
     /// Authorizes access to `instance_id` and returns its cached API manifest.
     pub async fn describe_instance(
         &self,
-        tenant_id: TenantId,
-        user_id: UserId,
+        principal: &crate::authn::AuthenticatedPrincipal,
         instance_id: PluginInstanceId,
     ) -> Result<DescribedPluginInstance, PluginServiceError> {
+        let tenant_id = principal.tenant_id;
+        let user_id = principal.user_id;
+
         let instance = self
             .load_authorized_instance(tenant_id, user_id, instance_id)
             .await?;
@@ -343,11 +345,13 @@ impl PluginService {
 
     pub async fn execute_rpc(
         &self,
-        tenant_id: TenantId,
-        user_id: UserId,
+        principal: &crate::authn::AuthenticatedPrincipal,
         instance_id: PluginInstanceId,
         request: RpcRequest,
     ) -> Result<serde_json::Value, PluginServiceError> {
+        let tenant_id = principal.tenant_id;
+        let user_id = principal.user_id;
+
         let args = request.data.to_string();
 
         args.validate(self.config.max_payload_bytes)?;

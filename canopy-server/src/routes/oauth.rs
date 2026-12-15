@@ -18,7 +18,7 @@ use {
         cookie::{Cookie, CookieJar, SameSite},
     },
     canopy_services::oauth::{
-        AuthorizationRequest, AuthorizationServer, CanopyOAuthSubject, OAuthConsentError,
+        AuthorizationServer, CanopyAuthorizationRequest, CanopyOAuthSubject, OAuthConsentError,
         OAuthConsentService, Storage,
     },
     oauth_as::{AuthorizationService, ServiceBuilder, SystemClock},
@@ -97,8 +97,80 @@ where
     no_store(
         OpenApiRouter::default()
             .routes(routes!(get_oauth_consent))
-            .routes(routes!(submit_oauth_consent)),
+            .routes(routes!(submit_oauth_consent))
+            .routes(routes!(list_grants))
+            .routes(routes!(revoke_grant)),
     )
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+struct Grant {
+    id: String,
+    client_id: String,
+    scopes: Vec<String>,
+    resources: Vec<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/oauth/grants",
+    tag = "oauth",
+    operation_id = "list_grants",
+    security(("session" = [])),
+    responses(
+        (status = 200, description = "Connected applications", body = Vec<Grant>),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 500, description = "Unable to list grants", body = ErrorResponse),
+    )
+)]
+async fn list_grants(
+    session: AuthenticatedSession,
+    Extension(oauth): Extension<Arc<OAuthConsentService>>,
+) -> Result<Json<Vec<Grant>>, ApiError> {
+    let subject = CanopyOAuthSubject::new(session.tenant_id(), session.user_id());
+    let grants = oauth.list_active_grants(subject).await?;
+
+    Ok(Json(
+        grants
+            .iter()
+            .map(|grant| Grant {
+                id: grant.consent_id.to_string(),
+                client_id: grant.client_id.to_string(),
+                scopes: grant.scope.iter().map(|s| s.as_str().to_owned()).collect(),
+                resources: grant.resource.clone(),
+            })
+            .collect(),
+    ))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/oauth/grants/{id}",
+    tag = "oauth",
+    operation_id = "revoke_grant",
+    params(("id" = String, Path)),
+    security(("session" = [])),
+    responses(
+        (status = 204, description = "Grant removed"),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Invalid origin", body = ErrorResponse),
+        (status = 404, description = "Grant not found", body = ErrorResponse),
+        (status = 500, description = "Unable to revoke grant", body = ErrorResponse),
+    )
+)]
+async fn revoke_grant(
+    _: VerifiedOrigin,
+    session: AuthenticatedSession,
+    Extension(oauth): Extension<Arc<OAuthConsentService>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let subject = CanopyOAuthSubject::new(session.tenant_id(), session.user_id());
+
+    if !oauth.revoke_user_grant(subject, &id).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Grant not found"));
+    }
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Read a pending authorization using its browser binding cookie.
@@ -108,7 +180,7 @@ where
     tag = "oauth",
     operation_id = "get_oauth_consent",
     params(ConsentQuery),
-    security(("session" = []), ("bearer" = [])),
+    security(("session" = [])),
     responses(
         (status = 200, description = "Authorization details", body = ConsentDetails),
         (status = 400, description = "Invalid authorization request or missing binding cookie", body = ErrorResponse),
@@ -144,7 +216,7 @@ async fn get_oauth_consent(
             txn_id,
             browser_binding,
             CanopyOAuthSubject::new(session.tenant_id(), session.user_id()),
-            session.token_id(),
+            session.id(),
         )
         .await?;
 
@@ -158,7 +230,7 @@ async fn get_oauth_consent(
     tag = "oauth",
     operation_id = "submit_oauth_consent",
     request_body = ConsentDecision,
-    security(("session" = []), ("bearer" = [])),
+    security(("session" = [])),
     responses(
         (status = 200, description = "Optional client redirect", body = ConsentDecisionResponse,
             headers(("Set-Cookie" = String, description = "Clear the authorization binding cookie"))),
@@ -205,15 +277,13 @@ async fn submit_oauth_consent(
                 txn_id,
                 browser_binding,
                 CanopyOAuthSubject::new(session.tenant_id(), session.user_id()),
-                session.token_id(),
+                session.id(),
             )
             .await?;
 
         Some(redirect)
     } else {
-        oauth.deny_authorization(txn_id, browser_binding).await?;
-
-        None
+        oauth.deny_authorization(txn_id, browser_binding).await?
     };
 
     let clear_cookie = Cookie::build((cookie_name, ""))
@@ -294,12 +364,18 @@ async fn handle_oauth_as<S: Storage + Send + Sync + 'static>(
     }
 }
 
+pub(crate) async fn api_metadata(
+    Extension(service): Extension<Arc<canopy_services::oauth::OAuthResourceService>>,
+) -> impl IntoResponse {
+    Json(service.resource_metadata(&format!("{}/api", service.issuer())))
+}
+
 async fn authorize(
     State(oauth): State<Arc<OAuthConsentService>>,
     Extension(policy): Extension<AuthCookies>,
     Query(params): Query<Vec<(String, String)>>,
 ) -> Response {
-    let request = AuthorizationRequest::from_pairs(params);
+    let request = CanopyAuthorizationRequest::from_pairs(params);
 
     let started = match oauth.start_authorization(request).await {
         Ok(started) => started,

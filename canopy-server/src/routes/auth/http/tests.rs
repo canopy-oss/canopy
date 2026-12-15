@@ -111,7 +111,11 @@ fn service_errors_convert_to_http_statuses_and_safe_public_messages() {
             "Identity provider is unavailable",
         ),
         (
-            AuthenticationServiceError::SessionSigning,
+            AuthenticationServiceError::SessionRepository(
+                canopy_server_repositories::session::SessionRepositoryError::Storage(
+                    anyhow::anyhow!("storage"),
+                ),
+            ),
             StatusCode::INTERNAL_SERVER_ERROR,
             "Login is unavailable",
         ),
@@ -224,7 +228,7 @@ fn callback_input_uses_the_tenant_query_and_only_the_cookie_for_its_state() {
 fn callback_output_redirects_locally_and_sets_and_clears_the_correct_cookies() {
     let state = "S".repeat(43);
     let session = LoginSession {
-        token: "private-app-jwt".into(),
+        token: "opaque-session-secret".into(),
         expires_at: "2026-10-30T12:10:00Z".parse().unwrap(),
         state: state.clone(),
         return_path: "/".into(),
@@ -244,7 +248,7 @@ fn callback_output_redirects_locally_and_sets_and_clears_the_correct_cookies() {
 
     assert_eq!(cookies.len(), 2);
     assert_eq!(cookies[0].name(), "__Host-canopy_session");
-    assert_eq!(cookies[0].value(), "private-app-jwt");
+    assert_eq!(cookies[0].value(), "opaque-session-secret");
     assert_eq!(cookies[1].name(), format!("__Host-canopy_login_{state}"));
     assert_eq!(cookies[1].max_age(), Some(time::Duration::ZERO));
     for cookie in cookies {
@@ -259,9 +263,9 @@ fn callback_output_redirects_locally_and_sets_and_clears_the_correct_cookies() {
 #[test]
 fn callback_output_rejects_open_redirects_and_invalid_cookie_headers() {
     for (path, token) in [
-        ("//attacker.example", "jwt"),
-        ("https://attacker.example", "jwt"),
-        ("/\\attacker.example", "jwt"),
+        ("//attacker.example", "opaque"),
+        ("https://attacker.example", "opaque"),
+        ("/\\attacker.example", "opaque"),
         ("/", "invalid\r\nheader"),
     ] {
         let session = LoginSession {
@@ -308,7 +312,7 @@ fn loopback_login_cookie_survives_the_callback_and_uses_matching_session_policy(
     assert_eq!(input.callback.browser_binding, Some(binding));
 
     let session = LoginSession {
-        token: "private-app-jwt".into(),
+        token: "opaque-session-secret".into(),
         expires_at: "2026-10-30T12:10:00Z".parse().unwrap(),
         state: state.clone(),
         return_path: "/".into(),

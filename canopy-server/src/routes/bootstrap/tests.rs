@@ -11,7 +11,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::*;
-use crate::routes::extractors::session::tests::{claims, token, verifier};
+use crate::routes::extractors::session::tests::{cookie, verifier};
 
 fn app(root: Option<PluginInstanceId>) -> Router {
     let tenant_id = TenantId::from(Uuid::from_u128(1));
@@ -83,12 +83,12 @@ fn app(root: Option<PluginInstanceId>) -> Router {
 #[tokio::test]
 async fn bootstrap_uses_the_signed_in_tenant() {
     let root = PluginInstanceId::from(Uuid::from_u128(3));
-    let authorization = format!("Bearer {}", token(claims()));
+    let session = cookie(uuid::Uuid::from_u128(2));
 
     let response = app(Some(root))
         .oneshot(
             Request::get("/api/client/bootstrap")
-                .header(header::AUTHORIZATION, authorization)
+                .header(header::COOKIE, session)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -120,12 +120,12 @@ async fn bootstrap_uses_the_signed_in_tenant() {
 
 #[tokio::test]
 async fn bootstrap_without_a_root_plugin_returns_conflict() {
-    let authorization = format!("Bearer {}", token(claims()));
+    let session = cookie(uuid::Uuid::from_u128(2));
 
     let response = app(None)
         .oneshot(
             Request::get("/api/client/bootstrap")
-                .header(header::AUTHORIZATION, authorization)
+                .header(header::COOKIE, session)
                 .body(Body::empty())
                 .unwrap(),
         )

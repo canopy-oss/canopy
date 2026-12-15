@@ -17,8 +17,4 @@ max_bytes = 1073741824
 
 [session]
 issuer = "http://localhost:3000"
-audience = "canopy-web"
-key_id = "canopy-session-1"
 lifetime_seconds = 3600
-private_key_file = "./secrets/session-private.pem"
-public_key_file = "./secrets/session-public.pem"

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{
-    ApiError, ErrorResponse, extractors::session::AuthenticatedSession, no_store,
-    rpc::PluginInstance, tenant::TenantInfo, user::UserProfile,
+    ApiError, ErrorResponse, extractors::session::ApiPrincipal, no_store, rpc::PluginInstance,
+    tenant::TenantInfo, user::UserProfile,
 };
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
@@ -44,12 +44,10 @@ pub fn router() -> OpenApiRouter {
     )
 )]
 async fn client_bootstrap(
-    session: AuthenticatedSession,
+    ApiPrincipal(principal): ApiPrincipal,
     Extension(service): Extension<Arc<BootstrapService>>,
 ) -> Result<Json<ClientBootstrap>, ApiError> {
-    let bootstrap = service
-        .client_bootstrap_info(session.tenant_id(), session.user_id())
-        .await?;
+    let bootstrap = service.client_bootstrap_info(&principal).await?;
 
     Ok(Json(bootstrap.into()))
 }

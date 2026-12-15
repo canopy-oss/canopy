@@ -105,7 +105,7 @@ impl CanopyMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let result = self
             .bootstrap
-            .client_bootstrap_info(principal.subject.tenant_id, principal.subject.user_id)
+            .client_bootstrap_info(&principal.into())
             .await;
 
         McpToolResult::from(result).into_result()
@@ -128,11 +128,7 @@ impl CanopyMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let result = self
             .rpc
-            .describe_instance(
-                principal.subject.tenant_id,
-                principal.subject.user_id,
-                args.instance_id,
-            )
+            .describe_instance(&principal.into(), args.instance_id)
             .await;
 
         McpToolResult::from(result).into_result()
@@ -161,12 +157,7 @@ impl CanopyMcpServer {
 
         let result = self
             .rpc
-            .execute_rpc(
-                principal.subject.tenant_id,
-                principal.subject.user_id,
-                args.instance_id,
-                rpc_request,
-            )
+            .execute_rpc(&principal.into(), args.instance_id, rpc_request)
             .await;
 
         McpToolResult::from(result).into_result()

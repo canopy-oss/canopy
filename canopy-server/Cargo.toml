@@ -5,6 +5,7 @@ edition = "2024"
 default-run = "canopy-server"
 
 [dependencies]
+dirs = "6"
 anyhow = "1"
 async-trait = "0.1.92"
 axum = { version = "0.8", features = ["ws", "macros"] }
@@ -43,7 +44,6 @@ canopy-server-repositories = { path = "../canopy-server-repositories", features 
 canopy-services = { path = "../canopy-services", features = ["mock"] }
 chrono = "0.4"
 http-body-util = "0.1"
-jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

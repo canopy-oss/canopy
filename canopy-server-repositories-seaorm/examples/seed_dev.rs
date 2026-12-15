@@ -17,8 +17,8 @@ const DEV_ALICE_ID: Uuid = Uuid::from_u128(0x102);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let url =
-        std::env::var("CANOPY_DATABASE_URL").unwrap_or_else(|_| "sqlite://target/canopy.db".into());
+    let url = std::env::var("CANOPY_SERVER_DATABASE_URL")
+        .unwrap_or_else(|_| "sqlite://target/canopy.db".into());
 
     let pool = connect(&url).await?;
 

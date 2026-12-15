@@ -156,3 +156,10 @@ async fn oauth_as_storage_conformance() {
 
     assert!(violations.is_empty(), "{violations:#?}");
 }
+
+#[tokio::test]
+async fn sessions() {
+    let db = sqlite_db().await;
+
+    common::suite::sessions(&db).await;
+}

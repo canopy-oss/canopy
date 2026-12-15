@@ -60,8 +60,7 @@ async fn events(
     _origin: VerifiedOrigin,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let tenant_id = session.tenant_id();
-    let user_id = session.user_id();
+    let principal = session.principal();
 
     Ok(ws
         .max_frame_size(MAX_FRAME_BYTES)
@@ -69,6 +68,6 @@ async fn events(
         .on_upgrade(move |socket| async move {
             let transport = WebSocketTransport::new(socket, WebSocketTransportConfig::default());
 
-            service.serve(tenant_id, user_id, transport).await;
+            service.serve(&principal, transport).await;
         }))
 }

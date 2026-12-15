@@ -6,7 +6,7 @@ use canopy_server_repositories::{
 };
 use oauth_as::{ClientId, ProtectedResourceConfig, ProtectedResourceMetadata, ScopeSet};
 
-use super::{CanopyOAuthSubject, OAuthConfig, OAuthServer, OAuthServerError};
+use super::{ApiScope, CanopyOAuthSubject, OAuthConfig, OAuthServer, OAuthServerError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OAuthResourceError {
@@ -42,6 +42,8 @@ pub struct AuthenticatedOAuthPrincipal {
     pub subject: CanopyOAuthSubject,
     pub client_id: ClientId,
     pub scopes: ScopeSet,
+    pub family_id: Option<String>,
+    pub token_id: String,
 }
 
 /// Resource server verification service for OAuth 2.1 opaque Bearer tokens.
@@ -82,6 +84,18 @@ impl OAuthResourceService {
         }
 
         self
+    }
+
+    pub async fn authenticate_api(
+        &self,
+        token: &str,
+        scope: ApiScope,
+    ) -> Result<crate::authn::AuthenticatedPrincipal, OAuthResourceError> {
+        let resource = format!("{}/api", self.issuer());
+
+        self.authenticate_bearer(token, &resource, &[scope.as_str()])
+            .await
+            .map(Into::into)
     }
 
     pub fn issuer(&self) -> &str {
@@ -170,6 +184,11 @@ impl OAuthResourceService {
             subject,
             client_id: issued.client_id.clone(),
             scopes: issued.scope.clone(),
+            family_id: issued.family_id.clone(),
+            token_id: hex::encode(aws_lc_rs::digest::digest(
+                &aws_lc_rs::digest::SHA256,
+                token.as_bytes(),
+            )),
         })
     }
 }
@@ -284,6 +303,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn api_tokens_are_resource_and_scope_bound() {
+        let resource = format!("{ISSUER}/api");
+        let mut users = MockUserRepository::new();
+        let mut tenants = MockTenantRepository::new();
+
+        users
+            .expect_get()
+            .returning(|_, _| Ok(Some(sample_user(UserStatus::Active))));
+
+        tenants
+            .expect_get()
+            .returning(|_| Ok(Some(sample_tenant(oidc_auth()))));
+
+        let users = Arc::new(users);
+        let tenants = Arc::new(tenants);
+
+        for (granted, denied) in [
+            (ApiScope::Read, ApiScope::Write),
+            (ApiScope::Write, ApiScope::Read),
+        ] {
+            let service = OAuthResourceService::new(
+                test_config(),
+                server_with_token("token", granted.as_str(), &resource, true),
+                users.clone(),
+                tenants.clone(),
+            );
+
+            assert!(service.authenticate_api("token", granted).await.is_ok());
+
+            assert!(matches!(
+                service.authenticate_api("token", denied).await,
+                Err(OAuthResourceError::InsufficientScope)
+            ));
+
+            assert!(matches!(
+                service
+                    .authenticate_bearer("token", MCP_RESOURCE, &[])
+                    .await,
+                Err(OAuthResourceError::InvalidToken)
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn authenticates_valid_token() {
         let server = server_with_token("opaque-token", "mcp:access mcp:read", MCP_RESOURCE, true);
 
@@ -312,6 +375,13 @@ mod tests {
             CanopyOAuthSubject::new(tenant_id(), user_id())
         );
         assert!(principal.scopes.contains("mcp:access"));
+
+        assert!(matches!(
+            service
+                .authenticate_api("opaque-token", ApiScope::Read)
+                .await,
+            Err(OAuthResourceError::InvalidToken)
+        ));
     }
 
     #[tokio::test]

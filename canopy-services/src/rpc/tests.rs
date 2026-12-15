@@ -97,12 +97,18 @@ async fn describe_instance_caches_manifest_from_executor() {
     );
 
     let first = service
-        .describe_instance(tenant_id, user_id, instance_id)
+        .describe_instance(
+            &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
+            instance_id,
+        )
         .await
         .unwrap();
 
     let second = service
-        .describe_instance(tenant_id, user_id, instance_id)
+        .describe_instance(
+            &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
+            instance_id,
+        )
         .await
         .unwrap();
 
@@ -140,7 +146,10 @@ async fn describe_instance_rejects_unauthorized_caller() {
     );
 
     let result = service
-        .describe_instance(tenant_id, user_id, instance_id)
+        .describe_instance(
+            &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
+            instance_id,
+        )
         .await;
 
     assert!(matches!(
@@ -230,8 +239,7 @@ async fn execute_rpc_resolves_inherited_events_commits_and_publishes() {
 
     let response = service
         .execute_rpc(
-            tenant_id,
-            user_id,
+            &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
             RpcRequest {
                 request_id: Uuid::new_v4(),
@@ -299,8 +307,7 @@ async fn execute_rpc_rolls_back_and_skips_events_on_plugin_error() {
 
     let error = service
         .execute_rpc(
-            tenant_id,
-            user_id,
+            &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
             RpcRequest {
                 request_id: Uuid::new_v4(),
@@ -374,8 +381,7 @@ async fn execute_rpc_rejects_oversized_plugin_error_details_as_plugin_fault() {
 
     let error = service
         .execute_rpc(
-            tenant_id,
-            user_id,
+            &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
             RpcRequest {
                 request_id: Uuid::new_v4(),
@@ -411,8 +417,11 @@ async fn execute_rpc_rejects_oversized_payload_before_authorization() {
 
     let error = service
         .execute_rpc(
-            Uuid::from_u128(1).into(),
-            Uuid::from_u128(5).into(),
+            &crate::authn::AuthenticatedPrincipal::session(
+                Uuid::from_u128(1).into(),
+                Uuid::from_u128(5).into(),
+                Uuid::nil(),
+            ),
             Uuid::from_u128(2).into(),
             RpcRequest {
                 request_id: Uuid::new_v4(),
@@ -489,8 +498,7 @@ async fn execute_rpc_does_not_publish_events_when_commit_fails() {
 
     let error = service
         .execute_rpc(
-            tenant_id,
-            user_id,
+            &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
             RpcRequest {
                 request_id: Uuid::new_v4(),
@@ -557,8 +565,7 @@ async fn execute_rpc_rejects_oversized_executor_response_and_rolls_back() {
 
     let error = service
         .execute_rpc(
-            tenant_id,
-            user_id,
+            &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
             RpcRequest {
                 request_id: Uuid::new_v4(),

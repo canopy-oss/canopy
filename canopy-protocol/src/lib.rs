@@ -1,11 +1,13 @@
 //! Shared wire protocol types and core identifiers across host, server, and plugins.
 
+pub mod api_scope;
 pub mod events;
 pub mod ids;
 pub mod plugin;
 pub mod rpc;
 pub mod storage;
 
+pub use api_scope::ApiScope;
 pub use chrono::{self, DateTime, Utc};
 pub use ids::{GroupId, PluginInstanceId, TenantId, UserId};
 pub use plugin::{
@@ -21,3 +23,6 @@ pub use storage::{
     RangeKey, StorageKeyError, StoredObject,
 };
 pub use uuid;
+
+/// OAuth client identifier of the native Canopy CLI.
+pub const CLI_CLIENT_ID: &str = "canopy-cli";

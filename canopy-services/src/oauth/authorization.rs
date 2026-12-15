@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
 use aws_lc_rs::{
     constant_time::verify_slices_are_equal,
@@ -12,16 +12,14 @@ use canopy_server_repositories::{
     users::{User, UserRepository, UserRepositoryError, UserStatus},
 };
 use chrono::{DateTime, Duration, Utc};
-use oauth_as::{
-    AuthorizationRequest, ClientIdUrl, ConsentRecord, ErrorResponse, ScopeSet,
-    ValidatedClientIdDocument,
-};
+use oauth_as::{ConsentRecord, ErrorResponse};
 use openidconnect::url::Url;
 use uuid::Uuid;
 
 use super::{
-    CanopyOAuthSubject, ClientMetadataResolver, ClientMetadataResolverError, OAuthConfig,
-    OAuthServer, OAuthServerError,
+    CanopyAuthorizationRequest, CanopyOAuthSubject, ClientMetadataResolver,
+    ClientMetadataResolverError, OAuthConfig, OAuthServer, OAuthServerError,
+    authorization_request::RequestClient,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -162,52 +160,17 @@ impl OAuthConsentService {
 
     pub async fn start_authorization(
         &self,
-        mut request: AuthorizationRequest<'static>,
+        request: CanopyAuthorizationRequest,
     ) -> Result<StartedAuthorization, OAuthConsentError> {
-        let client_id = request
-            .client_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .ok_or(OAuthConsentError::InvalidClientId)?;
-
-        let cimd_policy = self.config.cimd_policy();
-
-        let client_id_url = ClientIdUrl::parse(client_id, &cimd_policy)
-            .map_err(|_| OAuthConsentError::InvalidClientId)?;
-
-        let document_bytes = self
-            .client_resolver
-            .fetch(&client_id_url, cimd_policy.max_document_bytes)
+        let client_name = request
+            .prepare_client(
+                &self.config,
+                self.client_resolver.as_ref(),
+                self.server.as_ref(),
+            )
             .await?;
 
-        let validated_doc =
-            ValidatedClientIdDocument::validate(&client_id_url, &document_bytes, &cimd_policy)
-                .map_err(|_| OAuthConsentError::InvalidClientMetadata)?;
-
-        let mut client = validated_doc.to_client();
-
-        if client.default_scopes.is_empty()
-            && let Ok(defaults) = ScopeSet::parse(&self.config.default_scopes.join(" "))
-        {
-            client.default_scopes = defaults;
-        }
-
-        let client_name = client
-            .name
-            .clone()
-            .unwrap_or_else(|| client.client_id.as_str().to_owned());
-
-        self.server.register_client(client).await?;
-
-        if request.resource.is_empty()
-            && let Some(default_resource) = self.config.default_resource()
-        {
-            request
-                .resource
-                .push(Cow::Owned(default_resource.to_owned()));
-        }
-
-        let validated = self.server.validate_authorization_request(request).await?;
+        let validated = request.validate(&self.config, self.server.as_ref()).await?;
 
         let now = Utc::now();
         let expires_at = now + Duration::seconds(self.config.pending_authorization_ttl_seconds);
@@ -280,7 +243,11 @@ impl OAuthConsentService {
             )
             .await?;
 
-        let client_host = host_display(&pending.client_id);
+        let client_host = match RequestClient::from(pending.client_id.as_str()) {
+            RequestClient::Cli => "Native application".to_owned(),
+            RequestClient::Metadata(url) => host_display(url),
+        };
+
         let (redirect_host, redirect_is_loopback) = redirect_display(&pending.redirect_uri);
 
         Ok(ConsentDetails {
@@ -329,39 +296,24 @@ impl OAuthConsentService {
 
         self.load_active_account(subject).await?;
 
-        let scope_str = consumed.scopes.join(" ");
-
-        let mut oauth_req = AuthorizationRequest::default();
-        oauth_req.response_type = Some(Cow::Borrowed("code"));
-        oauth_req.client_id = Some(Cow::Owned(consumed.client_id));
-
-        if consumed.redirect_uri_was_explicit {
-            oauth_req.redirect_uri = Some(Cow::Owned(consumed.redirect_uri));
-        }
-
-        oauth_req.scope = Some(Cow::Owned(scope_str));
-        oauth_req.state = consumed.state.map(Cow::Owned);
-        oauth_req.code_challenge = Some(Cow::Owned(consumed.code_challenge));
-        oauth_req.code_challenge_method = Some(Cow::Borrowed("S256"));
-
-        if !consumed.resource.is_empty() {
-            oauth_req.resource = vec![Cow::Owned(consumed.resource)];
-        }
-
-        let validated = self
-            .server
-            .validate_authorization_request(oauth_req)
+        let validated = CanopyAuthorizationRequest::from(consumed)
+            .validate(&self.config, self.server.as_ref())
             .await?;
 
         let subject_str = subject.to_string();
 
-        self.server
+        let grant = self
+            .server
             .record_consent(
                 &validated.client_id,
                 &subject_str,
                 &validated.scope,
                 &validated.resource,
             )
+            .await?;
+
+        self.pending_repository
+            .record_grant_origin(&grant.consent_id, session_id)
             .await?;
 
         let response = self
@@ -378,14 +330,33 @@ impl OAuthConsentService {
         &self,
         transaction_id: Uuid,
         browser_binding: &str,
-    ) -> Result<(), OAuthConsentError> {
+    ) -> Result<Option<AuthorizationRedirect>, OAuthConsentError> {
         let pending = self
             .pending_repository
             .delete_pending_authorization(transaction_id)
             .await?
             .ok_or(OAuthConsentError::InvalidTransaction)?;
 
-        validate_pending(&pending, browser_binding, Utc::now())
+        validate_pending(&pending, browser_binding, Utc::now())?;
+
+        if RequestClient::from(pending.client_id.as_str()) != RequestClient::Cli {
+            return Ok(None);
+        }
+
+        let mut url =
+            Url::parse(&pending.redirect_uri).map_err(|_| OAuthConsentError::InvalidTransaction)?;
+
+        url.query_pairs_mut()
+            .append_pair("error", "access_denied")
+            .append_pair("iss", &self.config.issuer);
+
+        if let Some(state) = pending.state {
+            url.query_pairs_mut().append_pair("state", &state);
+        }
+
+        Ok(Some(AuthorizationRedirect {
+            location: url.into(),
+        }))
     }
 
     pub async fn list_active_grants(

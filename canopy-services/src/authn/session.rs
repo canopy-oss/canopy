@@ -1,204 +1,121 @@
-use canopy_server_repositories::{tenant::TenantId, users::UserId};
-use chrono::{DateTime, Utc};
-use jsonwebtoken::{
-    Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, decode_header, encode,
+use std::sync::Arc;
+
+use aws_lc_rs::digest::{SHA256, digest};
+use canopy_server_repositories::{
+    session::{Session, SessionRepository},
+    tenant::TenantId,
+    users::UserId,
 };
-use openidconnect::url::Url;
-use serde::{Deserialize, Serialize};
+use chrono::{DateTime, Duration, Utc};
+use openidconnect::CsrfToken;
 use uuid::Uuid;
 
-use super::AuthenticationServiceError;
+use super::{AuthenticationServiceError as Error, valid_login_secret};
 
 #[cfg(test)]
 mod tests;
 
-/// Canopy session claims. Upstream tokens and claims are never forwarded as an app session.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SessionClaims {
-    #[serde(rename = "iss")]
-    pub issuer: String,
-    #[serde(rename = "sub")]
-    pub subject: String,
-    #[serde(rename = "aud")]
-    pub audience: String,
-    #[serde(rename = "iat")]
-    pub issued_at: i64,
-    #[serde(rename = "exp")]
-    pub expires_at: i64,
-    #[serde(rename = "jti")]
-    pub token_id: Uuid,
-    pub tenant_id: TenantId,
-    pub identity_provider_issuer: String,
-    #[serde(rename = "auth_time")]
-    pub authentication_time: i64,
+pub fn session_hash(token: &str) -> Vec<u8> {
+    digest(&SHA256, token.as_bytes()).as_ref().to_vec()
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionTokenConfig {
-    pub issuer: String,
-    pub audience: String,
-    pub key_id: String,
+pub struct SessionService {
+    repository: Arc<dyn SessionRepository>,
+    lifetime: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
     pub lifetime_seconds: u32,
 }
 
-pub struct SessionTokenIssuer {
-    config: SessionTokenConfig,
-    key: EncodingKey,
-    verifier: SessionTokenVerifier,
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            lifetime_seconds: 3600,
+        }
+    }
 }
 
-#[derive(Clone)]
-pub struct SessionTokenVerifier {
-    config: SessionTokenConfig,
-    key: DecodingKey,
-}
-
-#[derive(Clone, Debug)]
-pub struct VerifiedSession {
-    pub tenant_id: TenantId,
-    pub user_id: UserId,
-    pub claims: SessionClaims,
-}
-
-impl SessionTokenVerifier {
-    pub fn verify(&self, token: &str) -> Result<VerifiedSession, AuthenticationServiceError> {
-        let header =
-            decode_header(token).map_err(|_| AuthenticationServiceError::InvalidSessionToken)?;
-
-        if header.alg != Algorithm::EdDSA
-            || header.typ.as_deref() != Some("canopy-session+jwt")
-            || header.kid.as_deref() != Some(self.config.key_id.as_str())
-        {
-            return Err(AuthenticationServiceError::InvalidSessionToken);
+impl SessionService {
+    pub fn new(
+        repository: Arc<dyn SessionRepository>,
+        config: SessionConfig,
+    ) -> Result<Self, Error> {
+        if config.lifetime_seconds == 0 {
+            return Err(Error::InvalidSessionConfiguration);
         }
 
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[self.config.issuer.as_str()]);
-        validation.set_audience(&[self.config.audience.as_str()]);
-        validation.set_required_spec_claims(&["iss", "sub", "aud", "iat", "exp", "jti"]);
-        validation.leeway = 0;
-        let claims = decode::<SessionClaims>(token, &self.key, &validation)
-            .map_err(|_| AuthenticationServiceError::InvalidSessionToken)?
-            .claims;
-        let now = Utc::now().timestamp();
-
-        if claims.issued_at < 0
-            || claims.issued_at > now + 60
-            || claims.expires_at <= now
-            || claims.expires_at <= claims.issued_at
-            || claims.expires_at.saturating_sub(claims.issued_at)
-                > i64::from(self.config.lifetime_seconds)
-            || claims.authentication_time < 0
-            || claims.authentication_time > claims.issued_at.saturating_add(60)
-        {
-            return Err(AuthenticationServiceError::InvalidSessionToken);
-        }
-
-        let user_id = claims
-            .subject
-            .strip_prefix("user:")
-            .and_then(|id| id.parse().ok())
-            .ok_or(AuthenticationServiceError::InvalidSessionToken)?;
-
-        Ok(VerifiedSession {
-            tenant_id: claims.tenant_id,
-            user_id,
-            claims,
+        Ok(Self {
+            repository,
+            lifetime: Duration::seconds(config.lifetime_seconds.into()),
         })
     }
-}
 
-impl SessionTokenIssuer {
-    /// Load a persistent Ed25519 key pair. EdDSA is fixed by application policy, never by input.
-    pub fn new(
-        config: SessionTokenConfig,
-        private_key_pem: &[u8],
-        public_key_pem: &[u8],
-    ) -> Result<Self, AuthenticationServiceError> {
-        let issuer = Url::parse(&config.issuer)
-            .map_err(|_| AuthenticationServiceError::InvalidSessionConfiguration)?;
-        let local_development = issuer.scheme() == "http"
-            && matches!(issuer.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-
-        if (!super::login::is_secure_url(&issuer) && !local_development)
-            || issuer.query().is_some()
-            || issuer.fragment().is_some()
-            || !issuer.username().is_empty()
-            || issuer.password().is_some()
-            || config.audience.trim().is_empty()
-            || config.key_id.trim().is_empty()
-            || config.lifetime_seconds == 0
-        {
-            return Err(AuthenticationServiceError::InvalidSessionConfiguration);
-        }
-
-        let key = EncodingKey::from_ed_pem(private_key_pem)
-            .map_err(|_| AuthenticationServiceError::InvalidSessionConfiguration)?;
-        let verifier = SessionTokenVerifier {
-            key: DecodingKey::from_ed_pem(public_key_pem)
-                .map_err(|_| AuthenticationServiceError::InvalidSessionConfiguration)?,
-            config: config.clone(),
-        };
-        let issuer = Self {
-            config,
-            key,
-            verifier,
-        };
-
-        // Verify the key is usable at startup rather than failing after a user's login.
-        let (probe, _) = issuer
-            .issue(
-                Uuid::nil().into(),
-                Uuid::nil().into(),
-                issuer.config.issuer.clone(),
-                Utc::now(),
-            )
-            .map_err(|_| AuthenticationServiceError::InvalidSessionConfiguration)?;
-        issuer
-            .verifier
-            .verify(&probe)
-            .map_err(|_| AuthenticationServiceError::InvalidSessionConfiguration)?;
-
-        Ok(issuer)
-    }
-
-    pub fn verifier(&self) -> SessionTokenVerifier {
-        self.verifier.clone()
-    }
-
-    pub(super) fn issue(
+    pub(super) async fn issue(
         &self,
         tenant_id: TenantId,
         user_id: UserId,
         identity_provider_issuer: String,
-        authentication_time: DateTime<Utc>,
-    ) -> Result<(String, DateTime<Utc>), AuthenticationServiceError> {
-        let issued_at = Utc::now();
-        let expires_at =
-            issued_at + chrono::Duration::seconds(i64::from(self.config.lifetime_seconds));
-        let claims = SessionClaims {
-            issuer: self.config.issuer.clone(),
-            subject: format!("user:{user_id}"),
-            audience: self.config.audience.clone(),
-            issued_at: issued_at.timestamp(),
-            expires_at: expires_at.timestamp(),
-            token_id: Uuid::new_v4(),
+        authenticated_at: DateTime<Utc>,
+    ) -> Result<(String, DateTime<Utc>), Error> {
+        let token = CsrfToken::new_random_len(32).secret().clone();
+        let created_at = Utc::now();
+        let expires_at = created_at + self.lifetime;
+
+        let session = Session {
+            id: Uuid::new_v4(),
             tenant_id,
+            user_id,
             identity_provider_issuer,
-            authentication_time: authentication_time.timestamp(),
+            authenticated_at,
+            created_at,
+            expires_at,
+            revoked_at: None,
+            token_hash: session_hash(&token),
         };
-        let token = encode(&self.header(), &claims, &self.key)
-            .map_err(|_| AuthenticationServiceError::SessionSigning)?;
+
+        self.repository.delete_expired(created_at).await?;
+        self.repository.create(session).await?;
 
         Ok((token, expires_at))
     }
 
-    fn header(&self) -> Header {
-        let mut header = Header::new(Algorithm::EdDSA);
-        header.typ = Some("canopy-session+jwt".into());
-        header.kid = Some(self.config.key_id.clone());
+    pub async fn verify(&self, token: &str) -> Result<Session, Error> {
+        if !valid_login_secret(token) {
+            return Err(Error::InvalidSessionToken);
+        }
 
-        header
+        let hash = session_hash(token);
+
+        self.repository
+            .find(hash.as_ref())
+            .await?
+            .filter(|session| session.revoked_at.is_none() && session.expires_at > Utc::now())
+            .ok_or(Error::InvalidSessionToken)
+    }
+
+    pub async fn logout_everywhere(
+        &self,
+        session: &Session,
+        oauth: &crate::oauth::OAuthConsentService,
+    ) -> Result<(), Error> {
+        let subject = crate::oauth::CanopyOAuthSubject::new(session.tenant_id, session.user_id);
+
+        for grant in oauth.list_active_grants(subject).await? {
+            oauth.revoke_user_grant(subject, &grant.consent_id).await?;
+        }
+
+        self.repository
+            .revoke_user(session.tenant_id, session.user_id, Utc::now())
+            .await?;
+
+        Ok(())
+    }
+
+    pub async fn revoke(&self, id: Uuid) -> Result<(), Error> {
+        self.repository.revoke(id, Utc::now()).await?;
+
+        Ok(())
     }
 }

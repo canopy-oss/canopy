@@ -2,18 +2,23 @@ use std::sync::Arc;
 
 use crate::routes::{ApiError, auth::cookies::AuthCookies};
 use axum::{
-    Extension,
     extract::FromRequestParts,
     http::{StatusCode, header, request::Parts},
 };
 use axum_extra::extract::cookie::CookieJar;
-use canopy_server_repositories::{tenant::TenantId, users::UserId};
-use canopy_services::authn::{SessionTokenVerifier, VerifiedSession};
+use canopy_server_repositories::{session::Session, tenant::TenantId, users::UserId};
+use canopy_services::{
+    authn::{AuthenticatedPrincipal, SessionService},
+    oauth::{ApiScope, OAuthResourceError, OAuthResourceService},
+};
 
-/// A verified Canopy session.
-pub(crate) struct AuthenticatedSession(VerifiedSession);
+pub(crate) struct AuthenticatedSession(Session);
 
 impl AuthenticatedSession {
+    pub(crate) fn session(&self) -> &Session {
+        &self.0
+    }
+
     pub(crate) fn tenant_id(&self) -> TenantId {
         self.0.tenant_id
     }
@@ -22,24 +27,32 @@ impl AuthenticatedSession {
         self.0.user_id
     }
 
-    pub(crate) fn token_id(&self) -> uuid::Uuid {
-        self.0.claims.token_id
+    pub(crate) fn id(&self) -> uuid::Uuid {
+        self.0.id
+    }
+
+    pub(crate) fn principal(&self) -> AuthenticatedPrincipal {
+        AuthenticatedPrincipal::session(self.tenant_id(), self.user_id(), self.id())
     }
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let Extension(verifier) =
-            Extension::<Arc<SessionTokenVerifier>>::from_request_parts(parts, state)
-                .await
-                .map_err(|_| {
-                    ApiError::new(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Authentication is unavailable",
-                    )
-                })?;
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        if parts.headers.contains_key(header::AUTHORIZATION) {
+            return Err(unauthorized());
+        }
+
+        if !parts.method.is_safe()
+            && let Some(origins) = parts
+                .extensions
+                .get::<crate::routes::extractors::origin::RequestOrigins>()
+                .cloned()
+        {
+            crate::routes::extractors::origin::VerifiedOrigin::from_request_parts(parts, &origins)
+                .await?;
+        }
 
         let policy = parts
             .extensions
@@ -48,36 +61,72 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
             .unwrap_or_default();
 
         let cookies = CookieJar::from_headers(&parts.headers);
-        let token = if parts.headers.contains_key(header::AUTHORIZATION) {
-            let mut headers = parts.headers.get_all(header::AUTHORIZATION).iter();
-            let authorization = headers
-                .next()
-                .and_then(|value| value.to_str().ok())
-                .ok_or_else(unauthorized)?;
 
-            if headers.next().is_some() {
-                return Err(unauthorized());
-            }
+        let cookie = cookies
+            .get(policy.session_name())
+            .ok_or_else(unauthorized)?;
 
-            let (scheme, token) = authorization.split_once(' ').ok_or_else(unauthorized)?;
+        let service = parts
+            .extensions
+            .get::<Arc<SessionService>>()
+            .ok_or_else(ApiError::unavailable)?;
 
-            if !scheme.eq_ignore_ascii_case("Bearer")
-                || token.is_empty()
-                || token.chars().any(char::is_whitespace)
-            {
-                return Err(unauthorized());
-            }
+        Ok(Self(service.verify(cookie.value()).await?))
+    }
+}
 
-            token
-        } else {
-            cookies
-                .get(policy.session_name())
-                .map(|cookie| cookie.value())
-                .ok_or_else(unauthorized)?
+pub(crate) struct ApiPrincipal(pub AuthenticatedPrincipal);
+
+impl<S: Send + Sync> FromRequestParts<S> for ApiPrincipal {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        let mut headers = parts.headers.get_all(header::AUTHORIZATION).iter();
+
+        let Some(value) = headers.next() else {
+            return Ok(Self(
+                AuthenticatedSession::from_request_parts(parts, state)
+                    .await?
+                    .principal(),
+            ));
         };
-        let session = verifier.verify(token).map_err(|_| unauthorized())?;
 
-        Ok(Self(session))
+        let (scheme, token) = value
+            .to_str()
+            .ok()
+            .and_then(|v| v.split_once(' '))
+            .ok_or_else(unauthorized)?;
+
+        if headers.next().is_some()
+            || !scheme.eq_ignore_ascii_case("bearer")
+            || token.is_empty()
+            || token.chars().any(char::is_whitespace)
+        {
+            return Err(unauthorized());
+        }
+
+        let service = parts
+            .extensions
+            .get::<Arc<OAuthResourceService>>()
+            .ok_or_else(unauthorized)?;
+
+        let scope = if parts.method.is_safe() {
+            ApiScope::Read
+        } else {
+            ApiScope::Write
+        };
+
+        service
+            .authenticate_api(token, scope)
+            .await
+            .map(Self)
+            .map_err(|error| match error {
+                OAuthResourceError::InvalidToken => unauthorized(),
+                OAuthResourceError::InsufficientScope => {
+                    ApiError::new(StatusCode::FORBIDDEN, "Insufficient scope")
+                }
+                OAuthResourceError::Internal(_) => ApiError::unavailable(),
+            })
     }
 }
 
@@ -87,178 +136,83 @@ fn unauthorized() -> ApiError {
 
 #[cfg(test)]
 pub(in crate::routes) mod tests {
-    use axum::http::{HeaderValue, Request};
-    use canopy_services::authn::{SessionTokenConfig, SessionTokenIssuer};
-    use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-    use serde_json::{Value, json};
+    use canopy_server_repositories::session::MockSessionRepository;
+    use chrono::{Duration, Utc};
+    use uuid::Uuid;
 
     use super::*;
 
-    const PRIVATE_KEY: &[u8] =
-        include_bytes!("../../../../canopy-services/src/authn/testdata/session_private.pem");
-    const PUBLIC_KEY: &[u8] =
-        include_bytes!("../../../../canopy-services/src/authn/testdata/session_public.pem");
+    pub(in crate::routes) fn cookie(id: Uuid) -> String {
+        format!("__Host-canopy_session={}{}", "x".repeat(11), id.simple())
+    }
 
-    pub(in crate::routes) fn verifier() -> Arc<SessionTokenVerifier> {
+    pub(in crate::routes) fn verifier() -> Arc<SessionService> {
+        let mut repo = MockSessionRepository::new();
+
+        repo.expect_find().returning(|hash| {
+            let now = Utc::now();
+
+            let Some(user_id) = [2, 4, 5].into_iter().map(Uuid::from_u128).find(|id| {
+                let token = cookie(*id);
+
+                canopy_services::authn::session_hash(token.split_once('=').unwrap().1) == hash
+            }) else {
+                return Ok(None);
+            };
+
+            Ok(Some(Session {
+                id: Uuid::from_u128(8),
+                tenant_id: Uuid::from_u128(1).into(),
+                user_id: user_id.into(),
+                token_hash: hash.to_vec(),
+                identity_provider_issuer: String::new(),
+                authenticated_at: now,
+                created_at: now,
+                expires_at: now + Duration::hours(1),
+                revoked_at: None,
+            }))
+        });
+
         Arc::new(
-            SessionTokenIssuer::new(
-                SessionTokenConfig {
-                    issuer: "https://canopy.example.com".into(),
-                    audience: "canopy-web".into(),
-                    key_id: "session-test".into(),
-                    lifetime_seconds: 3600,
-                },
-                PRIVATE_KEY,
-                PUBLIC_KEY,
+            SessionService::new(
+                Arc::new(repo),
+                canopy_services::authn::SessionConfig::default(),
             )
+            .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn bearer_never_falls_back_to_cookie_or_authorizes_consent() {
+        let cookie = cookie(Uuid::from_u128(2));
+
+        let (mut parts, _) = axum::http::Request::builder()
+            .header(header::COOKIE, &cookie)
+            .extension(verifier())
+            .body(())
             .unwrap()
-            .verifier(),
-        )
-    }
+            .into_parts();
 
-    pub(in crate::routes) fn claims() -> Value {
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        assert!(
+            ApiPrincipal::from_request_parts(&mut parts, &())
+                .await
+                .is_ok()
+        );
 
-        json!({"iss":"https://canopy.example.com","aud":"canopy-web","sub":"user:00000000-0000-0000-0000-000000000002",
-            "iat":now,"exp":now+3600,"jti":uuid::Uuid::new_v4(),"tenant_id":"00000000-0000-0000-0000-000000000001",
-            "identity_provider_issuer":"https://idp.example","auth_time":now-300})
-    }
+        parts
+            .headers
+            .insert(header::AUTHORIZATION, "Bearer invalid".parse().unwrap());
 
-    pub(in crate::routes) fn token(claims: Value) -> String {
-        let mut header = Header::new(Algorithm::EdDSA);
-        header.typ = Some("canopy-session+jwt".into());
-        header.kid = Some("session-test".into());
+        assert!(
+            AuthenticatedSession::from_request_parts(&mut parts, &())
+                .await
+                .is_err()
+        );
 
-        encode(
-            &header,
-            &claims,
-            &EncodingKey::from_ed_pem(PRIVATE_KEY).unwrap(),
-        )
-        .unwrap()
-    }
-
-    async fn extract(
-        cookie: Option<&str>,
-        authorization: Option<&str>,
-        configured: bool,
-    ) -> Result<AuthenticatedSession, ApiError> {
-        let (mut parts, _) = Request::new(()).into_parts();
-
-        if configured {
-            parts.extensions.insert(verifier());
-        }
-        if let Some(cookie) = cookie {
-            parts.headers.insert(
-                header::COOKIE,
-                HeaderValue::from_str(&format!("__Host-canopy_session={cookie}")).unwrap(),
-            );
-        }
-        if let Some(authorization) = authorization {
-            parts.headers.insert(
-                header::AUTHORIZATION,
-                HeaderValue::from_str(authorization).unwrap(),
-            );
-        }
-
-        AuthenticatedSession::from_request_parts(&mut parts, &()).await
-    }
-
-    #[tokio::test]
-    async fn verified_cookie_and_bearer_tokens_provide_the_app_identity_and_tenant() {
-        let token = token(claims());
-
-        for bearer in [false, true] {
-            let authorization = format!("Bearer {token}");
-            let session = extract(
-                (!bearer).then_some(token.as_str()),
-                bearer.then_some(authorization.as_str()),
-                true,
-            )
-            .await
-            .unwrap();
-
-            assert_eq!(
-                session.tenant_id().to_string(),
-                "00000000-0000-0000-0000-000000000001"
-            );
-            assert_eq!(
-                session.user_id().to_string(),
-                "00000000-0000-0000-0000-000000000002"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn missing_invalid_and_expired_sessions_are_unauthorized() {
-        let mut expired = claims();
-        expired["exp"] = json!(time::OffsetDateTime::now_utc().unix_timestamp() - 1);
-        let expired = token(expired);
-
-        for cookie in [None, Some("invalid-jwt"), Some(expired.as_str())] {
-            let Err(error) = extract(cookie, None, true).await else {
-                panic!("expected unauthorized");
-            };
-
-            assert_eq!(error.status, StatusCode::UNAUTHORIZED);
-            assert_eq!(error.message, "Authentication is required");
-        }
-    }
-
-    #[tokio::test]
-    async fn malformed_bearer_credentials_do_not_fall_back_to_a_valid_cookie() {
-        let token = token(claims());
-
-        for header in [
-            "Basic credentials",
-            "Bearer invalid",
-            "Bearer ",
-            "Bearer  extra-space",
-        ] {
-            let Err(error) = extract(Some(&token), Some(header), true).await else {
-                panic!("expected unauthorized");
-            };
-
-            assert_eq!(error.status, StatusCode::UNAUTHORIZED);
-        }
-    }
-
-    #[tokio::test]
-    async fn missing_verifier_is_a_server_configuration_error() {
-        let Err(error) = extract(None, None, false).await else {
-            panic!("expected configuration error");
-        };
-
-        assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
-    }
-
-    #[tokio::test]
-    async fn development_session_cookie_is_accepted_only_with_loopback_cookie_policy() {
-        let token = token(claims());
-
-        for development in [false, true] {
-            let (mut parts, _) = Request::new(()).into_parts();
-            parts.extensions.insert(verifier());
-
-            if development {
-                parts
-                    .extensions
-                    .insert(AuthCookies::for_origin(Some("http://localhost:3000"), true));
-            }
-
-            parts.headers.insert(
-                header::COOKIE,
-                HeaderValue::from_str(&format!("canopy_dev_session={token}")).unwrap(),
-            );
-
-            let result = AuthenticatedSession::from_request_parts(&mut parts, &()).await;
-
-            if development {
-                assert!(result.is_ok());
-            } else {
-                let error = result.err().expect("development cookie must be rejected");
-
-                assert_eq!(error.status, StatusCode::UNAUTHORIZED);
-            }
-        }
+        assert!(
+            ApiPrincipal::from_request_parts(&mut parts, &())
+                .await
+                .is_err()
+        );
     }
 }

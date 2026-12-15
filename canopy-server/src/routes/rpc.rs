@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use super::extractors::session::AuthenticatedSession;
+use super::extractors::session::ApiPrincipal;
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub(super) struct PluginInstance {
@@ -82,26 +82,22 @@ pub fn router(service: Arc<PluginService>) -> Router {
 }
 
 async fn handle_describe(
-    session: AuthenticatedSession,
+    ApiPrincipal(principal): ApiPrincipal,
     State(service): State<Arc<PluginService>>,
     Path(instance_id): Path<PluginInstanceId>,
 ) -> Result<Json<DescribedPluginInstance>, RpcHttpError> {
-    let described = service
-        .describe_instance(session.tenant_id(), session.user_id(), instance_id)
-        .await?;
+    let described = service.describe_instance(&principal, instance_id).await?;
 
     Ok(Json(described.into()))
 }
 
 async fn handle_rpc(
-    session: AuthenticatedSession,
+    ApiPrincipal(principal): ApiPrincipal,
     State(service): State<Arc<PluginService>>,
     Path(instance_id): Path<PluginInstanceId>,
     Json(data): Json<RpcRequest>,
 ) -> Result<RpcResponseBody<Value>, RpcHttpError> {
-    let data = service
-        .execute_rpc(session.tenant_id(), session.user_id(), instance_id, data)
-        .await?;
+    let data = service.execute_rpc(&principal, instance_id, data).await?;
 
     Ok(RpcResponseBody(data))
 }
