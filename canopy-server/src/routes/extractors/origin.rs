@@ -3,7 +3,7 @@ use axum::{
     extract::{FromRef, FromRequestParts},
     http::{StatusCode, header, request::Parts},
 };
-use canopy_services::oauth::PublicOrigin;
+use canopy_services::authn::oauth::PublicOrigin;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestOrigins {

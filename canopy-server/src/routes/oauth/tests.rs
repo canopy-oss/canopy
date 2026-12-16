@@ -6,12 +6,18 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use canopy_api_client::types::{ConsentDecision, ConsentDecisionResponse};
-use canopy_server_repositories::{tenant::MockTenantRepository, users::MockUserRepository};
+use canopy_server_repositories::{
+    api_token::MockApiTokenRepository, tenant::MockTenantRepository, users::MockUserRepository,
+};
 use canopy_server_repositories_seaorm::{
     SeaOrmOAuthRepository, SeaOrmPendingOAuthAuthorizationRepository, connect, migrate,
 };
-use canopy_services::oauth::{
-    AuthorizationServer, MockClientMetadataResolver, OAuthConfig, OAuthConsentService,
+use canopy_services::authn::{
+    api_token::{ApiTokenService, BearerAuthService},
+    oauth::{
+        AuthorizationServer, MockClientMetadataResolver, OAuthConfig, OAuthConsentService,
+        OAuthResourceService,
+    },
 };
 use http_body_util::BodyExt;
 use oauth_as::pkce::code_challenge_s256;
@@ -84,8 +90,18 @@ async fn build_app() -> Router {
 
     let config = OAuthConfig::builder(ORIGIN)
         .resource_scopes(format!("{ORIGIN}/mcp"), ["mcp:access", "mcp:read"])
-        .resource_scopes(format!("{ORIGIN}/api"), ["api:read", "api:write"])
-        .supported_scopes(["mcp:access", "mcp:read", "api:read", "api:write"])
+        .resource_scopes(
+            format!("{ORIGIN}/api"),
+            ["api:read", "api:write", "api:admin:read", "api:admin:write"],
+        )
+        .supported_scopes([
+            "mcp:access",
+            "mcp:read",
+            "api:read",
+            "api:write",
+            "api:admin:read",
+            "api:admin:write",
+        ])
         .default_scope("mcp:access")
         .build();
 
@@ -108,7 +124,7 @@ async fn build_app() -> Router {
     let server = AuthorizationServer::new(config.to_server_config(), oauth_repository);
 
     server
-        .register_client(canopy_services::oauth::cli_client().unwrap())
+        .register_client(canopy_services::authn::oauth::cli_client().unwrap())
         .await
         .unwrap();
 
@@ -118,10 +134,11 @@ async fn build_app() -> Router {
     let mut tenants = MockTenantRepository::new();
 
     users.expect_get().returning(|_, id| {
-        use canopy_server_repositories::users::{Profile, User, UserRole, UserStatus};
+        use canopy_server_repositories::users::{Profile, User, UserKind, UserRole, UserStatus};
 
         Ok(Some(User {
             id,
+            kind: UserKind::Human,
             status: UserStatus::Active,
             role: UserRole::Member,
             revision: 1,
@@ -131,6 +148,8 @@ async fn build_app() -> Router {
                 email_verified: true,
                 avatar_url: None,
             },
+            description: None,
+            created_by: None,
             created_at: chrono::Utc::now(),
             profile_synced_at: chrono::Utc::now(),
         }))
@@ -166,11 +185,18 @@ async fn build_app() -> Router {
         .unwrap(),
     );
 
-    let resources = Arc::new(canopy_services::oauth::OAuthResourceService::new(
+    let resources = Arc::new(OAuthResourceService::new(
         config.clone(),
         server.clone(),
         accounts.clone(),
     ));
+
+    let api_tokens = Arc::new(ApiTokenService::new(
+        Arc::new(MockApiTokenRepository::new()),
+        accounts.clone(),
+    ));
+
+    let bearer = Arc::new(BearerAuthService::new(resources.clone(), api_tokens));
 
     let oauth_consent = Arc::new(OAuthConsentService::new(
         config,
@@ -192,6 +218,7 @@ async fn build_app() -> Router {
             canopy_services::user::UserService::new(users),
         )))
         .layer(Extension(resources))
+        .layer(Extension(bearer))
         .layer(Extension(oauth_consent))
         .layer(Extension(sessions))
         .layer(Extension(AuthCookies::Secure))
@@ -574,4 +601,49 @@ async fn exercise_revocation(everywhere: bool) {
         app.oneshot(profile()).await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn admin_scopes_are_rejected_at_consent_for_members() {
+    let app = build_app().await;
+    let verifier = "admin-scope-member-rejection-verifier-0123456789";
+    let challenge = code_challenge_s256(verifier);
+
+    let authorize = Request::get(format!(
+        "/authorize?response_type=code&client_id=canopy-cli&redirect_uri={}&resource={}&scope=api%3Aadmin%3Aread&state=admin-deny&code_challenge={challenge}&code_challenge_method=S256",
+        urlencoding_minimal(REDIRECT_URI),
+        urlencoding_minimal(&format!("{ORIGIN}/api")),
+    ))
+    .body(Body::empty())
+    .unwrap();
+
+    let response = app.clone().oneshot(authorize).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    let txn = response.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .strip_prefix("/oauth/consent?txn=")
+        .unwrap()
+        .to_owned();
+
+    let binding_cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    let session = cookie(uuid::Uuid::from_u128(2));
+
+    let consent = Request::get(format!("/api/oauth/consent?txn={txn}"))
+        .header(header::COOKIE, format!("{session}; {binding_cookie}"))
+        .body(Body::empty())
+        .unwrap();
+
+    let response = app.oneshot(consent).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }

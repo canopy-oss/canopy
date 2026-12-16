@@ -1,15 +1,17 @@
 use canopy_api_client::{Error, types::ConsentDecision};
-use canopy_protocol::ApiScope;
+use canopy_protocol::{ApiScope, McpScope, Scope};
 use dioxus::prelude::*;
 use uuid::Uuid;
 
 use crate::component::login::LoginForm;
 
 fn scope_description(scope: &str) -> &str {
-    match scope.parse::<ApiScope>() {
-        Ok(ApiScope::Read) => "Read your Canopy data",
-        Ok(ApiScope::Write) => "Make changes on your behalf in Canopy",
-        Err(_) if scope == "mcp:access" => "Access your Canopy workspace and plugins over MCP",
+    match scope.parse::<Scope>() {
+        Ok(Scope::Api(ApiScope::Read)) => "Read your Canopy data",
+        Ok(Scope::Api(ApiScope::Write)) => "Make changes on your behalf in Canopy",
+        Ok(Scope::Api(ApiScope::AdminRead)) => "Read tenant administration settings",
+        Ok(Scope::Api(ApiScope::AdminWrite)) => "Manage tenant administration settings",
+        Ok(Scope::Mcp(McpScope::Access)) => "Access your Canopy workspace and plugins over MCP",
         Err(_) => scope,
     }
 }

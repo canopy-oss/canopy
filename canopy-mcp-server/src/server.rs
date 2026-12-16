@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use canopy_protocol::rpc::RpcRequest;
 use canopy_services::{
+    authn::AuthenticatedPrincipal as CanopyPrincipal,
     bootstrap::BootstrapService,
-    oauth::AuthenticatedOAuthPrincipal,
     rpc::{PluginInstanceId, PluginService},
 };
 use rmcp::{
@@ -49,7 +49,7 @@ impl CanopyMcpServer {
     }
 }
 
-struct AuthenticatedPrincipal(AuthenticatedOAuthPrincipal);
+struct AuthenticatedPrincipal(CanopyPrincipal);
 
 impl FromContextPart<ToolCallContext<'_, CanopyMcpServer>> for AuthenticatedPrincipal {
     fn from_context_part(context: &mut ToolCallContext<CanopyMcpServer>) -> Result<Self, McpError> {
@@ -103,10 +103,7 @@ impl CanopyMcpServer {
         &self,
         AuthenticatedPrincipal(principal): AuthenticatedPrincipal,
     ) -> Result<CallToolResult, McpError> {
-        let result = self
-            .bootstrap
-            .client_bootstrap_info(&principal.into())
-            .await;
+        let result = self.bootstrap.client_bootstrap_info(&principal).await;
 
         McpToolResult::from(result).into_result()
     }
@@ -128,7 +125,7 @@ impl CanopyMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let result = self
             .rpc
-            .describe_instance(&principal.into(), args.instance_id)
+            .describe_instance(&principal, args.instance_id)
             .await;
 
         McpToolResult::from(result).into_result()
@@ -157,7 +154,7 @@ impl CanopyMcpServer {
 
         let result = self
             .rpc
-            .execute_rpc(&principal.into(), args.instance_id, rpc_request)
+            .execute_rpc(&principal, args.instance_id, rpc_request)
             .await;
 
         McpToolResult::from(result).into_result()

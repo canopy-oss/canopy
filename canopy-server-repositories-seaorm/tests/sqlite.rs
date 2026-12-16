@@ -163,3 +163,183 @@ async fn sessions() {
 
     common::suite::sessions(&db).await;
 }
+
+#[tokio::test]
+async fn service_accounts_api_tokens_and_creator_deletion() {
+    use canopy_server_repositories::{
+        api_token::{ApiScope, ApiToken, ApiTokenRepository, McpScope, Scope},
+        tenant::{AuthConfig, NewTenant, TenantRepository},
+        users::{
+            NewServiceAccount, Profile, ServiceAccountPatch, UserKind, UserRepository,
+            UserRepositoryError, UserRole, UserStatus,
+        },
+    };
+    use canopy_server_repositories_seaorm::{
+        SeaOrmApiTokenRepository, SeaOrmTenantRepository, SeaOrmUserRepository,
+    };
+    use chrono::Utc;
+
+    let db = sqlite_db().await;
+    let tenants = SeaOrmTenantRepository::new(db.clone());
+    let users = SeaOrmUserRepository::new(db.clone());
+    let tokens = SeaOrmApiTokenRepository::new(db);
+
+    let tenant = tenants
+        .create(NewTenant {
+            slug: "acme".parse().unwrap(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    let admin = users
+        .create(
+            tenant.id,
+            Profile {
+                display_name: "Admin".into(),
+                email: "admin@acme.test".into(),
+                email_verified: true,
+                avatar_url: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let sa = users
+        .create_service_account(
+            tenant.id,
+            NewServiceAccount {
+                display_name: "CI Bot".into(),
+                description: Some("Runs builds".into()),
+                role: UserRole::Member,
+                created_by: Some(admin.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(sa.kind, UserKind::ServiceAccount);
+    assert_eq!(sa.email(), None);
+    assert_eq!(sa.created_by, Some(admin.id));
+
+    let listed = users.list_service_accounts(tenant.id).await.unwrap();
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, sa.id);
+
+    let unchanged = users
+        .update_service_account(tenant.id, sa.id, ServiceAccountPatch::default())
+        .await
+        .unwrap();
+
+    assert_eq!(unchanged.revision, sa.revision);
+
+    let updated = users
+        .update_service_account(
+            tenant.id,
+            sa.id,
+            ServiceAccountPatch {
+                display_name: Some("Deploy Bot".into()),
+                description: Some(None),
+                role: Some(UserRole::Admin),
+                status: Some(UserStatus::Active),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(updated.revision, sa.revision + 1);
+    assert_eq!(updated.profile.display_name, "Deploy Bot");
+    assert_eq!(updated.description, None);
+    assert_eq!(updated.role, UserRole::Admin);
+
+    let profile_err = users
+        .update_profile(
+            tenant.id,
+            sa.id,
+            Profile {
+                display_name: "Nope".into(),
+                email: "nope@acme.test".into(),
+                email_verified: true,
+                avatar_url: None,
+            },
+        )
+        .await;
+
+    assert!(matches!(profile_err, Err(UserRepositoryError::NotFound)));
+
+    assert!(
+        users
+            .delete_service_account(tenant.id, admin.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let now = Utc::now();
+
+    let created_token = tokens
+        .create(ApiToken {
+            id: Uuid::new_v4().into(),
+            tenant_id: tenant.id,
+            user_id: sa.id,
+            name: "deploy-key".into(),
+            token_prefix: "cnp_12345678".into(),
+            token_hash: vec![1, 2, 3, 4],
+            scopes: vec![Scope::Api(ApiScope::Read), Scope::Mcp(McpScope::Access)],
+            expires_at: None,
+            revoked_at: None,
+            last_used_at: None,
+            created_at: now,
+            created_by: Some(admin.id),
+        })
+        .await
+        .unwrap();
+
+    let found = tokens.find_by_hash(&[1, 2, 3, 4]).await.unwrap().unwrap();
+
+    assert_eq!(found.id, created_token.id);
+    assert_eq!(
+        found.scopes,
+        vec![Scope::Api(ApiScope::Read), Scope::Mcp(McpScope::Access)]
+    );
+
+    tokens
+        .touch_last_used(tenant.id, created_token.id, now)
+        .await
+        .unwrap();
+
+    // Deleting the creator user must succeed and null out `created_by` on both tables.
+    assert!(users.delete(tenant.id, admin.id).await.unwrap().is_some());
+
+    let reloaded_sa = users.get(tenant.id, sa.id).await.unwrap().unwrap();
+
+    assert_eq!(reloaded_sa.created_by, None);
+
+    let reloaded_token = tokens.find_by_hash(&[1, 2, 3, 4]).await.unwrap().unwrap();
+
+    assert_eq!(reloaded_token.created_by, None);
+    assert!(reloaded_token.last_used_at.is_some());
+
+    assert!(
+        tokens
+            .revoke(tenant.id, sa.id, created_token.id, now)
+            .await
+            .unwrap()
+    );
+
+    assert!(
+        !tokens
+            .revoke(tenant.id, sa.id, created_token.id, now)
+            .await
+            .unwrap()
+    );
+
+    let deleted_sa = users
+        .delete_service_account(tenant.id, sa.id)
+        .await
+        .unwrap();
+
+    assert!(deleted_sa.is_some());
+    assert!(tokens.find_by_hash(&[1, 2, 3, 4]).await.unwrap().is_none());
+}

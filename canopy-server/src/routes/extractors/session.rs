@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{marker::PhantomData, ops::Deref, sync::Arc};
 
 use crate::routes::{ApiError, auth::cookies::AuthCookies};
 use axum::{
@@ -8,8 +8,9 @@ use axum::{
 use axum_extra::extract::cookie::CookieJar;
 use canopy_server_repositories::{session::Session, tenant::TenantId, users::UserId};
 use canopy_services::{
+    authn::api_token::{BearerAuthError, BearerAuthService},
+    authn::oauth::ApiScope,
     authn::{AuthenticatedPrincipal, SessionService},
-    oauth::{ApiScope, OAuthResourceError, OAuthResourceService},
 };
 
 pub(crate) struct AuthenticatedSession(Session);
@@ -75,25 +76,65 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
     }
 }
 
-pub(crate) struct ApiPrincipal(pub AuthenticatedPrincipal);
+pub(crate) trait RequiredApiScope: Send + Sync {
+    const SCOPE: ApiScope;
+}
 
-impl<S: Send + Sync> FromRequestParts<S> for ApiPrincipal {
+pub(crate) struct ApiRead;
+pub(crate) struct ApiWrite;
+pub(crate) struct ApiAdminRead;
+pub(crate) struct ApiAdminWrite;
+
+impl RequiredApiScope for ApiRead {
+    const SCOPE: ApiScope = ApiScope::Read;
+}
+
+impl RequiredApiScope for ApiWrite {
+    const SCOPE: ApiScope = ApiScope::Write;
+}
+
+impl RequiredApiScope for ApiAdminRead {
+    const SCOPE: ApiScope = ApiScope::AdminRead;
+}
+
+impl RequiredApiScope for ApiAdminWrite {
+    const SCOPE: ApiScope = ApiScope::AdminWrite;
+}
+
+pub(crate) struct ApiPrincipal<R: RequiredApiScope> {
+    principal: AuthenticatedPrincipal,
+    _scope: PhantomData<R>,
+}
+
+impl<R: RequiredApiScope> ApiPrincipal<R> {
+    fn new(principal: AuthenticatedPrincipal) -> Self {
+        Self {
+            principal,
+            _scope: PhantomData,
+        }
+    }
+}
+
+impl<R: RequiredApiScope> Deref for ApiPrincipal<R> {
+    type Target = AuthenticatedPrincipal;
+
+    fn deref(&self) -> &Self::Target {
+        &self.principal
+    }
+}
+
+impl<S: Send + Sync, R: RequiredApiScope> FromRequestParts<S> for ApiPrincipal<R> {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
-        let scope = if parts.method.is_safe() {
-            ApiScope::Read
-        } else {
-            ApiScope::Write
-        };
-
-        let resource_service = parts.extensions.get::<Arc<OAuthResourceService>>().cloned();
+        let scope = R::SCOPE;
+        let bearer_service = parts.extensions.get::<Arc<BearerAuthService>>().cloned();
         let mut headers = parts.headers.get_all(header::AUTHORIZATION).iter();
 
         let Some(value) = headers.next() else {
             return match AuthenticatedSession::from_request_parts(parts, state).await {
-                Ok(session) => Ok(Self(session.principal())),
-                Err(error) => Err(match resource_service.as_deref() {
+                Ok(session) => Ok(Self::new(session.principal())),
+                Err(error) => Err(match bearer_service.as_deref() {
                     Some(service) => {
                         error.with_www_authenticate(bearer_challenge(service, None, scope))
                     }
@@ -102,7 +143,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ApiPrincipal {
             };
         };
 
-        let service = resource_service.as_deref().ok_or_else(unauthorized)?;
+        let service = bearer_service.as_deref().ok_or_else(unauthorized)?;
 
         let Some((scheme, token)) = value.to_str().ok().and_then(|v| v.split_once(' ')) else {
             return Err(unauthorized().with_www_authenticate(bearer_challenge(
@@ -127,11 +168,11 @@ impl<S: Send + Sync> FromRequestParts<S> for ApiPrincipal {
         service
             .authenticate_api(token, scope)
             .await
-            .map(Self)
+            .map(Self::new)
             .map_err(|error| match error {
-                OAuthResourceError::InvalidToken => unauthorized()
+                BearerAuthError::InvalidToken => unauthorized()
                     .with_www_authenticate(bearer_challenge(service, Some("invalid_token"), scope)),
-                OAuthResourceError::InsufficientScope => {
+                BearerAuthError::InsufficientScope => {
                     ApiError::new(StatusCode::FORBIDDEN, "Insufficient scope")
                         .with_www_authenticate(bearer_challenge(
                             service,
@@ -139,16 +180,12 @@ impl<S: Send + Sync> FromRequestParts<S> for ApiPrincipal {
                             scope,
                         ))
                 }
-                OAuthResourceError::Internal(_) => ApiError::unavailable(),
+                BearerAuthError::Internal(_) => ApiError::unavailable(),
             })
     }
 }
 
-fn bearer_challenge(
-    service: &OAuthResourceService,
-    error: Option<&str>,
-    scope: ApiScope,
-) -> String {
+fn bearer_challenge(service: &BearerAuthService, error: Option<&str>, scope: ApiScope) -> String {
     let metadata_url = service.api_resource_metadata_url();
     let scope = scope.as_str();
 
@@ -169,10 +206,12 @@ fn unauthorized() -> ApiError {
 #[cfg(test)]
 pub(in crate::routes) mod tests {
     use canopy_server_repositories::{
+        api_token::MockApiTokenRepository,
         session::MockSessionRepository,
         tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
         users::{MockUserRepository, Profile, User, UserRole, UserStatus},
     };
+    use canopy_services::authn::{AccountVerifier, api_token::ApiTokenService};
     use chrono::{Duration, Utc};
     use uuid::Uuid;
 
@@ -216,6 +255,7 @@ pub(in crate::routes) mod tests {
 
             Ok(Some(User {
                 id,
+                kind: canopy_server_repositories::users::UserKind::Human,
                 status: UserStatus::Active,
                 role: UserRole::Member,
                 revision: 1,
@@ -225,6 +265,8 @@ pub(in crate::routes) mod tests {
                     email_verified: true,
                     avatar_url: None,
                 },
+                description: None,
+                created_by: None,
                 created_at: now,
                 profile_synced_at: now,
             }))
@@ -269,7 +311,7 @@ pub(in crate::routes) mod tests {
             .into_parts();
 
         assert!(
-            ApiPrincipal::from_request_parts(&mut parts, &())
+            ApiPrincipal::<ApiRead>::from_request_parts(&mut parts, &())
                 .await
                 .is_ok()
         );
@@ -285,7 +327,7 @@ pub(in crate::routes) mod tests {
         );
 
         assert!(
-            ApiPrincipal::from_request_parts(&mut parts, &())
+            ApiPrincipal::<ApiRead>::from_request_parts(&mut parts, &())
                 .await
                 .is_err()
         );
@@ -294,7 +336,7 @@ pub(in crate::routes) mod tests {
     #[tokio::test]
     async fn api_bearer_errors_include_rfc_www_authenticate_challenges() {
         use axum::response::IntoResponse;
-        use canopy_services::oauth::{
+        use canopy_services::authn::oauth::{
             CanopyOAuthSubject, MockOAuthServer, OAuthConfig, OAuthResourceService,
         };
         use oauth_as::{ClientId, IssuedToken, ScopeSet};
@@ -302,6 +344,7 @@ pub(in crate::routes) mod tests {
 
         let issuer = "https://canopy.example.com";
         let api_resource = format!("{issuer}/api");
+
         let config = OAuthConfig::builder(issuer)
             .resource_scopes(&api_resource, ["api:read", "api:write"])
             .build();
@@ -316,7 +359,9 @@ pub(in crate::routes) mod tests {
 
             let subject =
                 CanopyOAuthSubject::new(Uuid::from_u128(1).into(), Uuid::from_u128(2).into());
+
             let now = SystemTime::now();
+
             let mut issued = IssuedToken::new(
                 token,
                 ClientId::new("canopy-cli"),
@@ -325,6 +370,7 @@ pub(in crate::routes) mod tests {
                 now + std::time::Duration::from_secs(600),
                 now,
             );
+
             issued.resource = vec![resource_clone.clone()];
 
             Ok(Some(Arc::new(issued)))
@@ -337,6 +383,7 @@ pub(in crate::routes) mod tests {
 
             Ok(Some(User {
                 id,
+                kind: canopy_server_repositories::users::UserKind::Human,
                 status: UserStatus::Active,
                 role: UserRole::Member,
                 revision: 1,
@@ -346,6 +393,8 @@ pub(in crate::routes) mod tests {
                     email_verified: true,
                     avatar_url: None,
                 },
+                description: None,
+                created_by: None,
                 created_at: now,
                 profile_synced_at: now,
             }))
@@ -368,21 +417,30 @@ pub(in crate::routes) mod tests {
             }))
         });
 
+        let accounts = AccountVerifier::new(Arc::new(users), Arc::new(tenants));
+
         let resource_service = Arc::new(OAuthResourceService::new(
             config,
             Arc::new(server),
-            canopy_services::authn::AccountVerifier::new(Arc::new(users), Arc::new(tenants)),
+            accounts.clone(),
         ));
+
+        let api_tokens = Arc::new(ApiTokenService::new(
+            Arc::new(MockApiTokenRepository::new()),
+            accounts,
+        ));
+
+        let bearer_service = Arc::new(BearerAuthService::new(resource_service, api_tokens));
 
         let (mut parts, _) = axum::http::Request::builder()
             .method("GET")
             .header(header::AUTHORIZATION, "Bearer invalid")
-            .extension(resource_service.clone())
+            .extension(bearer_service.clone())
             .body(())
             .unwrap()
             .into_parts();
 
-        let err = ApiPrincipal::from_request_parts(&mut parts, &())
+        let err = ApiPrincipal::<ApiRead>::from_request_parts(&mut parts, &())
             .await
             .err()
             .unwrap()
@@ -393,23 +451,25 @@ pub(in crate::routes) mod tests {
         let challenge = err.headers()[header::WWW_AUTHENTICATE].to_str().unwrap();
 
         assert!(challenge.contains("error=\"invalid_token\""), "{challenge}");
+
         assert!(
             challenge.contains(
                 "resource_metadata=\"https://canopy.example.com/.well-known/oauth-protected-resource/api\""
             ),
             "{challenge}"
         );
+
         assert!(challenge.contains("scope=\"api:read\""), "{challenge}");
 
         let (mut parts, _) = axum::http::Request::builder()
             .method("POST")
             .header(header::AUTHORIZATION, "Bearer read-only-token")
-            .extension(resource_service)
+            .extension(bearer_service.clone())
             .body(())
             .unwrap()
             .into_parts();
 
-        let err = ApiPrincipal::from_request_parts(&mut parts, &())
+        let err = ApiPrincipal::<ApiWrite>::from_request_parts(&mut parts, &())
             .await
             .err()
             .unwrap()
@@ -423,6 +483,35 @@ pub(in crate::routes) mod tests {
             challenge.contains("error=\"insufficient_scope\""),
             "{challenge}"
         );
+
         assert!(challenge.contains("scope=\"api:write\""), "{challenge}");
+
+        let (mut parts, _) = axum::http::Request::builder()
+            .method("GET")
+            .header(header::AUTHORIZATION, "Bearer read-only-token")
+            .extension(bearer_service)
+            .body(())
+            .unwrap()
+            .into_parts();
+
+        let err = ApiPrincipal::<ApiAdminRead>::from_request_parts(&mut parts, &())
+            .await
+            .err()
+            .unwrap()
+            .into_response();
+
+        assert_eq!(err.status(), StatusCode::FORBIDDEN);
+
+        let challenge = err.headers()[header::WWW_AUTHENTICATE].to_str().unwrap();
+
+        assert!(
+            challenge.contains("error=\"insufficient_scope\""),
+            "{challenge}"
+        );
+
+        assert!(
+            challenge.contains("scope=\"api:admin:read\""),
+            "{challenge}"
+        );
     }
 }

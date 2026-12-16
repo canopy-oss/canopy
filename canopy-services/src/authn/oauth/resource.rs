@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use canopy_protocol::McpScope;
+use canopy_server_repositories::users::UserKind;
 use oauth_as::{ClientId, ProtectedResourceConfig, ProtectedResourceMetadata, ScopeSet};
 
 use crate::authn::{AccountVerifier, AccountVerifierError};
@@ -87,6 +89,17 @@ impl OAuthResourceService {
             .map(Into::into)
     }
 
+    pub async fn authenticate_mcp(
+        &self,
+        token: &str,
+    ) -> Result<crate::authn::AuthenticatedPrincipal, OAuthResourceError> {
+        let resource = format!("{}/mcp", self.issuer());
+
+        self.authenticate_bearer(token, &resource, &[McpScope::Access.as_str()])
+            .await
+            .map(Into::into)
+    }
+
     pub fn issuer(&self) -> &str {
         &self.config.issuer
     }
@@ -152,10 +165,15 @@ impl OAuthResourceService {
             .parse()
             .map_err(|_| OAuthResourceError::InvalidToken)?;
 
-        self.accounts
+        let account = self
+            .accounts
             .verify(subject.tenant_id, subject.user_id)
             .await?
             .ok_or(OAuthResourceError::InvalidToken)?;
+
+        if account.user.kind != UserKind::Human {
+            return Err(OAuthResourceError::InvalidToken);
+        }
 
         if !required_scopes
             .iter()
@@ -191,7 +209,7 @@ mod tests {
     use oauth_as::{ClientId, IssuedToken, ScopeSet};
     use uuid::Uuid;
 
-    use crate::oauth::MockOAuthServer;
+    use crate::authn::oauth::MockOAuthServer;
 
     use super::*;
 
@@ -230,6 +248,7 @@ mod tests {
 
         User {
             id: user_id(),
+            kind: canopy_server_repositories::users::UserKind::Human,
             status,
             role: UserRole::Member,
             revision: 1,
@@ -239,6 +258,8 @@ mod tests {
                 email_verified: true,
                 avatar_url: None,
             },
+            description: None,
+            created_by: None,
             created_at: now,
             profile_synced_at: now,
         }

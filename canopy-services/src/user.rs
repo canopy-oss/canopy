@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use canopy_server_repositories::users::{
-    User, UserId, UserRepository, UserRepositoryError, UserStatus,
+    User, UserId, UserKind, UserRepository, UserRepositoryError, UserStatus,
 };
 
 pub use canopy_server_repositories::users::UserRole;
@@ -12,20 +12,24 @@ mod tests;
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UserProfile {
     pub user_id: UserId,
+    pub kind: UserKind,
     pub role: UserRole,
     pub display_name: String,
-    pub email: String,
+    pub email: Option<String>,
     pub email_verified: bool,
     pub avatar_url: Option<String>,
 }
 
 impl From<User> for UserProfile {
     fn from(user: User) -> Self {
+        let email = user.email().map(str::to_owned);
+
         Self {
             user_id: user.id,
+            kind: user.kind,
             role: user.role,
             display_name: user.profile.display_name,
-            email: user.profile.email,
+            email,
             email_verified: user.profile.email_verified,
             avatar_url: user.profile.avatar_url,
         }

@@ -118,7 +118,7 @@ async fn profile_selection_and_independent_logins() {
     oauth
         .expect_authorize()
         .times(2)
-        .returning(|_, _| Ok(credentials("private")));
+        .returning(|_, _, _| Ok(credentials("private")));
 
     store.expect_save().times(2).returning(|_, _, _| Ok(()));
 
@@ -127,12 +127,12 @@ async fn profile_selection_and_independent_logins() {
     assert!(service.profiles().unwrap().profiles.is_empty());
     assert!(!path.exists());
 
-    service.login(None, &server, true).await.unwrap();
+    service.login(None, &server, true, false).await.unwrap();
 
     let alternate: ProfileName = "other".parse().unwrap();
 
     service
-        .login(Some(alternate.clone()), &server, true)
+        .login(Some(alternate.clone()), &server, true, false)
         .await
         .unwrap();
 

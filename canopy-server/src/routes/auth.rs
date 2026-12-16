@@ -105,7 +105,7 @@ async fn logout(
     )
 )]
 async fn logout_everywhere(
-    Extension(oauth): Extension<Arc<canopy_services::oauth::OAuthConsentService>>,
+    Extension(oauth): Extension<Arc<canopy_services::authn::oauth::OAuthConsentService>>,
     _: VerifiedOrigin,
     session: super::extractors::session::AuthenticatedSession,
     Extension(sessions): Extension<Arc<canopy_services::authn::SessionService>>,

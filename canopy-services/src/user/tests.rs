@@ -8,6 +8,7 @@ use super::*;
 fn user() -> User {
     User {
         id: Uuid::from_u128(2).into(),
+        kind: UserKind::Human,
         status: UserStatus::Active,
         role: UserRole::Member,
         revision: 7,
@@ -17,6 +18,8 @@ fn user() -> User {
             email_verified: true,
             avatar_url: None,
         },
+        description: None,
+        created_by: None,
         created_at: Utc::now(),
         profile_synced_at: Utc::now(),
     }
@@ -47,9 +50,10 @@ async fn reads_only_the_requested_user_within_the_verified_tenant() {
         profile,
         UserProfile {
             user_id: user().id,
+            kind: UserKind::Human,
             role: user().role,
             display_name: "Alice".into(),
-            email: "alice@example.com".into(),
+            email: Some("alice@example.com".into()),
             email_verified: true,
             avatar_url: None
         }

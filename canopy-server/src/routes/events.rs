@@ -4,21 +4,25 @@ use std::sync::Arc;
 
 use axum::{
     Router,
-    extract::{FromRef, State, ws::WebSocketUpgrade},
+    extract::{FromRef, FromRequestParts, State, ws::WebSocketUpgrade},
+    http::request::Parts,
     response::Response,
     routing::any,
 };
-use canopy_services::events::EventService;
+use canopy_services::{authn::AuthenticationContext, events::EventService};
 
 use super::{
     ApiError,
     extractors::{
         origin::{RequestOrigins, VerifiedOrigin},
-        session::AuthenticatedSession,
+        session::{ApiPrincipal, ApiRead},
     },
 };
 
 mod websocket;
+
+#[cfg(test)]
+mod tests;
 
 use websocket::{WebSocketTransport, WebSocketTransportConfig};
 
@@ -53,15 +57,33 @@ pub fn router(service: Arc<EventService>, origins: RequestOrigins) -> Router {
         .with_state(EventsState { service, origins })
 }
 
+/// Authenticated event socket caller. Cookie sessions must also present a permitted `Origin`;
+/// bearer credentials cannot be attached by cross-site browser requests.
+struct EventsPrincipal(ApiPrincipal<ApiRead>);
+
+impl FromRequestParts<EventsState> for EventsPrincipal {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &EventsState) -> Result<Self, ApiError> {
+        let principal = ApiPrincipal::<ApiRead>::from_request_parts(parts, state).await?;
+
+        if matches!(
+            principal.authentication,
+            AuthenticationContext::Session { .. }
+        ) {
+            VerifiedOrigin::from_request_parts(parts, state).await?;
+        }
+
+        Ok(Self(principal))
+    }
+}
+
 /// Upgrades an authenticated request to an event WebSocket.
 async fn events(
     State(service): State<Arc<EventService>>,
-    session: AuthenticatedSession,
-    _origin: VerifiedOrigin,
+    EventsPrincipal(principal): EventsPrincipal,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let principal = session.principal();
-
     Ok(ws
         .max_frame_size(MAX_FRAME_BYTES)
         .max_message_size(MAX_FRAME_BYTES)

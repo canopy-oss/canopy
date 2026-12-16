@@ -1,6 +1,7 @@
 mod m20261212_000001_initial;
 mod m20261213_000002_oauth;
 mod m20261215_000003_sessions;
+mod m20261216_000004_service_accounts_and_api_tokens;
 
 use anyhow::{Result, ensure};
 use sea_orm::DatabaseConnection;
@@ -14,6 +15,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261212_000001_initial::Migration),
             Box::new(m20261213_000002_oauth::Migration),
             Box::new(m20261215_000003_sessions::Migration),
+            Box::new(m20261216_000004_service_accounts_and_api_tokens::Migration),
         ]
     }
 }

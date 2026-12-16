@@ -17,6 +17,7 @@ pub(super) fn active_users() -> Arc<MockUserRepository> {
 
         Ok(Some(User {
             id,
+            kind: canopy_server_repositories::users::UserKind::Human,
             status: UserStatus::Active,
             role: UserRole::Member,
             revision: 1,
@@ -26,6 +27,8 @@ pub(super) fn active_users() -> Arc<MockUserRepository> {
                 email_verified: true,
                 avatar_url: None,
             },
+            description: None,
+            created_by: None,
             created_at: now,
             profile_synced_at: now,
         }))

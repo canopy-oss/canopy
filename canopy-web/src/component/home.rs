@@ -31,7 +31,9 @@ pub fn Home() -> Element {
                     strong { "Canopy" }
                     span { "Tenant: {tenant.slug}" }
                     span { "Signed in as {user.display_name}" }
-                    span { style: "color:#657084;", "({user.email})" }
+                    if let Some(email) = &user.email {
+                        span { style: "color:#657084;", "({email})" }
+                    }
                 }
                 CanopyHost {
                     root_plugin: session.root_plugin.clone(),

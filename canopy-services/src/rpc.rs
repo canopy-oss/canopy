@@ -226,7 +226,9 @@ impl From<PluginRepositoryError> for PluginServiceError {
 impl From<AuthorizationError> for PluginServiceError {
     fn from(value: AuthorizationError) -> Self {
         match value {
-            AuthorizationError::Forbidden => Self::PluginInstanceNotFound,
+            AuthorizationError::Forbidden | AuthorizationError::InsufficientScope(_) => {
+                Self::PluginInstanceNotFound
+            }
             AuthorizationError::Internal(error) => Self::InternalEngineError(error),
         }
     }
@@ -308,11 +310,8 @@ impl PluginService {
         principal: &crate::authn::AuthenticatedPrincipal,
         instance_id: PluginInstanceId,
     ) -> Result<DescribedPluginInstance, PluginServiceError> {
-        let tenant_id = principal.tenant_id;
-        let user_id = principal.user_id;
-
         let instance = self
-            .load_authorized_instance(tenant_id, user_id, instance_id)
+            .load_authorized_instance(principal, instance_id)
             .await?;
 
         let manifest = self.describe_plugin(&instance.identity).await?;
@@ -357,7 +356,7 @@ impl PluginService {
         args.validate(self.config.max_payload_bytes)?;
 
         let instance = self
-            .load_authorized_instance(tenant_id, user_id, instance_id)
+            .load_authorized_instance(principal, instance_id)
             .await?;
 
         let mut transaction = self.plugins.begin_transaction(tenant_id, user_id).await?;
@@ -460,20 +459,15 @@ impl PluginService {
 
     async fn load_authorized_instance(
         &self,
-        tenant_id: TenantId,
-        user_id: UserId,
+        principal: &crate::authn::AuthenticatedPrincipal,
         instance_id: PluginInstanceId,
     ) -> Result<PluginInstance, PluginServiceError> {
         self.authorization
-            .authorize(
-                tenant_id,
-                user_id,
-                &AccessRequirement::PluginInstance(instance_id),
-            )
+            .authorize(principal, &AccessRequirement::PluginInstance(instance_id))
             .await?;
 
         self.plugins
-            .get_instance(tenant_id, instance_id)
+            .get_instance(principal.tenant_id, instance_id)
             .await?
             .ok_or(PluginServiceError::PluginInstanceNotFound)
     }

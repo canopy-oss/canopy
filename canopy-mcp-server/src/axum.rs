@@ -11,8 +11,10 @@ use axum::{
     routing::get,
 };
 use canopy_services::{
+    authn::AuthenticatedPrincipal,
+    authn::api_token::{BearerAuthError, BearerAuthService},
+    authn::oauth::PublicOrigin,
     bootstrap::BootstrapService,
-    oauth::{AuthenticatedOAuthPrincipal, OAuthResourceError, OAuthResourceService, PublicOrigin},
     rpc::PluginService,
 };
 use rmcp::{
@@ -28,7 +30,7 @@ use crate::{CanopyMcpServer, PrincipalExtractor};
 const HEADER_MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
 const REQUIRED_MCP_SCOPE: &str = "mcp:access";
 
-/// Extracts [`AuthenticatedOAuthPrincipal`] from MCP extensions or Axum HTTP request [`Parts`].
+/// Extracts [`AuthenticatedPrincipal`] from MCP extensions or Axum HTTP request [`Parts`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AxumPrincipalExtractor;
 
@@ -36,28 +38,27 @@ impl PrincipalExtractor for AxumPrincipalExtractor {
     fn extract<'a>(
         &self,
         context: &'a RequestContext<RoleServer>,
-    ) -> Option<&'a AuthenticatedOAuthPrincipal> {
-        if let Some(principal) = context.extensions.get::<AuthenticatedOAuthPrincipal>() {
+    ) -> Option<&'a AuthenticatedPrincipal> {
+        if let Some(principal) = context.extensions.get::<AuthenticatedPrincipal>() {
             return Some(principal);
         }
 
         context
             .extensions
             .get::<Parts>()
-            .and_then(|parts| parts.extensions.get::<AuthenticatedOAuthPrincipal>())
+            .and_then(|parts| parts.extensions.get::<AuthenticatedPrincipal>())
     }
 }
 
 #[derive(Clone)]
 struct McpMiddlewareState {
-    oauth: Arc<OAuthResourceService>,
-    mcp_resource: String,
+    bearer: Arc<BearerAuthService>,
     public_origin: Option<PublicOrigin>,
 }
 
 #[derive(Clone)]
 struct MetadataState {
-    oauth: Arc<OAuthResourceService>,
+    bearer: Arc<BearerAuthService>,
     mcp_resource: String,
 }
 
@@ -66,7 +67,7 @@ fn mcp_resource_uri(issuer: &str) -> String {
 }
 
 async fn protected_resource_metadata(State(state): State<MetadataState>) -> Response {
-    match state.oauth.resource_metadata(&state.mcp_resource) {
+    match state.bearer.resource_metadata(&state.mcp_resource) {
         Some(metadata) => Json(metadata).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
@@ -74,7 +75,7 @@ async fn protected_resource_metadata(State(state): State<MetadataState>) -> Resp
 
 /// Builds the `/mcp` Streamable HTTP router and its RFC 9728 protected resource metadata endpoints.
 pub fn router(
-    oauth: Arc<OAuthResourceService>,
+    bearer: Arc<BearerAuthService>,
     bootstrap: Arc<BootstrapService>,
     rpc: Arc<PluginService>,
     public_origin: Option<PublicOrigin>,
@@ -90,7 +91,7 @@ pub fn router(
 
     let host_origin = public_origin
         .clone()
-        .or_else(|| oauth.issuer().parse::<PublicOrigin>().ok());
+        .or_else(|| bearer.issuer().parse::<PublicOrigin>().ok());
 
     if let Some(origin) = host_origin {
         let authority = origin.authority().to_owned();
@@ -114,11 +115,10 @@ pub fn router(
         config,
     );
 
-    let mcp_resource = mcp_resource_uri(oauth.issuer());
+    let mcp_resource = mcp_resource_uri(bearer.issuer());
 
     let middleware_state = McpMiddlewareState {
-        oauth: oauth.clone(),
-        mcp_resource: mcp_resource.clone(),
+        bearer: bearer.clone(),
         public_origin,
     };
 
@@ -130,11 +130,10 @@ pub fn router(
                 require_mcp_origin_and_oauth,
             ));
 
-    let (root_well_known, resource_well_known) =
-        OAuthResourceService::well_known_paths(&mcp_resource);
+    let (root_well_known, resource_well_known) = BearerAuthService::well_known_paths(&mcp_resource);
 
     let metadata_state = MetadataState {
-        oauth,
+        bearer,
         mcp_resource,
     };
 
@@ -174,36 +173,32 @@ async fn require_mcp_origin_and_oauth(
 
     let Some(token) = extract_bearer_token(request.headers()) else {
         return bearer_challenge_response(
-            state.oauth.as_ref(),
+            state.bearer.as_ref(),
             StatusCode::UNAUTHORIZED,
             None,
             "Authentication is required",
         );
     };
 
-    let principal = match state
-        .oauth
-        .authenticate_bearer(token, &state.mcp_resource, &[REQUIRED_MCP_SCOPE])
-        .await
-    {
+    let principal = match state.bearer.authenticate_mcp(token).await {
         Ok(principal) => principal,
-        Err(OAuthResourceError::InvalidToken) => {
+        Err(BearerAuthError::InvalidToken) => {
             return bearer_challenge_response(
-                state.oauth.as_ref(),
+                state.bearer.as_ref(),
                 StatusCode::UNAUTHORIZED,
                 Some("invalid_token"),
                 "Access token is invalid or expired",
             );
         }
-        Err(OAuthResourceError::InsufficientScope) => {
+        Err(BearerAuthError::InsufficientScope) => {
             return bearer_challenge_response(
-                state.oauth.as_ref(),
+                state.bearer.as_ref(),
                 StatusCode::FORBIDDEN,
                 Some("insufficient_scope"),
                 "Access token lacks required scope",
             );
         }
-        Err(OAuthResourceError::Internal(error)) => {
+        Err(BearerAuthError::Internal(error)) => {
             tracing::error!(%error, "MCP bearer authentication failed");
 
             return (
@@ -258,12 +253,12 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn bearer_challenge_response(
-    oauth: &OAuthResourceService,
+    bearer: &BearerAuthService,
     status: StatusCode,
     error: Option<&str>,
     message: &'static str,
 ) -> Response {
-    let metadata_url = oauth.resource_metadata_url();
+    let metadata_url = bearer.resource_metadata_url();
 
     let challenge = match error {
         Some(code) => format!(

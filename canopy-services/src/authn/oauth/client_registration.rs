@@ -36,7 +36,7 @@ mod tests {
 
         assert_eq!(
             client.allowed_scopes,
-            ScopeSet::parse("api:read api:write").unwrap()
+            ScopeSet::parse("api:read api:write api:admin:read api:admin:write").unwrap()
         );
 
         assert_eq!(client.default_scopes, ScopeSet::parse("api:read").unwrap());

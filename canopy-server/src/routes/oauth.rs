@@ -17,7 +17,7 @@ use {
         WithRejection,
         cookie::{Cookie, CookieJar, SameSite},
     },
-    canopy_services::oauth::{
+    canopy_services::authn::oauth::{
         AuthorizationServer, CanopyAuthorizationRequest, CanopyOAuthSubject, OAuthConsentError,
         OAuthConsentService, Storage,
     },
@@ -49,8 +49,8 @@ struct ConsentDetails {
     user_email: String,
 }
 
-impl From<canopy_services::oauth::ConsentDetails> for ConsentDetails {
-    fn from(value: canopy_services::oauth::ConsentDetails) -> Self {
+impl From<canopy_services::authn::oauth::ConsentDetails> for ConsentDetails {
+    fn from(value: canopy_services::authn::oauth::ConsentDetails) -> Self {
         Self {
             transaction_id: value.transaction_id,
             client_id: value.client_id,
@@ -81,8 +81,10 @@ struct ConsentDecisionResponse {
     redirect_url: Option<String>,
 }
 
-impl From<Option<canopy_services::oauth::AuthorizationRedirect>> for ConsentDecisionResponse {
-    fn from(value: Option<canopy_services::oauth::AuthorizationRedirect>) -> Self {
+impl From<Option<canopy_services::authn::oauth::AuthorizationRedirect>>
+    for ConsentDecisionResponse
+{
+    fn from(value: Option<canopy_services::authn::oauth::AuthorizationRedirect>) -> Self {
         Self {
             redirect_url: value.map(|redirect| redirect.location),
         }
@@ -313,6 +315,10 @@ impl From<OAuthConsentError> for ApiError {
             OAuthConsentError::AccountUnavailable => {
                 (StatusCode::FORBIDDEN, "Account is not active")
             }
+            OAuthConsentError::ForbiddenScope => (
+                StatusCode::FORBIDDEN,
+                "Tenant management role required for requested scopes",
+            ),
             _ => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Unable to process authorization request",
@@ -363,7 +369,7 @@ async fn handle_oauth_as<S: Storage + Send + Sync + 'static>(
 }
 
 pub(crate) async fn api_metadata(
-    Extension(service): Extension<Arc<canopy_services::oauth::OAuthResourceService>>,
+    Extension(service): Extension<Arc<canopy_services::authn::oauth::OAuthResourceService>>,
 ) -> impl IntoResponse {
     Json(service.resource_metadata(&format!("{}/api", service.issuer())))
 }

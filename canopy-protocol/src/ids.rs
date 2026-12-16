@@ -43,3 +43,4 @@ uuid_id!(TenantId);
 uuid_id!(UserId);
 uuid_id!(GroupId);
 uuid_id!(PluginInstanceId);
+uuid_id!(ApiTokenId);

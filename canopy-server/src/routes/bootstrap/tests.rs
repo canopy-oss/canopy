@@ -37,6 +37,7 @@ fn app(root: Option<PluginInstanceId>) -> Router {
 
         Ok(Some(User {
             id,
+            kind: canopy_server_repositories::users::UserKind::Human,
             status: UserStatus::Active,
             role: canopy_server_repositories::users::UserRole::Owner,
             revision: 1,
@@ -46,6 +47,8 @@ fn app(root: Option<PluginInstanceId>) -> Router {
                 email_verified: true,
                 avatar_url: None,
             },
+            description: None,
+            created_by: None,
             created_at: Default::default(),
             profile_synced_at: Default::default(),
         }))

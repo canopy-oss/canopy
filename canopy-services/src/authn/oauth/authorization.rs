@@ -6,8 +6,10 @@ use aws_lc_rs::{
     rand::fill,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use canopy_server_repositories::oauth::{
-    OAuthRepositoryError, PendingOAuthAuthorization, PendingOAuthAuthorizationRepository,
+use canopy_protocol::Scope;
+use canopy_server_repositories::{
+    oauth::{OAuthRepositoryError, PendingOAuthAuthorization, PendingOAuthAuthorizationRepository},
+    users::{UserKind, UserRole},
 };
 use chrono::{DateTime, Duration, Utc};
 use oauth_as::{ConsentRecord, ErrorResponse};
@@ -40,6 +42,8 @@ pub enum OAuthConsentError {
     SessionChanged,
     #[error("user is inactive or tenant is disabled")]
     AccountUnavailable,
+    #[error("tenant management role required for requested scopes")]
+    ForbiddenScope,
     #[error("internal OAuth error: {0}")]
     Internal(#[source] anyhow::Error),
 }
@@ -220,6 +224,8 @@ impl OAuthConsentService {
 
         let ActiveAccount { tenant, user } = self.verify_account(subject).await?;
 
+        validate_role_for_scopes(user.role, &pending.scopes)?;
+
         self.pending_repository
             .bind_pending_authorization_account(
                 transaction_id,
@@ -280,7 +286,9 @@ impl OAuthConsentService {
             .await?
             .ok_or(OAuthConsentError::InvalidTransaction)?;
 
-        self.verify_account(subject).await?;
+        let ActiveAccount { user, .. } = self.verify_account(subject).await?;
+
+        validate_role_for_scopes(user.role, &consumed.scopes)?;
 
         let validated = CanopyAuthorizationRequest::from(consumed)
             .validate(&self.config, self.server.as_ref())
@@ -370,10 +378,17 @@ impl OAuthConsentService {
         &self,
         subject: CanopyOAuthSubject,
     ) -> Result<ActiveAccount, OAuthConsentError> {
-        self.accounts
+        let account = self
+            .accounts
             .verify(subject.tenant_id, subject.user_id)
             .await?
-            .ok_or(OAuthConsentError::AccountUnavailable)
+            .ok_or(OAuthConsentError::AccountUnavailable)?;
+
+        if account.user.kind != UserKind::Human {
+            return Err(OAuthConsentError::AccountUnavailable);
+        }
+
+        Ok(account)
     }
 }
 
@@ -405,6 +420,20 @@ fn generate_secret() -> String {
 
 fn sha256_hex(value: &str) -> String {
     hex::encode(digest(&SHA256, value.as_bytes()))
+}
+
+fn validate_role_for_scopes(role: UserRole, scopes: &[String]) -> Result<(), OAuthConsentError> {
+    let requires_manager = scopes.iter().any(|scope| {
+        scope
+            .parse::<Scope>()
+            .is_ok_and(Scope::requires_management_role)
+    });
+
+    if requires_manager && !matches!(role, UserRole::Admin | UserRole::Owner) {
+        return Err(OAuthConsentError::ForbiddenScope);
+    }
+
+    Ok(())
 }
 
 fn validate_pending(

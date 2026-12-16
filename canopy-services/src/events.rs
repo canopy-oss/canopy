@@ -3,15 +3,17 @@
 use std::{collections::HashMap, future::poll_fn, sync::Arc, task::Poll};
 
 use async_trait::async_trait;
-use canopy_protocol::{PluginInstanceId, PluginPolicy, TenantId};
-use canopy_server_repositories::users::UserId;
+use canopy_protocol::{PluginInstanceId, PluginPolicy};
 
 pub use canopy_protocol::events::{ClientMessage, Event, EventSource, ServerMessage};
 pub use canopy_server_event_bus::{
     EventBus, EventBusError, EventBusMessage, EventStream, EventStreamError,
 };
 
-use crate::authz::{AccessRequirement, AuthorizationError, AuthorizationService};
+use crate::{
+    authn::AuthenticatedPrincipal,
+    authz::{AccessRequirement, AuthorizationError, AuthorizationService},
+};
 
 #[cfg(test)]
 mod tests;
@@ -120,13 +122,8 @@ impl EventService {
     }
 
     /// Serves an event session over `transport` until the peer disconnects or an error occurs.
-    pub async fn serve<T: Transport>(
-        &self,
-        principal: &crate::authn::AuthenticatedPrincipal,
-        mut transport: T,
-    ) {
+    pub async fn serve<T: Transport>(&self, principal: &AuthenticatedPrincipal, mut transport: T) {
         let tenant_id = principal.tenant_id;
-        let user_id = principal.user_id;
 
         let mut subscriptions = SubscriptionSet::new();
 
@@ -136,7 +133,7 @@ impl EventService {
                     Ok(published) => {
                         let EventSource::PluginInstance { instance_id } = published.event.source;
 
-                        if !self.visible(tenant_id, user_id, instance_id).await {
+                        if !self.visible(principal, instance_id).await {
                             subscriptions.remove(&instance_id);
 
                             if transport
@@ -150,7 +147,7 @@ impl EventService {
                             continue;
                         }
 
-                        if !self.allowed(tenant_id, user_id, &published.access).await {
+                        if !self.allowed(principal, &published.access).await {
                             continue;
                         }
 
@@ -175,7 +172,7 @@ impl EventService {
                 received = transport.recv() => match received {
                     Some(Ok(command)) => {
                         let response = self
-                            .handle_command(tenant_id, user_id, &mut subscriptions, command)
+                            .handle_command(principal, &mut subscriptions, command)
                             .await;
 
                         if transport.send(response).await.is_err() {
@@ -189,32 +186,32 @@ impl EventService {
         }
     }
 
-    async fn visible(&self, tenant: TenantId, actor: UserId, id: PluginInstanceId) -> bool {
+    async fn visible(&self, principal: &AuthenticatedPrincipal, id: PluginInstanceId) -> bool {
         match self
             .authorization
-            .authorize(tenant, actor, &AccessRequirement::PluginInstance(id))
+            .authorize(principal, &AccessRequirement::PluginInstance(id))
             .await
         {
             Ok(()) => true,
-            Err(AuthorizationError::Forbidden) => false,
+            Err(AuthorizationError::Forbidden | AuthorizationError::InsufficientScope(_)) => false,
             Err(AuthorizationError::Internal(error)) => {
-                tracing::warn!(%tenant, %id, %error, "event access check failed");
+                tracing::warn!(tenant = %principal.tenant_id, %id, %error, "event access check failed");
 
                 false
             }
         }
     }
 
-    async fn allowed(&self, tenant: TenantId, actor: UserId, policy: &PluginPolicy) -> bool {
+    async fn allowed(&self, principal: &AuthenticatedPrincipal, policy: &PluginPolicy) -> bool {
         match self
             .authorization
-            .authorize(tenant, actor, &AccessRequirement::Policy(policy.clone()))
+            .authorize(principal, &AccessRequirement::Policy(policy.clone()))
             .await
         {
             Ok(()) => true,
-            Err(AuthorizationError::Forbidden) => false,
+            Err(AuthorizationError::Forbidden | AuthorizationError::InsufficientScope(_)) => false,
             Err(AuthorizationError::Internal(error)) => {
-                tracing::warn!(%tenant, %error, "event policy check failed");
+                tracing::warn!(tenant = %principal.tenant_id, %error, "event policy check failed");
 
                 false
             }
@@ -223,14 +220,13 @@ impl EventService {
 
     async fn handle_command(
         &self,
-        tenant_id: TenantId,
-        user_id: UserId,
+        principal: &AuthenticatedPrincipal,
         subscriptions: &mut SubscriptionSet,
         command: ClientMessage,
     ) -> ServerMessage {
         match command {
             ClientMessage::Subscribe { instance_id } => {
-                if !self.visible(tenant_id, user_id, instance_id).await {
+                if !self.visible(principal, instance_id).await {
                     subscriptions.remove(&instance_id);
 
                     return ServerMessage::Error {
@@ -250,7 +246,7 @@ impl EventService {
 
                 let source = EventSource::PluginInstance { instance_id };
 
-                match self.bus.subscribe(tenant_id, source).await {
+                match self.bus.subscribe(principal.tenant_id, source).await {
                     Ok(stream) => {
                         subscriptions.insert(instance_id, stream);
 
@@ -258,7 +254,7 @@ impl EventService {
                     }
 
                     Err(error) => {
-                        tracing::warn!(tenant_id = %tenant_id, %instance_id, %error, "event subscription failed");
+                        tracing::warn!(tenant_id = %principal.tenant_id, %instance_id, %error, "event subscription failed");
 
                         ServerMessage::Error {
                             message: "subscription failed".into(),

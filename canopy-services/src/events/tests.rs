@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use canopy_protocol::{TenantId, UserId};
 use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::{
     plugin::{AccessMode, InstanceAccess, MockPluginRepository},

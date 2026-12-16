@@ -2,20 +2,25 @@
 
 use std::sync::Arc;
 
-use canopy_protocol::PluginPolicy;
+use canopy_protocol::{ApiScope, PluginPolicy};
 use canopy_server_repositories::{
     plugin::{
         AccessMode, AccessScope, InstanceAccess, PluginInstanceId, PluginRepository,
         PluginRepositoryError,
     },
-    tenant::{TenantId, TenantRepository, TenantRepositoryError},
-    users::{UserId, UserRepository, UserRepositoryError, UserRole, UserStatus},
+    tenant::{TenantRepository, TenantRepositoryError},
+    users::{UserRepository, UserRepositoryError, UserRole, UserStatus},
 };
+
+use crate::authn::AuthenticatedPrincipal;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccessRequirement {
-    /// Active tenant user holding one of the listed roles.
-    TenantRole(&'static [UserRole]),
+    /// Active tenant user holding one of the listed roles, using a credential with `scope`.
+    TenantRole {
+        roles: &'static [UserRole],
+        scope: ApiScope,
+    },
     /// Active tenant user with access to the plugin instance.
     PluginInstance(PluginInstanceId),
     /// Policy check for an active tenant user.
@@ -26,6 +31,8 @@ pub enum AccessRequirement {
 pub enum AuthorizationError {
     #[error("access denied")]
     Forbidden,
+    #[error("credential lacks required scope: {0}")]
+    InsufficientScope(ApiScope),
     #[error("authorization check failed: {0}")]
     Internal(#[source] anyhow::Error),
 }
@@ -87,12 +94,18 @@ impl AuthorizationService {
 
     pub async fn authorize(
         &self,
-        tenant_id: TenantId,
-        user_id: UserId,
+        principal: &AuthenticatedPrincipal,
         requirement: &AccessRequirement,
     ) -> Result<(), AuthorizationError> {
+        let tenant_id = principal.tenant_id;
+        let user_id = principal.user_id;
+
         match requirement {
-            AccessRequirement::TenantRole(roles) => {
+            AccessRequirement::TenantRole { roles, scope } => {
+                if !principal.has_scope((*scope).into()) {
+                    return Err(AuthorizationError::InsufficientScope(*scope));
+                }
+
                 let user = self
                     .users
                     .get(tenant_id, user_id)
@@ -158,14 +171,17 @@ impl AuthorizationService {
 
 #[cfg(test)]
 mod tests {
-    use canopy_protocol::GroupId;
+    use canopy_protocol::{GroupId, TenantId, UserId};
     use canopy_server_repositories::{
         plugin::MockPluginRepository,
         tenant::MockTenantRepository,
-        users::{MockUserRepository, Profile, User},
+        users::{MockUserRepository, Profile, User, UserKind},
     };
     use chrono::Utc;
+    use oauth_as::{ClientId, ScopeSet};
     use uuid::Uuid;
+
+    use crate::authn::AuthenticationContext;
 
     use super::*;
 
@@ -175,6 +191,23 @@ mod tests {
 
     fn user_id(n: u128) -> UserId {
         UserId::from(Uuid::from_u128(n))
+    }
+
+    fn session_principal(n: u128) -> AuthenticatedPrincipal {
+        AuthenticatedPrincipal::session(tenant_id(), user_id(n), Uuid::from_u128(99))
+    }
+
+    fn oauth_principal(n: u128, scopes: &str) -> AuthenticatedPrincipal {
+        AuthenticatedPrincipal {
+            tenant_id: tenant_id(),
+            user_id: user_id(n),
+            authentication: AuthenticationContext::OAuth {
+                client_id: ClientId::new("canopy-cli"),
+                scopes: ScopeSet::parse(scopes).unwrap(),
+                family_id: None,
+                token_id: "tok".into(),
+            },
+        }
     }
 
     fn instance_id(n: u128) -> PluginInstanceId {
@@ -190,6 +223,7 @@ mod tests {
 
         User {
             id,
+            kind: UserKind::Human,
             status,
             role,
             revision: 1,
@@ -199,6 +233,8 @@ mod tests {
                 email_verified: true,
                 avatar_url: None,
             },
+            description: None,
+            created_by: None,
             created_at: now,
             profile_synced_at: now,
         }
@@ -226,15 +262,49 @@ mod tests {
             MockPluginRepository::new(),
         );
 
-        let result = authz
-            .authorize(
-                tenant_id(),
-                user_id(10),
-                &AccessRequirement::TenantRole(&[UserRole::Owner, UserRole::Admin]),
-            )
-            .await;
+        let requirement = AccessRequirement::TenantRole {
+            roles: &[UserRole::Owner, UserRole::Admin],
+            scope: ApiScope::AdminWrite,
+        };
 
-        assert!(result.is_ok());
+        assert!(
+            authz
+                .authorize(&session_principal(10), &requirement)
+                .await
+                .is_ok()
+        );
+
+        assert!(
+            authz
+                .authorize(&oauth_principal(10, "api:admin:write"), &requirement)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn tenant_role_rejects_oauth_token_missing_required_admin_scope() {
+        let authz = service(
+            MockUserRepository::new(),
+            MockTenantRepository::new(),
+            MockPluginRepository::new(),
+        );
+
+        let requirement = AccessRequirement::TenantRole {
+            roles: &[UserRole::Owner, UserRole::Admin],
+            scope: ApiScope::AdminWrite,
+        };
+
+        for scopes in ["api:read", "api:write", "api:admin:read", "mcp:access"] {
+            let result = authz
+                .authorize(&oauth_principal(10, scopes), &requirement)
+                .await;
+
+            assert!(matches!(
+                result,
+                Err(AuthorizationError::InsufficientScope(ApiScope::AdminWrite))
+            ));
+        }
     }
 
     #[tokio::test]
@@ -266,9 +336,11 @@ mod tests {
 
             let result = authz
                 .authorize(
-                    tenant_id(),
-                    user_id(10),
-                    &AccessRequirement::TenantRole(&[UserRole::Owner, UserRole::Admin]),
+                    &session_principal(10),
+                    &AccessRequirement::TenantRole {
+                        roles: &[UserRole::Owner, UserRole::Admin],
+                        scope: ApiScope::AdminRead,
+                    },
                 )
                 .await;
 
@@ -328,8 +400,7 @@ mod tests {
 
             let result = authz
                 .authorize(
-                    tenant_id(),
-                    user_id(10),
+                    &session_principal(10),
                     &AccessRequirement::PluginInstance(instance_id(2)),
                 )
                 .await;
@@ -349,8 +420,7 @@ mod tests {
         assert!(
             authz
                 .authorize(
-                    tenant_id(),
-                    user_id(10),
+                    &session_principal(10),
                     &AccessRequirement::Policy(PluginPolicy::Inherited),
                 )
                 .await
@@ -360,8 +430,7 @@ mod tests {
         assert!(
             authz
                 .authorize(
-                    tenant_id(),
-                    user_id(10),
+                    &session_principal(10),
                     &AccessRequirement::Policy(PluginPolicy::Public),
                 )
                 .await
@@ -371,8 +440,7 @@ mod tests {
         assert!(
             authz
                 .authorize(
-                    tenant_id(),
-                    user_id(10),
+                    &session_principal(10),
                     &AccessRequirement::Policy(PluginPolicy::Membership {
                         users: vec![user_id(10)],
                         groups: vec![],
@@ -397,8 +465,7 @@ mod tests {
         assert!(
             authz
                 .authorize(
-                    tenant_id(),
-                    user_id(10),
+                    &session_principal(10),
                     &AccessRequirement::Policy(PluginPolicy::Membership {
                         users: vec![user_id(11)],
                         groups: vec![group_id(1)],
@@ -419,8 +486,7 @@ mod tests {
 
         let result = authz
             .authorize(
-                tenant_id(),
-                user_id(10),
+                &session_principal(10),
                 &AccessRequirement::Policy(PluginPolicy::Membership {
                     users: vec![user_id(11)],
                     groups: vec![],
@@ -444,8 +510,7 @@ mod tests {
 
         let result = authz
             .authorize(
-                tenant_id(),
-                user_id(10),
+                &session_principal(10),
                 &AccessRequirement::Policy(PluginPolicy::Membership {
                     users: vec![],
                     groups: vec![group_id(1)],

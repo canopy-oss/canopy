@@ -1,15 +1,19 @@
 use std::sync::Arc;
 
+use canopy_protocol::ApiScope;
 use canopy_server_repositories::{
     tenant::{Tenant, TenantRepository, TenantRepositoryError},
-    users::{UserId, UserRole},
+    users::UserRole,
 };
 
 pub use canopy_server_repositories::tenant::{
     GroupId, NewUserGroup, TenantId, TenantSlug, UserGroup,
 };
 
-use crate::authz::{AccessRequirement, AuthorizationError, AuthorizationService};
+use crate::{
+    authn::AuthenticatedPrincipal,
+    authz::{AccessRequirement, AuthorizationError, AuthorizationService},
+};
 
 const MANAGEMENT_ROLES: &[UserRole] = &[UserRole::Owner, UserRole::Admin];
 
@@ -17,6 +21,8 @@ const MANAGEMENT_ROLES: &[UserRole] = &[UserRole::Owner, UserRole::Admin];
 pub enum TenantServiceError {
     #[error("tenant management role required")]
     Forbidden,
+    #[error("credential lacks required scope: {0}")]
+    InsufficientScope(ApiScope),
     #[error("tenant, group, or member not found")]
     NotFound,
     #[error("tenant update conflicted")]
@@ -39,6 +45,7 @@ impl From<AuthorizationError> for TenantServiceError {
     fn from(error: AuthorizationError) -> Self {
         match error {
             AuthorizationError::Forbidden => Self::Forbidden,
+            AuthorizationError::InsufficientScope(scope) => Self::InsufficientScope(scope),
             AuthorizationError::Internal(error) => Self::Internal(error),
         }
     }
@@ -77,14 +84,16 @@ impl TenantService {
 
     async fn require_manager(
         &self,
-        tenant_id: TenantId,
-        actor_id: UserId,
+        principal: &AuthenticatedPrincipal,
+        scope: ApiScope,
     ) -> Result<(), TenantServiceError> {
         self.authorization
             .authorize(
-                tenant_id,
-                actor_id,
-                &AccessRequirement::TenantRole(MANAGEMENT_ROLES),
+                principal,
+                &AccessRequirement::TenantRole {
+                    roles: MANAGEMENT_ROLES,
+                    scope,
+                },
             )
             .await?;
 
@@ -105,33 +114,28 @@ impl TenantService {
     /// Creates a user group in `tenant_id` for an authorized tenant manager.
     pub async fn create_group(
         &self,
-        principal: &crate::authn::AuthenticatedPrincipal,
+        principal: &AuthenticatedPrincipal,
         group: NewUserGroup,
     ) -> Result<UserGroup, TenantServiceError> {
-        let tenant_id = principal.tenant_id;
-        let actor_id = principal.user_id;
-
-        self.require_manager(tenant_id, actor_id).await?;
+        self.require_manager(principal, ApiScope::AdminWrite)
+            .await?;
 
         Ok(self
             .tenant_repository
-            .create_group(tenant_id, actor_id, group)
+            .create_group(principal.tenant_id, principal.user_id, group)
             .await?)
     }
 
     /// Reads one user group in `tenant_id` for an authorized tenant manager.
     pub async fn get_group(
         &self,
-        principal: &crate::authn::AuthenticatedPrincipal,
+        principal: &AuthenticatedPrincipal,
         id: GroupId,
     ) -> Result<UserGroup, TenantServiceError> {
-        let tenant_id = principal.tenant_id;
-        let actor_id = principal.user_id;
-
-        self.require_manager(tenant_id, actor_id).await?;
+        self.require_manager(principal, ApiScope::AdminRead).await?;
 
         self.tenant_repository
-            .get_group(tenant_id, id)
+            .get_group(principal.tenant_id, id)
             .await?
             .ok_or(TenantServiceError::NotFound)
     }
@@ -139,47 +143,43 @@ impl TenantService {
     /// Lists all user groups in `tenant_id` for an authorized tenant manager.
     pub async fn list_groups(
         &self,
-        principal: &crate::authn::AuthenticatedPrincipal,
+        principal: &AuthenticatedPrincipal,
     ) -> Result<Vec<UserGroup>, TenantServiceError> {
-        let tenant_id = principal.tenant_id;
-        let actor_id = principal.user_id;
+        self.require_manager(principal, ApiScope::AdminRead).await?;
 
-        self.require_manager(tenant_id, actor_id).await?;
-
-        Ok(self.tenant_repository.list_groups(tenant_id).await?)
+        Ok(self
+            .tenant_repository
+            .list_groups(principal.tenant_id)
+            .await?)
     }
 
     /// Replaces a user group's name and members for an authorized tenant manager.
     pub async fn update_group(
         &self,
-        principal: &crate::authn::AuthenticatedPrincipal,
+        principal: &AuthenticatedPrincipal,
         id: GroupId,
         group: NewUserGroup,
     ) -> Result<UserGroup, TenantServiceError> {
-        let tenant_id = principal.tenant_id;
-        let actor_id = principal.user_id;
-
-        self.require_manager(tenant_id, actor_id).await?;
+        self.require_manager(principal, ApiScope::AdminWrite)
+            .await?;
 
         Ok(self
             .tenant_repository
-            .update_group(tenant_id, id, group)
+            .update_group(principal.tenant_id, id, group)
             .await?)
     }
 
     /// Deletes a user group in `tenant_id` for an authorized tenant manager.
     pub async fn delete_group(
         &self,
-        principal: &crate::authn::AuthenticatedPrincipal,
+        principal: &AuthenticatedPrincipal,
         id: GroupId,
     ) -> Result<(), TenantServiceError> {
-        let tenant_id = principal.tenant_id;
-        let actor_id = principal.user_id;
-
-        self.require_manager(tenant_id, actor_id).await?;
+        self.require_manager(principal, ApiScope::AdminWrite)
+            .await?;
 
         self.tenant_repository
-            .delete_group(tenant_id, id)
+            .delete_group(principal.tenant_id, id)
             .await?
             .ok_or(TenantServiceError::NotFound)?;
 

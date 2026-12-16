@@ -7,9 +7,9 @@ pub mod plugin;
 pub mod rpc;
 pub mod storage;
 
-pub use api_scope::ApiScope;
+pub use api_scope::{ApiScope, McpScope, Scope};
 pub use chrono::{self, DateTime, Utc};
-pub use ids::{GroupId, PluginInstanceId, TenantId, UserId};
+pub use ids::{ApiTokenId, GroupId, PluginInstanceId, TenantId, UserId};
 pub use plugin::{
     ChildCursor, ChildPage, ChildQuery, InvalidName, InvalidVersion, JsonObject, NewPluginInstance,
     PluginDescription, PluginIdentity, PluginInstance, PluginName, PluginPolicy, PluginVersion,

@@ -1,18 +1,22 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
+use canopy_protocol::{ApiTokenId, Scope};
 use canopy_server_repositories::pending_login::{
     PendingLoginRepository, PendingLoginRepositoryError,
 };
 use canopy_server_repositories::tenant::{TenantId, TenantRepository, TenantRepositoryError};
 use canopy_server_repositories::users::{
-    OIDCInfo, Profile, User, UserRepository, UserRepositoryError, UserRepositoryTransaction,
-    UserStatus,
+    OIDCInfo, Profile, User, UserKind, UserRepository, UserRepositoryError,
+    UserRepositoryTransaction, UserStatus,
 };
 
 mod account;
+pub mod api_token;
 mod callback;
 mod login;
+pub mod oauth;
 mod session;
+
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -36,10 +40,14 @@ pub enum AuthenticationContext {
         session_id: uuid::Uuid,
     },
     OAuth {
-        client_id: crate::oauth::ClientId,
-        scopes: crate::oauth::ScopeSet,
+        client_id: oauth::ClientId,
+        scopes: oauth::ScopeSet,
         family_id: Option<String>,
         token_id: String,
+    },
+    ApiToken {
+        token_id: ApiTokenId,
+        scopes: BTreeSet<Scope>,
     },
 }
 
@@ -55,10 +63,19 @@ impl AuthenticatedPrincipal {
             authentication: AuthenticationContext::Session { session_id },
         }
     }
+
+    /// Returns whether the credential used by this principal grants `scope`.
+    pub fn has_scope(&self, scope: Scope) -> bool {
+        match &self.authentication {
+            AuthenticationContext::Session { .. } => true,
+            AuthenticationContext::OAuth { scopes, .. } => scopes.contains(scope.as_str()),
+            AuthenticationContext::ApiToken { scopes, .. } => scopes.contains(&scope),
+        }
+    }
 }
 
-impl From<crate::oauth::AuthenticatedOAuthPrincipal> for AuthenticatedPrincipal {
-    fn from(value: crate::oauth::AuthenticatedOAuthPrincipal) -> Self {
+impl From<oauth::AuthenticatedOAuthPrincipal> for AuthenticatedPrincipal {
+    fn from(value: oauth::AuthenticatedOAuthPrincipal) -> Self {
         Self {
             tenant_id: value.subject.tenant_id,
             user_id: value.subject.user_id,
@@ -75,7 +92,7 @@ impl From<crate::oauth::AuthenticatedOAuthPrincipal> for AuthenticatedPrincipal 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthenticationServiceError {
     #[error(transparent)]
-    Grants(#[from] crate::oauth::OAuthConsentError),
+    Grants(#[from] oauth::OAuthConsentError),
     #[error("invalid tenant slug")]
     InvalidTenantSlug,
     #[error("tenant was not found")]
@@ -235,6 +252,10 @@ impl AuthenticationService {
     }
 
     fn require_active(user: &User) -> Result<(), AuthenticationServiceError> {
+        if user.kind != UserKind::Human {
+            return Err(AuthenticationServiceError::InactiveUser);
+        }
+
         match user.status {
             UserStatus::Active => Ok(()),
             UserStatus::Inactive => Err(AuthenticationServiceError::InactiveUser),

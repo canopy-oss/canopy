@@ -5,6 +5,7 @@ edition = "2024"
 default-run = "canopy-server"
 
 [dependencies]
+chrono = "0.4"
 dirs = "6"
 anyhow = "1"
 async-trait = "0.1.92"
@@ -42,7 +43,6 @@ canopy-plugin-cache = { path = "../canopy-plugin-cache", features = ["mock"] }
 canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["mock"] }
 canopy-server-repositories = { path = "../canopy-server-repositories", features = ["mock"] }
 canopy-services = { path = "../canopy-services", features = ["mock"] }
-chrono = "0.4"
 http-body-util = "0.1"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }

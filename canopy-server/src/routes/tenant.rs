@@ -13,7 +13,10 @@ use canopy_services::tenant::{NewUserGroup, TenantService, TenantServiceError, U
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{ApiError, ErrorResponse, extractors::session::ApiPrincipal};
+use super::{
+    ApiError, ErrorResponse,
+    extractors::session::{ApiAdminRead, ApiAdminWrite, ApiPrincipal},
+};
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub(super) struct TenantInfo {
@@ -47,6 +50,9 @@ impl From<TenantServiceError> for ApiError {
         match error {
             TenantServiceError::Forbidden => {
                 Self::new(StatusCode::FORBIDDEN, "Tenant management role required")
+            }
+            TenantServiceError::InsufficientScope(_) => {
+                Self::new(StatusCode::FORBIDDEN, "Insufficient scope")
             }
             TenantServiceError::NotFound => Self::new(StatusCode::NOT_FOUND, "Not found"),
             TenantServiceError::Conflict => {
@@ -125,7 +131,7 @@ impl From<Vec<UserGroup>> for GroupListResponse {
     )
 )]
 async fn list_groups(
-    ApiPrincipal(principal): ApiPrincipal,
+    principal: ApiPrincipal<ApiAdminRead>,
     State(service): State<Arc<TenantService>>,
 ) -> Result<Json<GroupListResponse>, ApiError> {
     let groups = service.list_groups(&principal).await?;
@@ -151,7 +157,7 @@ async fn list_groups(
     )
 )]
 async fn get_group(
-    ApiPrincipal(principal): ApiPrincipal,
+    principal: ApiPrincipal<ApiAdminRead>,
     State(service): State<Arc<TenantService>>,
     WithRejection(Path(id), _): WithRejection<Path<GroupId>, ApiError>,
 ) -> Result<Json<GroupResponse>, ApiError> {
@@ -182,7 +188,7 @@ async fn get_group(
     )
 )]
 async fn create_group(
-    ApiPrincipal(principal): ApiPrincipal,
+    principal: ApiPrincipal<ApiAdminWrite>,
     State(service): State<Arc<TenantService>>,
     WithRejection(Json(group), _): WithRejection<Json<SaveGroupRequest>, ApiError>,
 ) -> Result<(StatusCode, Json<GroupResponse>), ApiError> {
@@ -214,7 +220,7 @@ async fn create_group(
     )
 )]
 async fn update_group(
-    ApiPrincipal(principal): ApiPrincipal,
+    principal: ApiPrincipal<ApiAdminWrite>,
     State(service): State<Arc<TenantService>>,
     WithRejection(Path(id), _): WithRejection<Path<GroupId>, ApiError>,
     WithRejection(Json(group), _): WithRejection<Json<SaveGroupRequest>, ApiError>,
@@ -243,7 +249,7 @@ async fn update_group(
     )
 )]
 async fn delete_group(
-    ApiPrincipal(principal): ApiPrincipal,
+    principal: ApiPrincipal<ApiAdminWrite>,
     State(service): State<Arc<TenantService>>,
     WithRejection(Path(id), _): WithRejection<Path<GroupId>, ApiError>,
 ) -> Result<StatusCode, ApiError> {

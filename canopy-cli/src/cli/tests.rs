@@ -84,3 +84,154 @@ fn profiles_are_global_and_validated() {
 
     assert!(Cli::try_parse_from(["canopy", "profile", "use", "../bad"]).is_err());
 }
+
+#[test]
+fn service_account_and_admin_login_commands_parse_arguments() {
+    let login = Cli::try_parse_from([
+        "canopy",
+        "auth",
+        "login",
+        "--server",
+        "https://example.com",
+        "--admin",
+    ])
+    .unwrap();
+
+    assert!(matches!(
+        login.command,
+        Command::Auth {
+            command: AuthCommand::Login { admin: true, .. }
+        }
+    ));
+
+    let sa_id = uuid::Uuid::from_u128(77);
+
+    let create_token = Cli::try_parse_from([
+        "canopy",
+        "service-account",
+        "token",
+        "create",
+        &sa_id.to_string(),
+        "--name",
+        "agent",
+        "--scope",
+        "api:read",
+        "--scope",
+        "mcp:access",
+    ])
+    .unwrap();
+
+    match create_token.command {
+        Command::ServiceAccount {
+            command:
+                ServiceAccountCommand::Token {
+                    command:
+                        ServiceAccountTokenCommand::Create {
+                            service_account_id,
+                            name,
+                            scopes,
+                            expires_at,
+                        },
+                },
+        } => {
+            assert_eq!(service_account_id, sa_id);
+            assert_eq!(name, "agent");
+
+            assert_eq!(
+                scopes,
+                vec![
+                    canopy_protocol::Scope::Api(canopy_protocol::ApiScope::Read),
+                    canopy_protocol::Scope::Mcp(canopy_protocol::McpScope::Access),
+                ]
+            );
+
+            assert!(expires_at.is_none());
+        }
+        _ => panic!("expected service-account token create command"),
+    }
+}
+
+#[test]
+fn plugin_rpc_commands_parse_arguments() {
+    let instance_id = uuid::Uuid::from_u128(42);
+    let instance_str = instance_id.to_string();
+
+    let discover = Cli::try_parse_from(["canopy", "plugin", "discover"]).unwrap();
+
+    assert!(matches!(
+        discover.command,
+        Command::Plugin {
+            command: PluginCommand::Discover,
+        }
+    ));
+
+    let describe = Cli::try_parse_from(["canopy", "plugin", "describe", &instance_str]).unwrap();
+
+    assert!(matches!(
+        describe.command,
+        Command::Plugin {
+            command: PluginCommand::Describe { instance_id: id },
+        } if id == instance_id
+    ));
+
+    let invoke_default =
+        Cli::try_parse_from(["canopy", "plugin", "invoke", &instance_str, "echo"]).unwrap();
+
+    match invoke_default.command {
+        Command::Plugin {
+            command:
+                PluginCommand::Invoke {
+                    instance_id: id,
+                    function,
+                    data,
+                },
+        } => {
+            assert_eq!(id, instance_id);
+            assert_eq!(function, "echo");
+            assert_eq!(data, serde_json::json!({}));
+        }
+        _ => panic!("expected invoke command"),
+    }
+
+    let invoke_with_data = Cli::try_parse_from([
+        "canopy",
+        "plugin",
+        "invoke",
+        &instance_str,
+        "echo",
+        "--data",
+        r#"{"message":"hi"}"#,
+    ])
+    .unwrap();
+
+    match invoke_with_data.command {
+        Command::Plugin {
+            command:
+                PluginCommand::Invoke {
+                    instance_id: id,
+                    function,
+                    data,
+                },
+        } => {
+            assert_eq!(id, instance_id);
+            assert_eq!(function, "echo");
+            assert_eq!(data, serde_json::json!({ "message": "hi" }));
+        }
+        _ => panic!("expected invoke command"),
+    }
+
+    assert!(Cli::try_parse_from(["canopy", "plugin", "describe", "not-a-uuid"]).is_err());
+
+    assert!(
+        Cli::try_parse_from([
+            "canopy",
+            "plugin",
+            "invoke",
+            &instance_str,
+            "echo",
+            "--data",
+            "not-json",
+        ])
+        .is_err()
+    );
+}

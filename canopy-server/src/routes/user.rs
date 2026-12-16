@@ -1,8 +1,28 @@
-use super::{ApiError, ErrorResponse, extractors::session::ApiPrincipal, no_store};
+use super::{
+    ApiError, ErrorResponse,
+    extractors::session::{ApiPrincipal, ApiRead},
+    no_store,
+};
 use axum::{Extension, Json, http::StatusCode};
 use canopy_services::user::{UserService, UserServiceError};
 use std::sync::Arc;
 use utoipa_axum::{router::OpenApiRouter, routes};
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum UserKind {
+    Human,
+    ServiceAccount,
+}
+
+impl From<canopy_server_repositories::users::UserKind> for UserKind {
+    fn from(value: canopy_server_repositories::users::UserKind) -> Self {
+        match value {
+            canopy_server_repositories::users::UserKind::Human => Self::Human,
+            canopy_server_repositories::users::UserKind::ServiceAccount => Self::ServiceAccount,
+        }
+    }
+}
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -25,9 +45,12 @@ impl From<canopy_services::user::UserRole> for UserRole {
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub(super) struct UserProfile {
     user_id: uuid::Uuid,
+    kind: UserKind,
     role: UserRole,
     display_name: String,
-    email: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    email: Option<String>,
     email_verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -38,6 +61,7 @@ impl From<canopy_services::user::UserProfile> for UserProfile {
     fn from(value: canopy_services::user::UserProfile) -> Self {
         Self {
             user_id: value.user_id.into(),
+            kind: value.kind.into(),
             role: value.role.into(),
             display_name: value.display_name,
             email: value.email,
@@ -66,7 +90,7 @@ pub fn router() -> OpenApiRouter {
     )
 )]
 async fn me(
-    ApiPrincipal(principal): ApiPrincipal,
+    principal: ApiPrincipal<ApiRead>,
     Extension(users): Extension<Arc<UserService>>,
 ) -> Result<Json<UserProfile>, ApiError> {
     let profile = users.get_profile(&principal).await?;

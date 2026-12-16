@@ -162,6 +162,7 @@ fn user() -> User {
 
     User {
         id: Uuid::from_u128(2).into(),
+        kind: canopy_server_repositories::users::UserKind::Human,
         status: UserStatus::Active,
         role: canopy_server_repositories::users::UserRole::Member,
         revision: 1,
@@ -171,6 +172,8 @@ fn user() -> User {
             email_verified: true,
             avatar_url: None,
         },
+        description: None,
+        created_by: None,
         created_at: now,
         profile_synced_at: now,
     }

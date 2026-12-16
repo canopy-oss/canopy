@@ -58,14 +58,22 @@ async fn exchange(origin: &ServerOrigin, params: &[(&str, &str)]) -> anyhow::Res
     })
 }
 
-async fn login(origin: &ServerOrigin, no_browser: bool) -> anyhow::Result<Credentials> {
+async fn login(
+    origin: &ServerOrigin,
+    no_browser: bool,
+    admin: bool,
+) -> anyhow::Result<Credentials> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let redirect = format!("http://{}/callback", listener.local_addr()?);
     let resource = format!("{}/api", origin.as_str());
     let state = CsrfToken::new_random_len(32);
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
 
-    let scopes = ApiScope::ALL.map(ApiScope::as_str).join(" ");
+    let scopes = if admin {
+        ApiScope::ALL.map(ApiScope::as_str).join(" ")
+    } else {
+        ApiScope::STANDARD.map(ApiScope::as_str).join(" ")
+    };
 
     let url = url::Url::parse_with_params(
         &format!("{}/authorize", origin.as_str()),
@@ -161,9 +169,10 @@ impl OAuthClient for NativeOAuth {
         &self,
         origin: &ServerOrigin,
         no_browser: bool,
+        admin: bool,
     ) -> Result<Credentials, OAuthError> {
         Ok(
-            tokio::time::timeout(Duration::from_secs(600), login(origin, no_browser))
+            tokio::time::timeout(Duration::from_secs(600), login(origin, no_browser, admin))
                 .await
                 .context("login timed out")??,
         )

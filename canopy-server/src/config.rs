@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use canopy_services::oauth::PublicOrigin;
+use canopy_services::authn::oauth::PublicOrigin;
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,

@@ -33,10 +33,13 @@ fn profile(email: &str) -> Profile {
 fn user(email: &str) -> User {
     User {
         id: Uuid::from_u128(2).into(),
+        kind: canopy_server_repositories::users::UserKind::Human,
         status: UserStatus::Active,
         role: canopy_server_repositories::users::UserRole::Member,
         revision: 1,
         profile: profile(email),
+        description: None,
+        created_by: None,
         created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
         profile_synced_at: "2026-01-01T00:00:00Z".parse().unwrap(),
     }

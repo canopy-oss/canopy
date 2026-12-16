@@ -8,11 +8,16 @@ use axum::{
 use canopy_protocol::chrono::Utc;
 use canopy_protocol::{GroupId, TenantId, UserId};
 use canopy_server_repositories::{
+    api_token::MockApiTokenRepository,
     plugin::MockPluginRepository,
     tenant::{MockTenantRepository, TenantRepositoryError, UserGroup},
     users::{MockUserRepository, Profile, User, UserRole, UserStatus},
 };
-use canopy_services::{authz::AuthorizationService, tenant::TenantService};
+use canopy_services::{
+    authn::api_token::{ApiTokenService, BearerAuthService},
+    authz::AuthorizationService,
+    tenant::TenantService,
+};
 use http_body_util::BodyExt;
 use serde_json::json;
 use tower::ServiceExt;
@@ -26,6 +31,7 @@ fn sample_user(id: UserId, role: UserRole) -> User {
 
     User {
         id,
+        kind: canopy_server_repositories::users::UserKind::Human,
         status: UserStatus::Active,
         role,
         revision: 1,
@@ -35,6 +41,8 @@ fn sample_user(id: UserId, role: UserRole) -> User {
             email_verified: true,
             avatar_url: None,
         },
+        description: None,
+        created_by: None,
         created_at: now,
         profile_synced_at: now,
     }
@@ -326,4 +334,177 @@ async fn create_group_rejects_unknown_fields() {
 
     assert_eq!(error.code, 422);
     assert_eq!(error.message, "Invalid request fields");
+}
+
+#[tokio::test]
+async fn group_routes_require_admin_scopes_for_bearer_tokens() {
+    use canopy_server_repositories::tenant::{AuthConfig, Tenant, TenantOidcConfig};
+    use canopy_services::{
+        authn::AccountVerifier,
+        authn::oauth::{CanopyOAuthSubject, MockOAuthServer, OAuthConfig, OAuthResourceService},
+    };
+    use oauth_as::{ClientId, IssuedToken, ScopeSet};
+    use std::time::{Duration, SystemTime};
+
+    let issuer = "https://canopy.example.com";
+    let api_resource = format!("{issuer}/api");
+    let config = OAuthConfig::builder(issuer)
+        .resource_scopes(
+            &api_resource,
+            ["api:read", "api:write", "api:admin:read", "api:admin:write"],
+        )
+        .build();
+
+    let mut server = MockOAuthServer::new();
+    let resource_clone = api_resource.clone();
+
+    server.expect_introspect().returning(move |token| {
+        let scopes = match token {
+            "std-read" => "api:read",
+            "std-write" => "api:write",
+            "adm-read" => "api:admin:read",
+            _ => return Ok(None),
+        };
+
+        let subject = CanopyOAuthSubject::new(
+            TenantId::from(Uuid::from_u128(1)),
+            UserId::from(Uuid::from_u128(2)),
+        );
+
+        let now = SystemTime::now();
+
+        let mut issued = IssuedToken::new(
+            token,
+            ClientId::new("canopy-cli"),
+            Some(subject.to_string()),
+            ScopeSet::parse(scopes).unwrap(),
+            now + Duration::from_secs(600),
+            now,
+        );
+
+        issued.resource = vec![resource_clone.clone()];
+
+        Ok(Some(Arc::new(issued)))
+    });
+
+    let mut auth_users = MockUserRepository::new();
+
+    auth_users
+        .expect_get()
+        .returning(|_, id| Ok(Some(sample_user(id, UserRole::Admin))));
+
+    let mut auth_tenants = MockTenantRepository::new();
+
+    auth_tenants.expect_get().returning(|id| {
+        Ok(Some(Tenant {
+            id,
+            slug: "acme".parse().unwrap(),
+            root_plugin_instance: None,
+            auth: AuthConfig::Oidc(TenantOidcConfig {
+                issuer_url: "https://idp.example".into(),
+                client_id: "canopy".into(),
+                client_secret: "secret".into(),
+                redirect_uri: "https://canopy.example/api/auth/callback".into(),
+                max_age_seconds: None,
+            }),
+        }))
+    });
+
+    let accounts = AccountVerifier::new(Arc::new(auth_users), Arc::new(auth_tenants));
+
+    let resource_service = Arc::new(OAuthResourceService::new(
+        config,
+        Arc::new(server),
+        accounts.clone(),
+    ));
+
+    let api_tokens = Arc::new(ApiTokenService::new(
+        Arc::new(MockApiTokenRepository::new()),
+        accounts,
+    ));
+
+    let bearer_service = Arc::new(BearerAuthService::new(resource_service, api_tokens));
+
+    let mut users = MockUserRepository::new();
+
+    users
+        .expect_get()
+        .returning(|_, id| Ok(Some(sample_user(id, UserRole::Admin))));
+
+    let mut tenants = MockTenantRepository::new();
+
+    tenants.expect_list_groups().returning(|_| Ok(vec![]));
+
+    let router = app(users, tenants).layer(Extension(bearer_service));
+
+    let read_with_std = Request::builder()
+        .method(Method::GET)
+        .uri("/api/groups")
+        .header(header::AUTHORIZATION, "Bearer std-read")
+        .body(Body::empty())
+        .unwrap();
+
+    let response = router.clone().oneshot(read_with_std).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    assert!(
+        response.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap()
+            .contains("scope=\"api:admin:read\"")
+    );
+
+    let write_with_std = Request::builder()
+        .method(Method::POST)
+        .uri("/api/groups")
+        .header(header::AUTHORIZATION, "Bearer std-write")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "name": "Eng", "users": [] }).to_string(),
+        ))
+        .unwrap();
+
+    let response = router.clone().oneshot(write_with_std).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    assert!(
+        response.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap()
+            .contains("scope=\"api:admin:write\"")
+    );
+
+    let write_with_adm_read = Request::builder()
+        .method(Method::POST)
+        .uri("/api/groups")
+        .header(header::AUTHORIZATION, "Bearer adm-read")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "name": "Eng", "users": [] }).to_string(),
+        ))
+        .unwrap();
+
+    let response = router.clone().oneshot(write_with_adm_read).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    assert!(
+        response.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap()
+            .contains("scope=\"api:admin:write\"")
+    );
+
+    let read_with_adm_read = Request::builder()
+        .method(Method::GET)
+        .uri("/api/groups")
+        .header(header::AUTHORIZATION, "Bearer adm-read")
+        .body(Body::empty())
+        .unwrap();
+
+    let response = router.oneshot(read_with_adm_read).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
 }

@@ -7,7 +7,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
 };
 use canopy_protocol::{
-    MethodDescriptor, ParameterSchema,
+    MethodDescriptor, ParameterSchema, PluginApiManifest,
     rpc::{PluginStatus, RpcCode},
 };
 use canopy_server_event_bus::MockEventBus;
@@ -44,7 +44,7 @@ fn app(plugins: MockPluginRepository, executor: MockPluginExecutor) -> Router {
         PluginServiceConfig::default(),
     );
 
-    router(Arc::new(rpc)).layer(Extension(verifier()))
+    axum::Router::from(router().with_state(Arc::new(rpc))).layer(Extension(verifier()))
 }
 
 async fn call(
@@ -416,15 +416,21 @@ async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
     let body: Value =
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
 
-    let plugin: canopy_api_client::types::PluginInstance =
-        serde_json::from_value(body["plugin"].clone()).unwrap();
+    let described: canopy_api_client::types::DescribedPluginInstance =
+        serde_json::from_value(body.clone()).unwrap();
 
-    assert_eq!(plugin.instance_id, instance_id);
-    assert_eq!(plugin.name, "example/plugin");
-    assert_eq!(plugin.version, "1.0.0");
+    assert_eq!(described.plugin.instance_id, instance_id);
+    assert_eq!(described.plugin.name, "example/plugin");
+    assert_eq!(described.plugin.version, "1.0.0");
     assert!(body.get("instance_id").is_none());
-    assert_eq!(body["description"], "Async test fixture plugin");
-    assert_eq!(body["methods"][0]["name"], "echo");
+
+    assert_eq!(
+        described.description.as_deref(),
+        Some("Async test fixture plugin")
+    );
+
+    assert_eq!(described.methods.len(), 1);
+    assert_eq!(described.methods[0].name, "echo");
 }
 
 #[test]

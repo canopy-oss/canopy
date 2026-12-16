@@ -92,6 +92,38 @@ impl UserRepository for SeaOrmUserRepository {
         queries::update_role(&self.db, tenant_id, id, role).await
     }
 
+    async fn create_service_account(
+        &self,
+        tenant_id: TenantId,
+        service_account: NewServiceAccount,
+    ) -> Result<User, UserRepositoryError> {
+        queries::create_service_account(&self.db, tenant_id, service_account).await
+    }
+
+    async fn list_service_accounts(
+        &self,
+        tenant_id: TenantId,
+    ) -> Result<Vec<User>, UserRepositoryError> {
+        queries::list_service_accounts(&self.db, tenant_id).await
+    }
+
+    async fn update_service_account(
+        &self,
+        tenant_id: TenantId,
+        id: UserId,
+        patch: ServiceAccountPatch,
+    ) -> Result<User, UserRepositoryError> {
+        queries::update_service_account(&self.db, tenant_id, id, patch).await
+    }
+
+    async fn delete_service_account(
+        &self,
+        tenant_id: TenantId,
+        id: UserId,
+    ) -> Result<Option<User>, UserRepositoryError> {
+        queries::delete_service_account(&self.db, tenant_id, id).await
+    }
+
     async fn delete(
         &self,
         tenant_id: TenantId,

@@ -45,6 +45,9 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
         origins: origins.clone(),
         tenants: state.tenants,
         health: state.health_check,
+        rpc: state.rpc.clone(),
+        api_tokens: state.api_tokens,
+        service_accounts: state.service_accounts,
     });
 
     router
@@ -64,18 +67,18 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
             state.oauth_consent.clone(),
         ))
         .merge(canopy_mcp_server::axum::router(
-            state.oauth_resource.clone(),
+            state.bearer_auth.clone(),
             state.bootstrap.clone(),
-            state.rpc.clone(),
+            state.rpc,
             state.public_origin.clone(),
         ))
-        .merge(routes::rpc::router(state.rpc))
         .layer(axum::Extension(routes::extractors::origin::RequestOrigins::new(state.public_origin.clone())))
         .layer(axum::Extension(state.auth_cookies))
         .layer(axum::Extension(state.auth))
         .layer(axum::Extension(state.oauth_consent))
         .route("/.well-known/oauth-protected-resource/api",axum::routing::get(routes::oauth::api_metadata))
         .layer(axum::Extension(state.oauth_resource))
+        .layer(axum::Extension(state.bearer_auth))
         .layer(axum::Extension(state.sessions))
         .layer(axum::Extension(state.users))
         .layer(axum::Extension(state.bootstrap))

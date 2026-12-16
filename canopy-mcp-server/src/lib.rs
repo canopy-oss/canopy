@@ -1,6 +1,6 @@
 //! Canopy MCP server exposing authenticated tenant plugin discovery and RPC invocation.
 
-use canopy_services::oauth::AuthenticatedOAuthPrincipal;
+use canopy_services::authn::AuthenticatedPrincipal;
 use rmcp::service::{RequestContext, RoleServer};
 
 pub use rmcp::model::ProtocolVersion;
@@ -11,15 +11,15 @@ pub mod axum;
 mod error;
 mod server;
 
-/// Extracts an authenticated OAuth principal from an MCP request context.
+/// Extracts an authenticated principal from an MCP request context.
 pub trait PrincipalExtractor: Send + Sync {
     fn extract<'a>(
         &self,
         context: &'a RequestContext<RoleServer>,
-    ) -> Option<&'a AuthenticatedOAuthPrincipal>;
+    ) -> Option<&'a AuthenticatedPrincipal>;
 }
 
-/// Extracts [`AuthenticatedOAuthPrincipal`] directly from MCP request context extensions.
+/// Extracts [`AuthenticatedPrincipal`] directly from MCP request context extensions.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExtensionPrincipalExtractor;
 
@@ -27,7 +27,7 @@ impl PrincipalExtractor for ExtensionPrincipalExtractor {
     fn extract<'a>(
         &self,
         context: &'a RequestContext<RoleServer>,
-    ) -> Option<&'a AuthenticatedOAuthPrincipal> {
-        context.extensions.get::<AuthenticatedOAuthPrincipal>()
+    ) -> Option<&'a AuthenticatedPrincipal> {
+        context.extensions.get::<AuthenticatedPrincipal>()
     }
 }

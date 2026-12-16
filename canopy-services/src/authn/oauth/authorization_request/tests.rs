@@ -1,7 +1,7 @@
 use chrono::{Duration, Utc};
 use uuid::Uuid;
 
-use crate::oauth::{MockClientMetadataResolver, MockOAuthServer, OAuthServerError};
+use crate::authn::oauth::{MockClientMetadataResolver, MockOAuthServer, OAuthServerError};
 
 use super::*;
 

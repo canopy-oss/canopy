@@ -11,6 +11,7 @@ use reqwest::header::{AUTHORIZATION, HeaderMap};
 pub mod access_token;
 mod api_credential;
 pub mod config;
+pub mod file_credentials;
 pub mod keyring;
 pub mod oauth;
 pub mod origin;
@@ -130,6 +131,7 @@ pub trait OAuthClient: Send + Sync {
         &self,
         origin: &ServerOrigin,
         no_browser: bool,
+        admin: bool,
     ) -> Result<Credentials, OAuthError>;
 
     async fn refresh(&self, origin: &ServerOrigin, token: &str) -> Result<Credentials, OAuthError>;
@@ -200,13 +202,14 @@ impl AuthService {
         requested: Option<ProfileName>,
         origin: &ServerOrigin,
         no_browser: bool,
+        admin: bool,
     ) -> Result<(), AuthError> {
         let config = self.profiles.read()?;
         let name = requested.unwrap_or_else(|| config.active_profile.clone());
 
         self.check_server(&config, &name, origin)?;
 
-        let credentials = self.oauth.authorize(origin, no_browser).await?;
+        let credentials = self.oauth.authorize(origin, no_browser, admin).await?;
         let _guard = self.profiles.lock()?;
         let mut config = self.profiles.read()?;
 

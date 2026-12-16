@@ -4,11 +4,13 @@ use aws_lc_rs::digest::{SHA256, digest};
 use canopy_server_repositories::{
     session::{Session, SessionRepository},
     tenant::TenantId,
-    users::UserId,
+    users::{UserId, UserKind},
 };
 use chrono::{DateTime, Duration, Utc};
 use openidconnect::CsrfToken;
 use uuid::Uuid;
+
+use crate::authn::oauth::{CanopyOAuthSubject, OAuthConsentService};
 
 use super::{AccountVerifier, AuthenticationServiceError as Error, valid_login_secret};
 
@@ -103,10 +105,15 @@ impl SessionService {
             .filter(|session| session.revoked_at.is_none() && session.expires_at > Utc::now())
             .ok_or(Error::InvalidSessionToken)?;
 
-        self.accounts
+        let account = self
+            .accounts
             .verify(session.tenant_id, session.user_id)
             .await?
             .ok_or(Error::InvalidSessionToken)?;
+
+        if account.user.kind != UserKind::Human {
+            return Err(Error::InvalidSessionToken);
+        }
 
         Ok(session)
     }
@@ -114,9 +121,9 @@ impl SessionService {
     pub async fn logout_everywhere(
         &self,
         session: &Session,
-        oauth: &crate::oauth::OAuthConsentService,
+        oauth: &OAuthConsentService,
     ) -> Result<(), Error> {
-        let subject = crate::oauth::CanopyOAuthSubject::new(session.tenant_id, session.user_id);
+        let subject = CanopyOAuthSubject::new(session.tenant_id, session.user_id);
 
         for grant in oauth.list_active_grants(subject).await? {
             oauth.revoke_user_grant(subject, &grant.consent_id).await?;

@@ -49,7 +49,15 @@ pub struct Profile {
     pub avatar_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserKind {
+    Human,
+    ServiceAccount,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum UserStatus {
     Active,
     Inactive,
@@ -63,15 +71,43 @@ pub enum UserRole {
     Owner,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewServiceAccount {
+    pub display_name: String,
+    pub description: Option<String>,
+    pub role: UserRole,
+    pub created_by: Option<UserId>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServiceAccountPatch {
+    pub display_name: Option<String>,
+    pub description: Option<Option<String>>,
+    pub role: Option<UserRole>,
+    pub status: Option<UserStatus>,
+}
+
 #[derive(Debug, Clone)]
 pub struct User {
     pub id: UserId,
+    pub kind: UserKind,
     pub status: UserStatus,
     pub role: UserRole,
     pub revision: u64,
     pub profile: Profile,
+    pub description: Option<String>,
+    pub created_by: Option<UserId>,
     pub created_at: DateTime<Utc>,
     pub profile_synced_at: DateTime<Utc>,
+}
+
+impl User {
+    pub fn email(&self) -> Option<&str> {
+        match self.kind {
+            UserKind::Human => Some(self.profile.email.as_str()),
+            UserKind::ServiceAccount => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +197,34 @@ pub trait UserRepository: Send + Sync {
         id: UserId,
         role: UserRole,
     ) -> Result<User, UserRepositoryError>;
+
+    /// Create a new active service account.
+    async fn create_service_account(
+        &self,
+        tenant_id: TenantId,
+        service_account: NewServiceAccount,
+    ) -> Result<User, UserRepositoryError>;
+
+    /// List all service accounts in `tenant_id`.
+    async fn list_service_accounts(
+        &self,
+        tenant_id: TenantId,
+    ) -> Result<Vec<User>, UserRepositoryError>;
+
+    /// Update a service account's mutable fields.
+    async fn update_service_account(
+        &self,
+        tenant_id: TenantId,
+        id: UserId,
+        patch: ServiceAccountPatch,
+    ) -> Result<User, UserRepositoryError>;
+
+    /// Delete a service account by identifier, returning `None` if missing or not a service account.
+    async fn delete_service_account(
+        &self,
+        tenant_id: TenantId,
+        id: UserId,
+    ) -> Result<Option<User>, UserRepositoryError>;
 
     /// Explicit deletion removes the user's identity mappings atomically.
     async fn delete(

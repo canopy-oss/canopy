@@ -33,6 +33,7 @@ fn user(id: UserId, status: UserStatus) -> User {
 
     User {
         id,
+        kind: canopy_server_repositories::users::UserKind::Human,
         status,
         role: UserRole::Member,
         revision: 1,
@@ -42,6 +43,8 @@ fn user(id: UserId, status: UserStatus) -> User {
             email_verified: true,
             avatar_url: None,
         },
+        description: None,
+        created_by: None,
         created_at: now,
         profile_synced_at: now,
     }

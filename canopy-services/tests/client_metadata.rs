@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use canopy_services::{
-    oauth::{ClientMetadataResolver, ClientMetadataResolverError, HttpClientMetadataResolver},
+    authn::oauth::{
+        ClientMetadataResolver, ClientMetadataResolverError, HttpClientMetadataResolver,
+    },
     utils::http::{CanopyHttpClient, HttpConfig},
 };
 use oauth_as::{CimdPolicy, ClientIdUrl};

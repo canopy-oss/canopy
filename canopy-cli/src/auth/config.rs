@@ -17,6 +17,12 @@ impl FileProfiles {
         Self { directory }
     }
 
+    pub fn default_directory() -> Option<PathBuf> {
+        std::env::var_os("CANOPY_CLI_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(|| dirs::config_dir().map(|path| path.join("canopy").join("cli")))
+    }
+
     fn directory(&self) -> Result<&std::path::Path, ConfigError> {
         Ok(self
             .directory
@@ -28,11 +34,7 @@ impl FileProfiles {
 
 impl Default for FileProfiles {
     fn default() -> Self {
-        let directory = std::env::var_os("CANOPY_CLI_CONFIG_DIR")
-            .map(PathBuf::from)
-            .or_else(|| dirs::config_dir().map(|path| path.join("canopy").join("cli")));
-
-        Self::new(directory)
+        Self::new(Self::default_directory())
     }
 }
 
