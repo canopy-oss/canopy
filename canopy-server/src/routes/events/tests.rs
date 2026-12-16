@@ -8,15 +8,15 @@ use axum::{
 use canopy_protocol::{ApiScope, McpScope, Scope, chrono::Utc};
 use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::{
-    api_token::{ApiToken, MockApiTokenRepository},
     plugin::MockPluginRepository,
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
-    users::{MockUserRepository, Profile, User, UserKind, UserRole, UserStatus},
+    users::{ApiToken, MockUserRepository, Profile, User, UserKind, UserRole, UserStatus},
 };
 use canopy_services::{
-    authn::AccountVerifier,
-    authn::api_token::{API_TOKEN_PREFIX, ApiTokenService, BearerAuthService, api_token_hash},
-    authn::oauth::{MockOAuthServer, OAuthConfig, OAuthResourceService},
+    authn::{
+        API_TOKEN_PREFIX, AccountVerifier, BearerAuthService, api_token_hash,
+        oauth::{MockOAuthServer, OAuthConfig, OAuthResourceService},
+    },
     authz::AuthorizationService,
     events::{EventService, EventServiceConfig},
 };
@@ -91,29 +91,28 @@ fn app(tokens: Vec<ApiToken>) -> axum::Router {
         }))
     });
 
-    let mut repo = MockApiTokenRepository::new();
-
-    repo.expect_find_by_hash().returning(move |hash| {
+    users.expect_find_api_token_by_hash().returning(move |hash| {
         Ok(tokens
             .iter()
             .find(|token| token.token_hash == hash)
             .cloned())
     });
 
-    repo.expect_touch_last_used().returning(|_, _, _| Ok(()));
+    users
+        .expect_touch_api_token_last_used()
+        .returning(|_, _, _| Ok(()));
 
     let users = Arc::new(users);
     let tenants = Arc::new(tenants);
     let accounts = AccountVerifier::new(users.clone(), tenants.clone());
-    let api_tokens = Arc::new(ApiTokenService::new(Arc::new(repo), accounts.clone()));
 
     let oauth = Arc::new(OAuthResourceService::new(
         OAuthConfig::builder(ORIGIN).build(),
         Arc::new(MockOAuthServer::new()),
-        accounts,
+        accounts.clone(),
     ));
 
-    let bearer = Arc::new(BearerAuthService::new(oauth, api_tokens));
+    let bearer = Arc::new(BearerAuthService::new(oauth, users.clone(), accounts));
 
     let authorization = Arc::new(AuthorizationService::new(
         users,

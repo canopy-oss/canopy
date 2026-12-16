@@ -186,7 +186,7 @@ async fn provisioning_returns_the_final_user_after_linking_and_committing() {
 
     transaction
         .expect_create()
-        .with(eq(created.profile.clone()))
+        .with(eq(NewUser::Human(created.profile.clone())))
         .once()
         .in_sequence(&mut sequence)
         .return_once(move |_| Ok(stored));
@@ -499,7 +499,7 @@ async fn failed_identity_creation_cancels_the_pending_user() {
 
     transaction
         .expect_create()
-        .with(eq(created.profile.clone()))
+        .with(eq(NewUser::Human(created.profile.clone())))
         .once()
         .in_sequence(&mut sequence)
         .return_once(move |_| Ok(stored));
@@ -708,7 +708,7 @@ async fn email_conflict_during_creation_is_returned_without_retrying() {
 
     transaction
         .expect_create()
-        .with(eq(incoming.clone()))
+        .with(eq(NewUser::Human(incoming.clone())))
         .once()
         .in_sequence(&mut sequence)
         .return_once(|_| Err(UserRepositoryError::EmailConflict));
@@ -748,7 +748,7 @@ async fn missing_user_after_identity_creation_cancels_the_transaction() {
 
     transaction
         .expect_create()
-        .with(eq(created.profile.clone()))
+        .with(eq(NewUser::Human(created.profile.clone())))
         .once()
         .in_sequence(&mut sequence)
         .return_once(move |_| Ok(stored));

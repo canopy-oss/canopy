@@ -1,7 +1,16 @@
-use canopy_server_repositories::users::{MockUserRepository, Profile, User};
-use chrono::Utc;
+use std::collections::BTreeSet;
+
+use canopy_protocol::{ApiScope, Scope};
+use canopy_server_repositories::{
+    tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
+    users::{MockUserRepository, Profile, User},
+};
+use chrono::{Duration, Utc};
 use mockall::predicate::eq;
+use oauth_as::{ClientId, ScopeSet};
 use uuid::Uuid;
+
+use crate::authn::{AccountVerifier, AuthenticatedPrincipal, AuthenticationContext, is_api_token};
 
 use super::*;
 
@@ -25,6 +34,34 @@ fn user() -> User {
     }
 }
 
+fn enabled_tenants() -> Arc<MockTenantRepository> {
+    let mut tenants = MockTenantRepository::new();
+
+    tenants.expect_get().returning(|id| {
+        Ok(Some(Tenant {
+            id,
+            slug: "acme".parse().unwrap(),
+            root_plugin_instance: None,
+            auth: AuthConfig::Oidc(TenantOidcConfig {
+                issuer_url: "https://idp.example".into(),
+                client_id: "canopy".into(),
+                client_secret: "secret".into(),
+                redirect_uri: "https://canopy.example/api/auth/callback".into(),
+                max_age_seconds: None,
+            }),
+        }))
+    });
+
+    Arc::new(tenants)
+}
+
+fn user_service(repository: MockUserRepository) -> UserService {
+    let repository = Arc::new(repository);
+    let accounts = AccountVerifier::new(repository.clone(), enabled_tenants());
+
+    UserService::new(repository, accounts)
+}
+
 #[tokio::test]
 async fn reads_only_the_requested_user_within_the_verified_tenant() {
     let tenant_id = Uuid::from_u128(1).into();
@@ -36,12 +73,13 @@ async fn reads_only_the_requested_user_within_the_verified_tenant() {
         .once()
         .return_once(|_, _| Ok(Some(user())));
 
-    let service = UserService::new(Arc::new(repository));
+    let service = user_service(repository);
+
     let profile = service
-        .get_profile(&crate::authn::AuthenticatedPrincipal::session(
+        .get_profile(&AuthenticatedPrincipal::session(
             tenant_id,
             user().id,
-            uuid::Uuid::nil(),
+            Uuid::nil(),
         ))
         .await
         .unwrap();
@@ -55,7 +93,7 @@ async fn reads_only_the_requested_user_within_the_verified_tenant() {
             display_name: "Alice".into(),
             email: Some("alice@example.com".into()),
             email_verified: true,
-            avatar_url: None
+            avatar_url: None,
         }
     );
 }
@@ -72,13 +110,13 @@ async fn missing_and_inactive_users_do_not_return_profiles() {
             Ok(inactive.then_some(user))
         });
 
-        let service = UserService::new(Arc::new(repository));
+        let service = user_service(repository);
 
         let result = service
-            .get_profile(&crate::authn::AuthenticatedPrincipal::session(
+            .get_profile(&AuthenticatedPrincipal::session(
                 Uuid::from_u128(1).into(),
                 user().id,
-                uuid::Uuid::nil(),
+                Uuid::nil(),
             ))
             .await;
 
@@ -100,16 +138,115 @@ async fn repository_failures_propagate_without_a_profile() {
         ))
     });
 
-    let service = UserService::new(Arc::new(repository));
+    let service = user_service(repository);
 
     assert!(matches!(
         service
-            .get_profile(&crate::authn::AuthenticatedPrincipal::session(
+            .get_profile(&AuthenticatedPrincipal::session(
                 Uuid::from_u128(1).into(),
                 user().id,
-                uuid::Uuid::nil()
+                Uuid::nil()
             ))
             .await,
-        Err(UserServiceError::Repository(_))
+        Err(UserServiceError::Internal(_))
     ));
+}
+
+#[tokio::test]
+async fn personal_token_operations_require_active_human_session_and_role_scopes() {
+    let tenant_id = TenantId::from(Uuid::from_u128(1));
+    let mut repository = MockUserRepository::new();
+
+    repository.expect_get().returning(|_, _| Ok(Some(user())));
+    repository.expect_create_api_token().returning(Ok);
+    repository.expect_list_api_tokens().returning(|_, _| Ok(vec![]));
+    repository
+        .expect_revoke_api_token()
+        .returning(|_, _, _, _| Ok(true));
+
+    let service = user_service(repository);
+
+    let oauth_principal = AuthenticatedPrincipal {
+        tenant_id,
+        user_id: user().id,
+        authentication: AuthenticationContext::OAuth {
+            client_id: ClientId::new("canopy-cli"),
+            scopes: ScopeSet::parse("api:read api:write").unwrap(),
+            family_id: None,
+            token_id: "tok".into(),
+        },
+    };
+
+    let request = CreateApiToken {
+        name: "cli".parse().unwrap(),
+        scopes: BTreeSet::from([Scope::Api(ApiScope::Read)]),
+        expires_at: None,
+    };
+
+    assert!(matches!(
+        service
+            .create_personal_token(&oauth_principal, request.clone())
+            .await,
+        Err(UserServiceError::SessionRequired)
+    ));
+
+    assert!(matches!(
+        service.list_personal_tokens(&oauth_principal).await,
+        Err(UserServiceError::SessionRequired)
+    ));
+
+    assert!(matches!(
+        service
+            .revoke_personal_token(&oauth_principal, Uuid::from_u128(1).into())
+            .await,
+        Err(UserServiceError::SessionRequired)
+    ));
+
+    let session = AuthenticatedPrincipal::session(tenant_id, user().id, Uuid::from_u128(9));
+
+    let admin_request = CreateApiToken {
+        name: "admin-pat".parse().unwrap(),
+        scopes: BTreeSet::from([Scope::Api(ApiScope::AdminRead)]),
+        expires_at: None,
+    };
+
+    assert!(matches!(
+        service.create_personal_token(&session, admin_request).await,
+        Err(UserServiceError::ForbiddenScope)
+    ));
+
+    let past_request = CreateApiToken {
+        name: "expired".parse().unwrap(),
+        scopes: BTreeSet::from([Scope::Api(ApiScope::Read)]),
+        expires_at: Some(Utc::now() - Duration::minutes(1)),
+    };
+
+    assert!(matches!(
+        service.create_personal_token(&session, past_request).await,
+        Err(UserServiceError::InvalidExpiration)
+    ));
+
+    let issued = service
+        .create_personal_token(&session, request)
+        .await
+        .unwrap();
+
+    assert!(is_api_token(&issued.token));
+    assert_eq!(issued.summary.name, "cli");
+    assert_eq!(issued.summary.scopes, vec![Scope::Api(ApiScope::Read)]);
+
+    assert!(
+        service
+            .list_personal_tokens(&session)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert!(
+        service
+            .revoke_personal_token(&session, issued.summary.id)
+            .await
+            .is_ok()
+    );
 }

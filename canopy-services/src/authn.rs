@@ -6,12 +6,12 @@ use canopy_server_repositories::pending_login::{
 };
 use canopy_server_repositories::tenant::{TenantId, TenantRepository, TenantRepositoryError};
 use canopy_server_repositories::users::{
-    OIDCInfo, Profile, User, UserKind, UserRepository, UserRepositoryError,
+    NewUser, OIDCInfo, Profile, User, UserKind, UserRepository, UserRepositoryError,
     UserRepositoryTransaction, UserStatus,
 };
 
 mod account;
-pub mod api_token;
+pub mod bearer;
 mod callback;
 mod login;
 pub mod oauth;
@@ -23,6 +23,9 @@ mod test_support;
 mod tests;
 
 pub use account::{AccountVerifier, AccountVerifierError, ActiveAccount};
+pub use bearer::{
+    API_TOKEN_PREFIX, BearerAuthError, BearerAuthService, api_token_hash, is_api_token,
+};
 pub use callback::{LoginCallback, LoginSession, valid_login_secret, valid_return_path};
 pub use login::TenantLogin;
 pub use session::{SessionConfig, SessionService, session_hash};
@@ -240,7 +243,7 @@ impl AuthenticationService {
             return Self::sync_profile(repository, user, profile).await;
         }
 
-        let user = repository.create(profile).await?;
+        let user = repository.create(NewUser::Human(profile)).await?;
 
         repository.create_identity(user.id, identity).await?;
 

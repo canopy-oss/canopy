@@ -6,14 +6,12 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use canopy_api_client::types::{ConsentDecision, ConsentDecisionResponse};
-use canopy_server_repositories::{
-    api_token::MockApiTokenRepository, tenant::MockTenantRepository, users::MockUserRepository,
-};
+use canopy_server_repositories::{tenant::MockTenantRepository, users::MockUserRepository};
 use canopy_server_repositories_seaorm::{
     SeaOrmOAuthRepository, SeaOrmPendingOAuthAuthorizationRepository, connect, migrate,
 };
 use canopy_services::authn::{
-    api_token::{ApiTokenService, BearerAuthService},
+    BearerAuthService,
     oauth::{
         AuthorizationServer, MockClientMetadataResolver, OAuthConfig, OAuthConsentService,
         OAuthResourceService,
@@ -57,12 +55,14 @@ async fn build_app() -> Router {
     let user = canopy_server_repositories::users::UserRepository::create(
         &users_db,
         tenant.id,
-        canopy_server_repositories::users::Profile {
-            display_name: "Alice".into(),
-            email: "alice@example.com".into(),
-            email_verified: true,
-            avatar_url: None,
-        },
+        canopy_server_repositories::users::NewUser::Human(
+            canopy_server_repositories::users::Profile {
+                display_name: "Alice".into(),
+                email: "alice@example.com".into(),
+                email_verified: true,
+                avatar_url: None,
+            },
+        ),
     )
     .await
     .unwrap();
@@ -191,21 +191,21 @@ async fn build_app() -> Router {
         accounts.clone(),
     ));
 
-    let api_tokens = Arc::new(ApiTokenService::new(
-        Arc::new(MockApiTokenRepository::new()),
+    let bearer = Arc::new(BearerAuthService::new(
+        resources.clone(),
+        users.clone(),
         accounts.clone(),
     ));
-
-    let bearer = Arc::new(BearerAuthService::new(resources.clone(), api_tokens));
 
     let oauth_consent = Arc::new(OAuthConsentService::new(
         config,
         server.clone(),
         pending_oauth_repository,
-        accounts,
+        accounts.clone(),
         Arc::new(resolver),
     ));
 
+    let user_service = Arc::new(canopy_services::user::UserService::new(users, accounts));
     let origins = RequestOrigins::new(Some(ORIGIN.parse().unwrap()));
 
     router(server, oauth_consent.clone())
@@ -213,10 +213,9 @@ async fn build_app() -> Router {
             crate::routes::auth::router().with_state(origins.clone()),
         ))
         .merge(Router::from(consent_router().with_state(origins)))
-        .merge(Router::from(crate::routes::user::router()))
-        .layer(Extension(Arc::new(
-            canopy_services::user::UserService::new(users),
-        )))
+        .merge(Router::from(
+            crate::routes::user::router().with_state(user_service),
+        ))
         .layer(Extension(resources))
         .layer(Extension(bearer))
         .layer(Extension(oauth_consent))

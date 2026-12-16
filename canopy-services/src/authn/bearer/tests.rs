@@ -1,17 +1,15 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use canopy_protocol::{ApiScope, McpScope, Scope, TenantId, UserId};
 use canopy_server_repositories::{
-    api_token::{ApiToken, MockApiTokenRepository},
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
-    users::{MockUserRepository, Profile, User, UserKind, UserRole, UserStatus},
+    users::{ApiToken, MockUserRepository, Profile, User, UserKind, UserRole, UserStatus},
 };
 use chrono::{Duration, Utc};
-use oauth_as::{ClientId, ScopeSet};
 use uuid::Uuid;
 
 use crate::authn::{
-    AccountVerifier, AuthenticatedPrincipal, AuthenticationContext,
+    AccountVerifier,
     oauth::{MockOAuthServer, OAuthConfig, OAuthResourceService},
 };
 
@@ -72,113 +70,18 @@ fn enabled_tenants() -> Arc<MockTenantRepository> {
     Arc::new(tenants)
 }
 
-#[tokio::test]
-async fn personal_token_operations_require_active_human_session_and_role_scopes() {
-    let mut users = MockUserRepository::new();
+fn bearer_service(users: Arc<MockUserRepository>) -> BearerAuthService {
+    let accounts = AccountVerifier::new(users.clone(), enabled_tenants());
+    let config = OAuthConfig::builder("https://canopy.example.com").build();
+    let oauth_server = MockOAuthServer::new();
 
-    users.expect_get().returning(|_, id| {
-        Ok(Some(sample_user(
-            id,
-            UserKind::Human,
-            UserRole::Member,
-            UserStatus::Active,
-        )))
-    });
-
-    let mut repo = MockApiTokenRepository::new();
-
-    repo.expect_create().returning(Ok);
-    repo.expect_list_for_user().returning(|_, _| Ok(vec![]));
-    repo.expect_revoke().returning(|_, _, _, _| Ok(true));
-
-    let service = ApiTokenService::new(
-        Arc::new(repo),
-        AccountVerifier::new(Arc::new(users), enabled_tenants()),
-    );
-
-    let oauth_principal = AuthenticatedPrincipal {
-        tenant_id: tenant_id(),
-        user_id: user_id(2),
-        authentication: AuthenticationContext::OAuth {
-            client_id: ClientId::new("canopy-cli"),
-            scopes: ScopeSet::parse("api:read api:write").unwrap(),
-            family_id: None,
-            token_id: "tok".into(),
-        },
-    };
-
-    let request = CreateApiToken {
-        name: "cli".parse().unwrap(),
-        scopes: BTreeSet::from([Scope::Api(ApiScope::Read)]),
-        expires_at: None,
-    };
-
-    assert!(matches!(
-        service
-            .create_personal_token(&oauth_principal, request.clone())
-            .await,
-        Err(ApiTokenServiceError::SessionRequired)
+    let oauth = Arc::new(OAuthResourceService::new(
+        config,
+        Arc::new(oauth_server),
+        accounts.clone(),
     ));
 
-    assert!(matches!(
-        service.list_personal_tokens(&oauth_principal).await,
-        Err(ApiTokenServiceError::SessionRequired)
-    ));
-
-    assert!(matches!(
-        service
-            .revoke_personal_token(&oauth_principal, Uuid::from_u128(1).into())
-            .await,
-        Err(ApiTokenServiceError::SessionRequired)
-    ));
-
-    let session = AuthenticatedPrincipal::session(tenant_id(), user_id(2), Uuid::from_u128(9));
-
-    let admin_request = CreateApiToken {
-        name: "admin-pat".parse().unwrap(),
-        scopes: BTreeSet::from([Scope::Api(ApiScope::AdminRead)]),
-        expires_at: None,
-    };
-
-    assert!(matches!(
-        service.create_personal_token(&session, admin_request).await,
-        Err(ApiTokenServiceError::ForbiddenScope)
-    ));
-
-    let past_request = CreateApiToken {
-        name: "expired".parse().unwrap(),
-        scopes: BTreeSet::from([Scope::Api(ApiScope::Read)]),
-        expires_at: Some(Utc::now() - Duration::minutes(1)),
-    };
-
-    assert!(matches!(
-        service.create_personal_token(&session, past_request).await,
-        Err(ApiTokenServiceError::InvalidExpiration)
-    ));
-
-    let issued = service
-        .create_personal_token(&session, request)
-        .await
-        .unwrap();
-
-    assert!(is_api_token(&issued.token));
-    assert_eq!(issued.summary.name, "cli");
-    assert_eq!(issued.summary.scopes, vec![Scope::Api(ApiScope::Read)]);
-
-    assert!(
-        service
-            .list_personal_tokens(&session)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-
-    assert!(
-        service
-            .revoke_personal_token(&session, issued.summary.id)
-            .await
-            .is_ok()
-    );
+    BearerAuthService::new(oauth, users, accounts)
 }
 
 #[tokio::test]
@@ -202,20 +105,22 @@ async fn authenticate_validates_hash_expiry_revocation_account_and_scopes() {
         created_by: None,
     };
 
-    let mut repo = MockApiTokenRepository::new();
+    let mut users = MockUserRepository::new();
     let stored_clone = base.clone();
 
-    repo.expect_find_by_hash().returning(move |presented| {
-        if presented == stored_clone.token_hash.as_slice() {
-            Ok(Some(stored_clone.clone()))
-        } else {
-            Ok(None)
-        }
-    });
+    users
+        .expect_find_api_token_by_hash()
+        .returning(move |presented| {
+            if presented == stored_clone.token_hash.as_slice() {
+                Ok(Some(stored_clone.clone()))
+            } else {
+                Ok(None)
+            }
+        });
 
-    repo.expect_touch_last_used().returning(|_, _, _| Ok(()));
-
-    let mut users = MockUserRepository::new();
+    users
+        .expect_touch_api_token_last_used()
+        .returning(|_, _, _| Ok(()));
 
     users.expect_get().returning(|_, id| {
         Ok(Some(sample_user(
@@ -226,13 +131,10 @@ async fn authenticate_validates_hash_expiry_revocation_account_and_scopes() {
         )))
     });
 
-    let service = ApiTokenService::new(
-        Arc::new(repo),
-        AccountVerifier::new(Arc::new(users), enabled_tenants()),
-    );
+    let service = bearer_service(Arc::new(users));
 
     let principal = service
-        .authenticate(&raw, Scope::Mcp(McpScope::Access))
+        .authenticate_api_token(&raw, Scope::Mcp(McpScope::Access))
         .await
         .unwrap();
 
@@ -243,14 +145,14 @@ async fn authenticate_validates_hash_expiry_revocation_account_and_scopes() {
 
     assert!(matches!(
         service
-            .authenticate(&raw, Scope::Api(ApiScope::Write))
+            .authenticate_api_token(&raw, Scope::Api(ApiScope::Write))
             .await,
         Err(BearerAuthError::InsufficientScope)
     ));
 
     assert!(matches!(
         service
-            .authenticate(
+            .authenticate_api_token(
                 &format!("{API_TOKEN_PREFIX}unknown"),
                 Scope::Api(ApiScope::Read)
             )
@@ -260,7 +162,7 @@ async fn authenticate_validates_hash_expiry_revocation_account_and_scopes() {
 
     assert!(matches!(
         service
-            .authenticate("not-a-cnp-token", Scope::Api(ApiScope::Read))
+            .authenticate_api_token("not-a-cnp-token", Scope::Api(ApiScope::Read))
             .await,
         Err(BearerAuthError::InvalidToken)
     ));
@@ -281,12 +183,11 @@ async fn authenticate_validates_hash_expiry_revocation_account_and_scopes() {
             candidate.revoked_at = Some(now);
         }
 
-        let mut repo = MockApiTokenRepository::new();
-
-        repo.expect_find_by_hash()
-            .returning(move |_| Ok(Some(candidate.clone())));
-
         let mut users = MockUserRepository::new();
+
+        users
+            .expect_find_api_token_by_hash()
+            .returning(move |_| Ok(Some(candidate.clone())));
 
         users.expect_get().returning(move |_, id| {
             Ok(Some(sample_user(
@@ -297,13 +198,12 @@ async fn authenticate_validates_hash_expiry_revocation_account_and_scopes() {
             )))
         });
 
-        let service = ApiTokenService::new(
-            Arc::new(repo),
-            AccountVerifier::new(Arc::new(users), enabled_tenants()),
-        );
+        let service = bearer_service(Arc::new(users));
 
         assert!(matches!(
-            service.authenticate(&raw, Scope::Api(ApiScope::Read)).await,
+            service
+                .authenticate_api_token(&raw, Scope::Api(ApiScope::Read))
+                .await,
             Err(BearerAuthError::InvalidToken)
         ));
     }
@@ -315,9 +215,9 @@ async fn bearer_auth_service_routes_api_tokens_without_calling_oauth_introspect(
     let hash = api_token_hash(&raw);
     let now = Utc::now();
 
-    let mut repo = MockApiTokenRepository::new();
+    let mut users = MockUserRepository::new();
 
-    repo.expect_find_by_hash().returning(move |_| {
+    users.expect_find_api_token_by_hash().returning(move |_| {
         Ok(Some(ApiToken {
             id: Uuid::from_u128(60).into(),
             tenant_id: tenant_id(),
@@ -334,9 +234,9 @@ async fn bearer_auth_service_routes_api_tokens_without_calling_oauth_introspect(
         }))
     });
 
-    repo.expect_touch_last_used().returning(|_, _, _| Ok(()));
-
-    let mut users = MockUserRepository::new();
+    users
+        .expect_touch_api_token_last_used()
+        .returning(|_, _, _| Ok(()));
 
     users.expect_get().returning(|_, id| {
         Ok(Some(sample_user(
@@ -347,18 +247,7 @@ async fn bearer_auth_service_routes_api_tokens_without_calling_oauth_introspect(
         )))
     });
 
-    let accounts = AccountVerifier::new(Arc::new(users), enabled_tenants());
-    let api_tokens = Arc::new(ApiTokenService::new(Arc::new(repo), accounts.clone()));
-
-    let config = OAuthConfig::builder("https://canopy.example.com").build();
-    let oauth_server = MockOAuthServer::new();
-    let oauth = Arc::new(OAuthResourceService::new(
-        config,
-        Arc::new(oauth_server),
-        accounts,
-    ));
-
-    let bearer = BearerAuthService::new(oauth, api_tokens);
+    let bearer = bearer_service(Arc::new(users));
 
     assert!(
         bearer

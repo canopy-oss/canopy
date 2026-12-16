@@ -5,7 +5,6 @@ pub mod events;
 pub mod health;
 pub mod plugin_assets;
 pub mod rpc;
-pub mod service_account;
 pub mod tenant;
 pub mod user;
 pub mod utils;

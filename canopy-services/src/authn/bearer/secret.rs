@@ -11,14 +11,14 @@ const SECRET_BYTES: usize = 32;
 const DISPLAY_PREFIX_LEN: usize = 12;
 
 /// Generated plaintext API token along with its non-secret display prefix and SHA-256 hash.
-pub(super) struct GeneratedSecret {
+pub(crate) struct GeneratedApiTokenSecret {
     pub plaintext: String,
     pub prefix: String,
     pub hash: Vec<u8>,
 }
 
 /// Generates a high-entropy `cnp_`-prefixed API token.
-pub(super) fn generate() -> GeneratedSecret {
+pub(crate) fn generate() -> GeneratedApiTokenSecret {
     let mut bytes = [0u8; SECRET_BYTES];
 
     fill(&mut bytes).expect("system CSPRNG failure");
@@ -27,7 +27,7 @@ pub(super) fn generate() -> GeneratedSecret {
     let prefix = plaintext.chars().take(DISPLAY_PREFIX_LEN).collect();
     let hash = hash(&plaintext);
 
-    GeneratedSecret {
+    GeneratedApiTokenSecret {
         plaintext,
         prefix,
         hash,

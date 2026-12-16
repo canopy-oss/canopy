@@ -14,7 +14,6 @@ use canopy_protocol::{
 };
 use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::{
-    api_token::MockApiTokenRepository,
     plugin::{
         AccessMode, InstanceAccess, MockPluginRepository, MockPluginRepositoryTransaction,
         PluginRepositoryTransaction,
@@ -25,7 +24,6 @@ use canopy_server_repositories::{
 use canopy_services::{
     authn::{
         AccountVerifier,
-        api_token::ApiTokenService,
         oauth::{
             CanopyOAuthSubject, ClientId, IssuedToken, MockOAuthServer, OAuthConfig,
             OAuthResourceService, ScopeSet,
@@ -234,12 +232,11 @@ fn build_app() -> Router {
             .with_protected_resource(mcp_protected_resource),
     );
 
-    let api_tokens = Arc::new(ApiTokenService::new(
-        Arc::new(MockApiTokenRepository::new()),
+    let bearer = Arc::new(BearerAuthService::new(
+        oauth_resource,
+        users.clone(),
         accounts,
     ));
-
-    let bearer = Arc::new(BearerAuthService::new(oauth_resource, api_tokens));
 
     let bootstrap = Arc::new(BootstrapService::new(
         users.clone(),
@@ -623,8 +620,8 @@ async fn protected_resource_metadata_and_authenticated_tools_work_with_mocks() {
 #[tokio::test]
 async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
     use canopy_protocol::{ApiScope, McpScope, Scope};
-    use canopy_server_repositories::api_token::{ApiToken, MockApiTokenRepository};
-    use canopy_services::authn::api_token::{API_TOKEN_PREFIX, ApiTokenService, api_token_hash};
+    use canopy_server_repositories::users::ApiToken;
+    use canopy_services::authn::{API_TOKEN_PREFIX, api_token_hash};
 
     let mcp_secret = format!("{API_TOKEN_PREFIX}mcp-agent-secret-0123456789");
     let api_only_secret = format!("{API_TOKEN_PREFIX}api-only-secret-0123456789");
@@ -632,9 +629,17 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
     let api_only_hash = api_token_hash(&api_only_secret);
     let now = Utc::now();
 
-    let mut token_repo = MockApiTokenRepository::new();
+    let mut tenants = MockTenantRepository::new();
 
-    token_repo.expect_find_by_hash().returning(move |hash| {
+    tenants
+        .expect_get()
+        .returning(|_| Ok(Some(sample_tenant())));
+
+    let mut users = MockUserRepository::new();
+
+    users.expect_get().returning(|_, _| Ok(Some(sample_user())));
+
+    users.expect_find_api_token_by_hash().returning(move |hash| {
         if hash == mcp_hash.as_slice() {
             Ok(Some(ApiToken {
                 id: Uuid::from_u128(101).into(),
@@ -670,19 +675,9 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
         }
     });
 
-    token_repo
-        .expect_touch_last_used()
+    users
+        .expect_touch_api_token_last_used()
         .returning(|_, _, _| Ok(()));
-
-    let mut tenants = MockTenantRepository::new();
-
-    tenants
-        .expect_get()
-        .returning(|_| Ok(Some(sample_tenant())));
-
-    let mut users = MockUserRepository::new();
-
-    users.expect_get().returning(|_, _| Ok(Some(sample_user())));
 
     let mut plugins = MockPluginRepository::new();
 
@@ -709,8 +704,11 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
             .with_protected_resource(mcp_prm),
     );
 
-    let api_tokens = Arc::new(ApiTokenService::new(Arc::new(token_repo), accounts));
-    let bearer = Arc::new(BearerAuthService::new(oauth_resource, api_tokens));
+    let bearer = Arc::new(BearerAuthService::new(
+        oauth_resource,
+        users.clone(),
+        accounts,
+    ));
 
     let bootstrap = Arc::new(BootstrapService::new(
         users.clone(),

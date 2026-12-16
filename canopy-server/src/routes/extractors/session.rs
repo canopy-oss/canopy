@@ -8,9 +8,8 @@ use axum::{
 use axum_extra::extract::cookie::CookieJar;
 use canopy_server_repositories::{session::Session, tenant::TenantId, users::UserId};
 use canopy_services::{
-    authn::api_token::{BearerAuthError, BearerAuthService},
+    authn::{AuthenticatedPrincipal, BearerAuthError, BearerAuthService, SessionService},
     authn::oauth::ApiScope,
-    authn::{AuthenticatedPrincipal, SessionService},
 };
 
 pub(crate) struct AuthenticatedSession(Session);
@@ -206,12 +205,11 @@ fn unauthorized() -> ApiError {
 #[cfg(test)]
 pub(in crate::routes) mod tests {
     use canopy_server_repositories::{
-        api_token::MockApiTokenRepository,
         session::MockSessionRepository,
         tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
         users::{MockUserRepository, Profile, User, UserRole, UserStatus},
     };
-    use canopy_services::authn::{AccountVerifier, api_token::ApiTokenService};
+    use canopy_services::authn::AccountVerifier;
     use chrono::{Duration, Utc};
     use uuid::Uuid;
 
@@ -417,7 +415,8 @@ pub(in crate::routes) mod tests {
             }))
         });
 
-        let accounts = AccountVerifier::new(Arc::new(users), Arc::new(tenants));
+        let users = Arc::new(users);
+        let accounts = AccountVerifier::new(users.clone(), Arc::new(tenants));
 
         let resource_service = Arc::new(OAuthResourceService::new(
             config,
@@ -425,12 +424,7 @@ pub(in crate::routes) mod tests {
             accounts.clone(),
         ));
 
-        let api_tokens = Arc::new(ApiTokenService::new(
-            Arc::new(MockApiTokenRepository::new()),
-            accounts,
-        ));
-
-        let bearer_service = Arc::new(BearerAuthService::new(resource_service, api_tokens));
+        let bearer_service = Arc::new(BearerAuthService::new(resource_service, users, accounts));
 
         let (mut parts, _) = axum::http::Request::builder()
             .method("GET")

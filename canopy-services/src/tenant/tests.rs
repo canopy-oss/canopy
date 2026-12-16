@@ -2,7 +2,6 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use canopy_protocol::{ApiScope, McpScope, Scope, TenantId, UserId};
 use canopy_server_repositories::{
-    api_token::MockApiTokenRepository,
     plugin::MockPluginRepository,
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
     users::{MockUserRepository, Profile, User, UserKind, UserRole, UserStatus},
@@ -12,9 +11,9 @@ use oauth_as::{ClientId, ScopeSet};
 use uuid::Uuid;
 
 use crate::{
-    authn::api_token::{ApiTokenService, CreateApiToken},
     authn::{AccountVerifier, AuthenticatedPrincipal, AuthenticationContext},
     authz::AuthorizationService,
+    user::{CreateApiToken, UserService},
 };
 
 use super::*;
@@ -74,6 +73,20 @@ fn enabled_tenants() -> Arc<MockTenantRepository> {
     Arc::new(tenants)
 }
 
+fn tenant_service(users: Arc<MockUserRepository>) -> TenantService {
+    let tenants = enabled_tenants();
+    let accounts = AccountVerifier::new(users.clone(), tenants.clone());
+    let user_service = Arc::new(UserService::new(users.clone(), accounts));
+
+    let authz = Arc::new(AuthorizationService::new(
+        users.clone(),
+        tenants.clone(),
+        Arc::new(MockPluginRepository::new()),
+    ));
+
+    TenantService::new(tenants, users, authz, user_service)
+}
+
 #[tokio::test]
 async fn member_service_account_cannot_receive_admin_scoped_tokens() {
     let admin_id = user_id(10);
@@ -101,28 +114,13 @@ async fn member_service_account_cannot_receive_admin_scoped_tokens() {
         }
     });
 
-    let users = Arc::new(users);
-    let tenants = enabled_tenants();
-    let mut token_repo = MockApiTokenRepository::new();
+    users.expect_create_api_token().returning(Ok);
 
-    token_repo.expect_create().returning(Ok);
-
-    let api_tokens = Arc::new(ApiTokenService::new(
-        Arc::new(token_repo),
-        AccountVerifier::new(users.clone(), tenants.clone()),
-    ));
-
-    let authz = Arc::new(AuthorizationService::new(
-        users.clone(),
-        tenants,
-        Arc::new(MockPluginRepository::new()),
-    ));
-
-    let service = ServiceAccountService::new(users, authz, api_tokens);
+    let service = tenant_service(Arc::new(users));
     let admin = AuthenticatedPrincipal::session(tenant_id(), admin_id, Uuid::from_u128(99));
 
     let forbidden = service
-        .create_token(
+        .create_service_account_token(
             &admin,
             sa_id,
             CreateApiToken {
@@ -133,13 +131,10 @@ async fn member_service_account_cannot_receive_admin_scoped_tokens() {
         )
         .await;
 
-    assert!(matches!(
-        forbidden,
-        Err(ServiceAccountServiceError::ForbiddenScope)
-    ));
+    assert!(matches!(forbidden, Err(TenantServiceError::ForbiddenScope)));
 
     let issued = service
-        .create_token(
+        .create_service_account_token(
             &admin,
             sa_id,
             CreateApiToken {
@@ -175,30 +170,12 @@ async fn service_account_delete_refuses_human_users() {
         )))
     });
 
-    users
-        .expect_delete_service_account()
-        .returning(|_, _| Ok(None));
-
-    let users = Arc::new(users);
-    let tenants = enabled_tenants();
-
-    let api_tokens = Arc::new(ApiTokenService::new(
-        Arc::new(MockApiTokenRepository::new()),
-        AccountVerifier::new(users.clone(), tenants.clone()),
-    ));
-
-    let authz = Arc::new(AuthorizationService::new(
-        users.clone(),
-        tenants,
-        Arc::new(MockPluginRepository::new()),
-    ));
-
-    let service = ServiceAccountService::new(users, authz, api_tokens);
+    let service = tenant_service(Arc::new(users));
     let admin = AuthenticatedPrincipal::session(tenant_id(), admin_id, Uuid::from_u128(99));
 
     assert!(matches!(
-        service.delete(&admin, human_id).await,
-        Err(ServiceAccountServiceError::NotFound)
+        service.delete_service_account(&admin, human_id).await,
+        Err(TenantServiceError::NotFound)
     ));
 }
 
@@ -237,7 +214,7 @@ async fn service_account_operations_enforce_roles_scopes_and_active_status() {
         }
     });
 
-    users.expect_list_service_accounts().returning(move |_| {
+    users.expect_list().returning(move |_, _| {
         Ok(vec![sample_user(
             inactive_sa_id,
             UserKind::ServiceAccount,
@@ -246,27 +223,13 @@ async fn service_account_operations_enforce_roles_scopes_and_active_status() {
         )])
     });
 
-    let users = Arc::new(users);
-    let tenants = enabled_tenants();
-
-    let api_tokens = Arc::new(ApiTokenService::new(
-        Arc::new(MockApiTokenRepository::new()),
-        AccountVerifier::new(users.clone(), tenants.clone()),
-    ));
-
-    let authz = Arc::new(AuthorizationService::new(
-        users.clone(),
-        tenants,
-        Arc::new(MockPluginRepository::new()),
-    ));
-
-    let service = ServiceAccountService::new(users, authz, api_tokens);
+    let service = tenant_service(Arc::new(users));
 
     let member = AuthenticatedPrincipal::session(tenant_id(), member_id, Uuid::from_u128(1));
 
     assert!(matches!(
-        service.list(&member).await,
-        Err(ServiceAccountServiceError::Forbidden)
+        service.list_service_accounts(&member).await,
+        Err(TenantServiceError::Forbidden)
     ));
 
     let narrow_oauth = AuthenticatedPrincipal {
@@ -281,18 +244,19 @@ async fn service_account_operations_enforce_roles_scopes_and_active_status() {
     };
 
     assert!(matches!(
-        service.list(&narrow_oauth).await,
-        Err(ServiceAccountServiceError::InsufficientScope(
-            ApiScope::AdminRead
-        ))
+        service.list_service_accounts(&narrow_oauth).await,
+        Err(TenantServiceError::InsufficientScope(ApiScope::AdminRead))
     ));
 
     let admin = AuthenticatedPrincipal::session(tenant_id(), admin_id, Uuid::from_u128(2));
 
-    assert_eq!(service.list(&admin).await.unwrap().len(), 1);
+    assert_eq!(
+        service.list_service_accounts(&admin).await.unwrap().len(),
+        1
+    );
 
     let err = service
-        .create_token(
+        .create_service_account_token(
             &admin,
             inactive_sa_id,
             CreateApiToken {
@@ -305,6 +269,6 @@ async fn service_account_operations_enforce_roles_scopes_and_active_status() {
 
     assert!(matches!(
         err,
-        Err(ServiceAccountServiceError::InactiveServiceAccount)
+        Err(TenantServiceError::InactiveServiceAccount)
     ));
 }

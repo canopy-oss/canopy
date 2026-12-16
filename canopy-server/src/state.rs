@@ -5,14 +5,13 @@ use canopy_plugin_cache::{
 use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
 use canopy_server_event_bus::{InMemoryEventBusConfig, LocalEventBus};
 use canopy_server_repositories_seaorm::{
-    SeaOrmApiTokenRepository, SeaOrmOAuthRepository, SeaOrmPendingLoginRepository,
+    SeaOrmOAuthRepository, SeaOrmPendingLoginRepository,
     SeaOrmPendingOAuthAuthorizationRepository, SeaOrmPluginRepository, SeaOrmTenantRepository,
     SeaOrmUserRepository,
 };
 use canopy_services::{
     authn::{
-        AccountVerifier, AuthenticationService, SessionConfig, SessionService,
-        api_token::{ApiTokenService, BearerAuthService},
+        AccountVerifier, AuthenticationService, BearerAuthService, SessionConfig, SessionService,
         oauth::{
             self, ApiScope, AuthorizationServer, HttpClientMetadataResolver, OAuthConfig,
             OAuthConsentService, OAuthResourceService, PublicOrigin, Storage,
@@ -24,7 +23,6 @@ use canopy_services::{
     health::HealthCheckService,
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
-    service_account::ServiceAccountService,
     tenant::TenantService,
     user::UserService,
     utils::http::{CanopyHttpClient, HttpConfig},
@@ -42,9 +40,7 @@ pub struct AppState {
     pub oauth_server: Arc<AuthorizationServer<SeaOrmOAuthRepository>>,
     pub oauth_consent: Arc<OAuthConsentService>,
     pub oauth_resource: Arc<OAuthResourceService>,
-    pub api_tokens: Arc<ApiTokenService>,
     pub bearer_auth: Arc<BearerAuthService>,
-    pub service_accounts: Arc<ServiceAccountService>,
     pub sessions: Arc<SessionService>,
     pub users: Arc<UserService>,
     pub tenants: Arc<TenantService>,
@@ -113,7 +109,7 @@ impl AppState {
 
         let events_bus = Arc::new(LocalEventBus::new(InMemoryEventBusConfig::default()));
 
-        let users = UserService::new(user_repository.clone());
+        let users = Arc::new(UserService::new(user_repository.clone(), accounts.clone()));
 
         let mut auth = AuthenticationService::new(
             user_repository.clone(),
@@ -148,7 +144,6 @@ impl AppState {
             .build();
 
         let oauth_repository = SeaOrmOAuthRepository::new(db.clone());
-        let api_token_repository = Arc::new(SeaOrmApiTokenRepository::new(db.clone()));
         let pending_oauth_repository = Arc::new(SeaOrmPendingOAuthAuthorizationRepository::new(db));
 
         let oauth_server = Arc::new(AuthorizationServer::new(
@@ -219,23 +214,16 @@ impl AppState {
                 .with_protected_resource(api_protected_resource),
         );
 
-        let api_tokens = Arc::new(ApiTokenService::new(api_token_repository, accounts));
-
         let bearer_auth = Arc::new(BearerAuthService::new(
             oauth_resource.clone(),
-            api_tokens.clone(),
+            user_repository.clone(),
+            accounts,
         ));
 
         let authorization = Arc::new(AuthorizationService::new(
             user_repository.clone(),
             tenant_repository.clone(),
             plugin_repository.clone(),
-        ));
-
-        let service_accounts = Arc::new(ServiceAccountService::new(
-            user_repository.clone(),
-            authorization.clone(),
-            api_tokens.clone(),
         ));
 
         let plugin_executor = Arc::new(
@@ -255,7 +243,9 @@ impl AppState {
 
         let tenants = Arc::new(TenantService::new(
             tenant_repository.clone(),
+            user_repository.clone(),
             authorization.clone(),
+            users.clone(),
         ));
 
         let bootstrap = Arc::new(BootstrapService::new(
@@ -275,11 +265,9 @@ impl AppState {
             oauth_server,
             oauth_consent,
             oauth_resource,
-            api_tokens,
             bearer_auth,
-            service_accounts,
             sessions,
-            users: Arc::new(users),
+            users,
             tenants,
             rpc,
             plugins: Arc::new(PluginAssetService::new(

@@ -10,13 +10,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use canopy_services::{
-    authn::api_token::ApiTokenService, health::HealthCheckService, rpc::PluginService,
-    service_account::ServiceAccountService, tenant::TenantService,
+    health::HealthCheckService, rpc::PluginService, tenant::TenantService, user::UserService,
 };
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa_axum::router::OpenApiRouter;
 
-pub mod api_token;
 pub mod auth;
 pub mod bootstrap;
 pub mod events;
@@ -25,7 +23,6 @@ pub mod health;
 pub mod oauth;
 pub mod plugin;
 pub mod rpc;
-pub mod service_account;
 pub mod tenant;
 pub mod user;
 
@@ -33,20 +30,17 @@ pub mod user;
 pub(crate) struct ApiState {
     pub origins: extractors::origin::RequestOrigins,
     pub tenants: Arc<TenantService>,
+    pub users: Arc<UserService>,
     pub health: Arc<HealthCheckService>,
     pub rpc: Arc<PluginService>,
-    pub api_tokens: Arc<ApiTokenService>,
-    pub service_accounts: Arc<ServiceAccountService>,
 }
 
 pub(crate) fn api() -> OpenApiRouter<ApiState> {
     bootstrap::router()
-        .merge(user::router())
         .with_state::<ApiState>(())
+        .merge(user::router())
         .merge(health::router())
         .merge(tenant::router())
-        .merge(api_token::router())
-        .merge(service_account::router())
         .merge(auth::router())
         .merge(oauth::consent_router())
         .merge(rpc::router())

@@ -10,7 +10,10 @@ use canopy_server_repositories::{
     tenant::{
         AuthConfig, NewTenant, TenantId, TenantOidcConfig, TenantRepository, TenantRepositoryError,
     },
-    users::{OIDCInfo, Profile, UserId, UserRepository, UserRepositoryError, UserRole, UserStatus},
+    users::{
+        NewUser, OIDCInfo, Profile, UserId, UserPatch, UserRepository, UserRepositoryError,
+        UserRole, UserStatus,
+    },
 };
 use canopy_server_repositories_seaorm::{
     SeaOrmPendingLoginRepository, SeaOrmPendingOAuthAuthorizationRepository,
@@ -125,7 +128,7 @@ pub async fn user_crud_identities_and_tenant_isolation(db: &Db) {
     super::seed_tenant(db, other_tenant).await;
 
     let created = repo
-        .create(tenant, profile("Alice@Example.Test"))
+        .create(tenant, NewUser::Human(profile("Alice@Example.Test")))
         .await
         .unwrap();
 
@@ -134,13 +137,15 @@ pub async fn user_crud_identities_and_tenant_isolation(db: &Db) {
     assert_eq!(created.role, UserRole::Member);
     assert_eq!(created.profile.email, "Alice@Example.Test");
 
-    let dup = repo.create(tenant, profile("alice@example.test")).await;
+    let dup = repo
+        .create(tenant, NewUser::Human(profile("alice@example.test")))
+        .await;
 
     assert!(matches!(dup, Err(UserRepositoryError::EmailConflict)));
 
     // Same email in another tenant succeeds.
     let other_user = repo
-        .create(other_tenant, profile("alice@example.test"))
+        .create(other_tenant, NewUser::Human(profile("alice@example.test")))
         .await
         .unwrap();
 
@@ -212,7 +217,14 @@ pub async fn user_crud_identities_and_tenant_isolation(db: &Db) {
     );
 
     let updated = repo
-        .update_status(tenant, created.id, UserStatus::Inactive)
+        .update(
+            tenant,
+            created.id,
+            UserPatch {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
 
@@ -221,7 +233,14 @@ pub async fn user_crud_identities_and_tenant_isolation(db: &Db) {
     assert_eq!(updated.profile_synced_at, created.profile_synced_at);
 
     let promoted = repo
-        .update_role(tenant, created.id, UserRole::Owner)
+        .update(
+            tenant,
+            created.id,
+            UserPatch {
+                role: Some(UserRole::Owner),
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
 
@@ -229,8 +248,15 @@ pub async fn user_crud_identities_and_tenant_isolation(db: &Db) {
     assert_eq!(promoted.role, UserRole::Owner);
 
     assert!(matches!(
-        repo.update_role(other_tenant, created.id, UserRole::Admin)
-            .await,
+        repo.update(
+            other_tenant,
+            created.id,
+            UserPatch {
+                role: Some(UserRole::Admin),
+                ..Default::default()
+            },
+        )
+        .await,
         Err(UserRepositoryError::NotFound)
     ));
 
@@ -274,7 +300,11 @@ pub async fn user_transactions_commit_and_rollback(db: &Db) {
     super::seed_tenant(db, tenant).await;
 
     let mut tx = repo.begin_transaction(tenant).await.unwrap();
-    let cancelled = tx.create(profile("cancel@example.test")).await.unwrap();
+
+    let cancelled = tx
+        .create(NewUser::Human(profile("cancel@example.test")))
+        .await
+        .unwrap();
 
     tx.create_identity(cancelled.id, identity("https://idp.test", "cancel-sub"))
         .await
@@ -285,7 +315,11 @@ pub async fn user_transactions_commit_and_rollback(db: &Db) {
     assert!(repo.get(tenant, cancelled.id).await.unwrap().is_none());
 
     let mut tx = repo.begin_transaction(tenant).await.unwrap();
-    let committed = tx.create(profile("commit@example.test")).await.unwrap();
+
+    let committed = tx
+        .create(NewUser::Human(profile("commit@example.test")))
+        .await
+        .unwrap();
 
     tx.create_identity(committed.id, identity("https://idp.test", "commit-sub"))
         .await
@@ -887,19 +921,19 @@ pub async fn plugin_access(db: &Db) {
     super::seed_tenant(db, other).await;
 
     let alice = users
-        .create(tenant, profile("alice@example.com"))
+        .create(tenant, NewUser::Human(profile("alice@example.com")))
         .await
         .unwrap()
         .id;
 
     let bob = users
-        .create(tenant, profile("bob@example.com"))
+        .create(tenant, NewUser::Human(profile("bob@example.com")))
         .await
         .unwrap()
         .id;
 
     let eve = users
-        .create(other, profile("eve@example.com"))
+        .create(other, NewUser::Human(profile("eve@example.com")))
         .await
         .unwrap()
         .id;
@@ -1139,13 +1173,13 @@ pub async fn child_pages(db: &Db) {
     super::seed_tenant(db, tenant).await;
 
     let alice = users
-        .create(tenant, profile("alice@example.com"))
+        .create(tenant, NewUser::Human(profile("alice@example.com")))
         .await
         .unwrap()
         .id;
 
     let bob = users
-        .create(tenant, profile("bob@example.com"))
+        .create(tenant, NewUser::Human(profile("bob@example.com")))
         .await
         .unwrap()
         .id;
@@ -1243,7 +1277,14 @@ pub async fn child_pages(db: &Db) {
     tx.commit().await.unwrap();
 
     users
-        .update_status(tenant, bob, UserStatus::Inactive)
+        .update(
+            tenant,
+            bob,
+            UserPatch {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
 
@@ -1279,13 +1320,13 @@ pub async fn access_cascades(db: &Db) {
     super::seed_tenant(db, tenant).await;
 
     let alice = users
-        .create(tenant, profile("alice@example.com"))
+        .create(tenant, NewUser::Human(profile("alice@example.com")))
         .await
         .unwrap()
         .id;
 
     let bob = users
-        .create(tenant, profile("bob@example.com"))
+        .create(tenant, NewUser::Human(profile("bob@example.com")))
         .await
         .unwrap()
         .id;
@@ -1437,7 +1478,7 @@ pub async fn oauth_repository_contract(db: &Db) {
         .unwrap();
 
     let user = users
-        .create(tenant.id, profile("oauth-user@example.test"))
+        .create(tenant.id, NewUser::Human(profile("oauth-user@example.test")))
         .await
         .unwrap();
 
@@ -1529,12 +1570,12 @@ pub async fn sessions(db: &Db) {
         .unwrap();
 
     let user = users
-        .create(tenant.id, profile("alice@example.test"))
+        .create(tenant.id, NewUser::Human(profile("alice@example.test")))
         .await
         .unwrap();
 
     let other_user = users
-        .create(other_tenant.id, profile("bob@example.test"))
+        .create(other_tenant.id, NewUser::Human(profile("bob@example.test")))
         .await
         .unwrap();
 

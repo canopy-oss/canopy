@@ -1,14 +1,20 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
-use canopy_protocol::{ApiScope, McpScope};
+use canopy_protocol::{ApiScope, McpScope, Scope};
+use canopy_server_repositories::users::UserRepository;
+use chrono::Utc;
 use oauth_as::ProtectedResourceMetadata;
 
-use crate::{
-    authn::AuthenticatedPrincipal,
+use crate::authn::{
+    AccountVerifier, AuthenticatedPrincipal, AuthenticationContext,
     oauth::{OAuthResourceError, OAuthResourceService},
 };
 
-use super::{ApiTokenService, secret::is_api_token};
+pub(crate) mod secret;
+#[cfg(test)]
+mod tests;
+
+pub use secret::{API_TOKEN_PREFIX, hash as api_token_hash, is_api_token};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BearerAuthError {
@@ -33,12 +39,21 @@ impl From<OAuthResourceError> for BearerAuthError {
 /// Unified bearer authenticator dispatching Canopy API tokens and OAuth 2.1 access tokens.
 pub struct BearerAuthService {
     oauth: Arc<OAuthResourceService>,
-    api_tokens: Arc<ApiTokenService>,
+    users: Arc<dyn UserRepository>,
+    accounts: AccountVerifier,
 }
 
 impl BearerAuthService {
-    pub fn new(oauth: Arc<OAuthResourceService>, api_tokens: Arc<ApiTokenService>) -> Self {
-        Self { oauth, api_tokens }
+    pub fn new(
+        oauth: Arc<OAuthResourceService>,
+        users: Arc<dyn UserRepository>,
+        accounts: AccountVerifier,
+    ) -> Self {
+        Self {
+            oauth,
+            users,
+            accounts,
+        }
     }
 
     pub fn issuer(&self) -> &str {
@@ -68,7 +83,7 @@ impl BearerAuthService {
         scope: ApiScope,
     ) -> Result<AuthenticatedPrincipal, BearerAuthError> {
         if is_api_token(token) {
-            return self.api_tokens.authenticate(token, scope.into()).await;
+            return self.authenticate_api_token(token, scope.into()).await;
         }
 
         Ok(self.oauth.authenticate_api(token, scope).await?)
@@ -81,11 +96,65 @@ impl BearerAuthService {
     ) -> Result<AuthenticatedPrincipal, BearerAuthError> {
         if is_api_token(token) {
             return self
-                .api_tokens
-                .authenticate(token, McpScope::Access.into())
+                .authenticate_api_token(token, McpScope::Access.into())
                 .await;
         }
 
         Ok(self.oauth.authenticate_mcp(token).await?)
+    }
+
+    /// Authenticates a raw Canopy API token and verifies `required_scope`.
+    pub async fn authenticate_api_token(
+        &self,
+        raw_token: &str,
+        required_scope: Scope,
+    ) -> Result<AuthenticatedPrincipal, BearerAuthError> {
+        if !is_api_token(raw_token) {
+            return Err(BearerAuthError::InvalidToken);
+        }
+
+        let hash = api_token_hash(raw_token);
+
+        let token = self
+            .users
+            .find_api_token_by_hash(&hash)
+            .await
+            .map_err(|error| BearerAuthError::Internal(error.into()))?
+            .ok_or(BearerAuthError::InvalidToken)?;
+
+        let now = Utc::now();
+
+        if token.revoked_at.is_some() || token.expires_at.is_some_and(|expires| expires <= now) {
+            return Err(BearerAuthError::InvalidToken);
+        }
+
+        self.accounts
+            .verify(token.tenant_id, token.user_id)
+            .await
+            .map_err(|error| BearerAuthError::Internal(error.into()))?
+            .ok_or(BearerAuthError::InvalidToken)?;
+
+        let scopes: BTreeSet<Scope> = token.scopes.into_iter().collect();
+
+        if !scopes.contains(&required_scope) {
+            return Err(BearerAuthError::InsufficientScope);
+        }
+
+        if let Err(error) = self
+            .users
+            .touch_api_token_last_used(token.tenant_id, token.id, now)
+            .await
+        {
+            tracing::warn!(%error, token_id = %token.id, "failed to update API token last_used_at");
+        }
+
+        Ok(AuthenticatedPrincipal {
+            tenant_id: token.tenant_id,
+            user_id: token.user_id,
+            authentication: AuthenticationContext::ApiToken {
+                token_id: token.id,
+                scopes,
+            },
+        })
     }
 }

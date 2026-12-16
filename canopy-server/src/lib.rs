@@ -44,10 +44,9 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
     let api = routes::api().with_state(routes::ApiState {
         origins: origins.clone(),
         tenants: state.tenants,
+        users: state.users,
         health: state.health_check,
         rpc: state.rpc.clone(),
-        api_tokens: state.api_tokens,
-        service_accounts: state.service_accounts,
     });
 
     router
@@ -80,7 +79,6 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
         .layer(axum::Extension(state.oauth_resource))
         .layer(axum::Extension(state.bearer_auth))
         .layer(axum::Extension(state.sessions))
-        .layer(axum::Extension(state.users))
         .layer(axum::Extension(state.bootstrap))
         .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(
             |request: &axum::http::Request<_>| {

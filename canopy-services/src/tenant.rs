@@ -1,21 +1,115 @@
 use std::sync::Arc;
 
-use canopy_protocol::ApiScope;
+use canopy_protocol::{ApiScope, ApiTokenId, UserId};
 use canopy_server_repositories::{
     tenant::{Tenant, TenantRepository, TenantRepositoryError},
-    users::UserRole,
+    users::{
+        NewUser, User, UserKind, UserPatch, UserRepository, UserRepositoryError, UserRole,
+    },
 };
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
-pub use canopy_server_repositories::tenant::{
-    GroupId, NewUserGroup, TenantId, TenantSlug, UserGroup,
+pub use canopy_server_repositories::{
+    tenant::{GroupId, NewUserGroup, TenantId, TenantSlug, UserGroup},
+    users::UserStatus,
 };
 
 use crate::{
     authn::AuthenticatedPrincipal,
     authz::{AccessRequirement, AuthorizationError, AuthorizationService},
+    user::{ApiTokenSummary, CreateApiToken, IssuedApiToken, UserService, UserServiceError},
 };
 
+mod service_account_description;
+mod service_account_name;
+#[cfg(test)]
+mod tests;
+
+pub use service_account_description::{
+    InvalidServiceAccountDescription, ServiceAccountDescription,
+};
+pub use service_account_name::{InvalidServiceAccountName, ServiceAccountName};
+
 const MANAGEMENT_ROLES: &[UserRole] = &[UserRole::Owner, UserRole::Admin];
+
+/// Roles assignable to a service account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceAccountRole {
+    Member,
+    Admin,
+}
+
+impl From<ServiceAccountRole> for UserRole {
+    fn from(value: ServiceAccountRole) -> Self {
+        match value {
+            ServiceAccountRole::Member => Self::Member,
+            ServiceAccountRole::Admin => Self::Admin,
+        }
+    }
+}
+
+impl TryFrom<UserRole> for ServiceAccountRole {
+    type Error = anyhow::Error;
+
+    fn try_from(value: UserRole) -> anyhow::Result<Self> {
+        match value {
+            UserRole::Member => Ok(Self::Member),
+            UserRole::Admin => Ok(Self::Admin),
+            UserRole::Owner => Err(anyhow::anyhow!("service accounts cannot hold owner role")),
+        }
+    }
+}
+
+/// Service account record within a tenant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceAccount {
+    pub id: UserId,
+    pub display_name: String,
+    pub description: Option<String>,
+    pub role: ServiceAccountRole,
+    pub status: UserStatus,
+    pub created_by: Option<UserId>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl TryFrom<User> for ServiceAccount {
+    type Error = anyhow::Error;
+
+    fn try_from(user: User) -> anyhow::Result<Self> {
+        if user.kind != UserKind::ServiceAccount {
+            return Err(anyhow::anyhow!("user is not a service account"));
+        }
+
+        Ok(Self {
+            id: user.id,
+            display_name: user.profile.display_name,
+            description: user.description,
+            role: user.role.try_into()?,
+            status: user.status,
+            created_by: user.created_by,
+            created_at: user.created_at,
+        })
+    }
+}
+
+/// Parameters for creating a service account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateServiceAccount {
+    pub display_name: ServiceAccountName,
+    pub description: Option<ServiceAccountDescription>,
+    pub role: ServiceAccountRole,
+}
+
+/// Parameters for updating a service account.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateServiceAccount {
+    pub display_name: Option<ServiceAccountName>,
+    pub description: Option<Option<ServiceAccountDescription>>,
+    pub role: Option<ServiceAccountRole>,
+    pub status: Option<UserStatus>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum TenantServiceError {
@@ -23,10 +117,20 @@ pub enum TenantServiceError {
     Forbidden,
     #[error("credential lacks required scope: {0}")]
     InsufficientScope(ApiScope),
-    #[error("tenant, group, or member not found")]
+    #[error("tenant, group, service account, or member not found")]
     NotFound,
     #[error("tenant update conflicted")]
     Conflict,
+    #[error("service account is inactive")]
+    InactiveServiceAccount,
+    #[error("at least one valid scope is required")]
+    EmptyScopes,
+    #[error("requested scopes exceed service account role")]
+    ForbiddenScope,
+    #[error("token expiration must be in the future")]
+    InvalidExpiration,
+    #[error("api token was not found")]
+    TokenNotFound,
     #[error("internal error: {0}")]
     Internal(#[source] anyhow::Error),
 }
@@ -41,12 +145,36 @@ impl From<TenantRepositoryError> for TenantServiceError {
     }
 }
 
+impl From<UserRepositoryError> for TenantServiceError {
+    fn from(error: UserRepositoryError) -> Self {
+        match error {
+            UserRepositoryError::NotFound => Self::NotFound,
+            other => Self::Internal(other.into()),
+        }
+    }
+}
+
 impl From<AuthorizationError> for TenantServiceError {
     fn from(error: AuthorizationError) -> Self {
         match error {
             AuthorizationError::Forbidden => Self::Forbidden,
             AuthorizationError::InsufficientScope(scope) => Self::InsufficientScope(scope),
             AuthorizationError::Internal(error) => Self::Internal(error),
+        }
+    }
+}
+
+impl From<UserServiceError> for TenantServiceError {
+    fn from(error: UserServiceError) -> Self {
+        match error {
+            UserServiceError::EmptyScopes => Self::EmptyScopes,
+            UserServiceError::ForbiddenScope => Self::ForbiddenScope,
+            UserServiceError::InvalidExpiration => Self::InvalidExpiration,
+            UserServiceError::TokenNotFound => Self::TokenNotFound,
+            UserServiceError::NotFound => Self::NotFound,
+            UserServiceError::InactiveUser => Self::InactiveServiceAccount,
+            UserServiceError::SessionRequired => Self::Forbidden,
+            UserServiceError::Internal(error) => Self::Internal(error),
         }
     }
 }
@@ -68,17 +196,23 @@ impl From<Tenant> for TenantInfo {
 
 pub struct TenantService {
     tenant_repository: Arc<dyn TenantRepository>,
+    user_repository: Arc<dyn UserRepository>,
     authorization: Arc<AuthorizationService>,
+    users: Arc<UserService>,
 }
 
 impl TenantService {
     pub fn new(
         tenant_repository: Arc<dyn TenantRepository>,
+        user_repository: Arc<dyn UserRepository>,
         authorization: Arc<AuthorizationService>,
+        users: Arc<UserService>,
     ) -> Self {
         Self {
             tenant_repository,
+            user_repository,
             authorization,
+            users,
         }
     }
 
@@ -98,6 +232,21 @@ impl TenantService {
             .await?;
 
         Ok(())
+    }
+
+    async fn load_service_account(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        id: UserId,
+    ) -> Result<User, TenantServiceError> {
+        let user = self
+            .user_repository
+            .get(principal.tenant_id, id)
+            .await?
+            .filter(|user| user.kind == UserKind::ServiceAccount)
+            .ok_or(TenantServiceError::NotFound)?;
+
+        Ok(user)
     }
 
     /// Reads the authenticated user's tenant public info.
@@ -184,5 +333,162 @@ impl TenantService {
             .ok_or(TenantServiceError::NotFound)?;
 
         Ok(())
+    }
+
+    /// Creates a new active service account in the caller's tenant.
+    pub async fn create_service_account(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        request: CreateServiceAccount,
+    ) -> Result<ServiceAccount, TenantServiceError> {
+        self.require_manager(principal, ApiScope::AdminWrite)
+            .await?;
+
+        let new_account = NewUser::ServiceAccount {
+            display_name: request.display_name.into(),
+            description: request.description.map(Into::into),
+            role: request.role.into(),
+            created_by: Some(principal.user_id),
+        };
+
+        let created = self
+            .user_repository
+            .create(principal.tenant_id, new_account)
+            .await?;
+
+        created.try_into().map_err(TenantServiceError::Internal)
+    }
+
+    /// Lists all service accounts in the caller's tenant.
+    pub async fn list_service_accounts(
+        &self,
+        principal: &AuthenticatedPrincipal,
+    ) -> Result<Vec<ServiceAccount>, TenantServiceError> {
+        self.require_manager(principal, ApiScope::AdminRead).await?;
+
+        let rows = self
+            .user_repository
+            .list(principal.tenant_id, Some(UserKind::ServiceAccount))
+            .await?;
+
+        rows.into_iter()
+            .map(TryInto::try_into)
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map_err(TenantServiceError::Internal)
+    }
+
+    /// Reads one service account in the caller's tenant.
+    pub async fn get_service_account(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        id: UserId,
+    ) -> Result<ServiceAccount, TenantServiceError> {
+        self.require_manager(principal, ApiScope::AdminRead).await?;
+
+        let user = self.load_service_account(principal, id).await?;
+
+        user.try_into().map_err(TenantServiceError::Internal)
+    }
+
+    /// Updates mutable fields on a service account in the caller's tenant.
+    pub async fn update_service_account(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        id: UserId,
+        update: UpdateServiceAccount,
+    ) -> Result<ServiceAccount, TenantServiceError> {
+        self.require_manager(principal, ApiScope::AdminWrite)
+            .await?;
+
+        self.load_service_account(principal, id).await?;
+
+        let patch = UserPatch {
+            display_name: update.display_name.map(Into::into),
+            description: update.description.map(|value| value.map(Into::into)),
+            role: update.role.map(Into::into),
+            status: update.status,
+        };
+
+        let updated = self
+            .user_repository
+            .update(principal.tenant_id, id, patch)
+            .await?;
+
+        updated.try_into().map_err(TenantServiceError::Internal)
+    }
+
+    /// Deletes a service account and cascades its API tokens and memberships.
+    pub async fn delete_service_account(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        id: UserId,
+    ) -> Result<(), TenantServiceError> {
+        self.require_manager(principal, ApiScope::AdminWrite)
+            .await?;
+
+        self.load_service_account(principal, id).await?;
+
+        self.user_repository
+            .delete(principal.tenant_id, id)
+            .await?
+            .ok_or(TenantServiceError::NotFound)?;
+
+        Ok(())
+    }
+
+    /// Issues an API token for an active service account.
+    pub async fn create_service_account_token(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        id: UserId,
+        request: CreateApiToken,
+    ) -> Result<IssuedApiToken, TenantServiceError> {
+        self.require_manager(principal, ApiScope::AdminWrite)
+            .await?;
+
+        let user = self.load_service_account(principal, id).await?;
+
+        if user.status != UserStatus::Active {
+            return Err(TenantServiceError::InactiveServiceAccount);
+        }
+
+        Ok(self
+            .users
+            .issue_api_token_for_user(principal.tenant_id, &user, Some(principal.user_id), request)
+            .await?)
+    }
+
+    /// Lists API tokens issued for a service account.
+    pub async fn list_service_account_tokens(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        id: UserId,
+    ) -> Result<Vec<ApiTokenSummary>, TenantServiceError> {
+        self.require_manager(principal, ApiScope::AdminRead).await?;
+
+        self.load_service_account(principal, id).await?;
+
+        Ok(self
+            .users
+            .list_api_tokens_for_user(principal.tenant_id, id)
+            .await?)
+    }
+
+    /// Revokes an API token issued for a service account.
+    pub async fn revoke_service_account_token(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        id: UserId,
+        token_id: ApiTokenId,
+    ) -> Result<(), TenantServiceError> {
+        self.require_manager(principal, ApiScope::AdminWrite)
+            .await?;
+
+        self.load_service_account(principal, id).await?;
+
+        Ok(self
+            .users
+            .revoke_api_token_for_user(principal.tenant_id, id, token_id)
+            .await?)
     }
 }

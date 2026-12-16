@@ -12,7 +12,7 @@ use axum::{
 };
 use canopy_services::{
     authn::AuthenticatedPrincipal,
-    authn::api_token::{BearerAuthError, BearerAuthService},
+    authn::{BearerAuthError, BearerAuthService},
     authn::oauth::PublicOrigin,
     bootstrap::BootstrapService,
     rpc::PluginService,

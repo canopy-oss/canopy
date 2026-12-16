@@ -1,8 +1,8 @@
 use canopy_server_repositories::{
     tenant::TenantId,
     users::{
-        NewServiceAccount, OIDCInfo, Profile, ServiceAccountPatch, User, UserId, UserIdentity,
-        UserKind, UserRepositoryError as Error, UserRole, UserStatus,
+        NewUser, OIDCInfo, Profile, User, UserId, UserIdentity, UserKind, UserPatch,
+        UserRepositoryError as Error, UserRole, UserStatus,
     },
 };
 use chrono::Utc;
@@ -135,48 +135,47 @@ impl From<Profile> for ActiveModel {
 pub(super) async fn create(
     db: &impl ConnectionTrait,
     tenant_id: TenantId,
-    profile: Profile,
+    user: NewUser,
 ) -> Result<User, Error> {
-    let mut model = ActiveModel::from(profile);
-    model.id = Set(Uuid::new_v4());
-    model.tenant_id = Set(tenant_id.into());
-    model.kind = Set(Kind::Human);
-    model.status = Set(Status::Active);
-    model.role = Set(Role::Member);
-    model.revision = Set(1);
-    model.created_at = model.profile_synced_at.clone();
+    let model = match user {
+        NewUser::Human(profile) => {
+            let mut model = ActiveModel::from(profile);
+            model.id = Set(Uuid::new_v4());
+            model.tenant_id = Set(tenant_id.into());
+            model.kind = Set(Kind::Human);
+            model.status = Set(Status::Active);
+            model.role = Set(Role::Member);
+            model.revision = Set(1);
+            model.created_at = model.profile_synced_at.clone();
 
-    let row = Entity::insert(model)
-        .exec_with_returning(db)
-        .await
-        .map_err(user_error)?;
+            model
+        }
+        NewUser::ServiceAccount {
+            display_name,
+            description,
+            role,
+            created_by,
+        } => {
+            let now = Utc::now();
 
-    row.try_into().map_err(Error::EngineError)
-}
-
-pub(super) async fn create_service_account(
-    db: &impl ConnectionTrait,
-    tenant_id: TenantId,
-    service_account: NewServiceAccount,
-) -> Result<User, Error> {
-    let now = Utc::now();
-
-    let model = ActiveModel {
-        id: Set(Uuid::new_v4()),
-        tenant_id: Set(tenant_id.into()),
-        kind: Set(Kind::ServiceAccount),
-        status: Set(Status::Active),
-        role: Set(service_account.role.into()),
-        revision: Set(1),
-        display_name: Set(service_account.display_name),
-        email: Set(None),
-        email_key: Set(None),
-        email_verified: Set(false),
-        avatar_url: Set(None),
-        description: Set(service_account.description),
-        created_by: Set(service_account.created_by.map(Into::into)),
-        created_at: Set(now),
-        profile_synced_at: Set(now),
+            ActiveModel {
+                id: Set(Uuid::new_v4()),
+                tenant_id: Set(tenant_id.into()),
+                kind: Set(Kind::ServiceAccount),
+                status: Set(Status::Active),
+                role: Set(role.into()),
+                revision: Set(1),
+                display_name: Set(display_name),
+                email: Set(None),
+                email_key: Set(None),
+                email_verified: Set(false),
+                avatar_url: Set(None),
+                description: Set(description),
+                created_by: Set(created_by.map(Into::into)),
+                created_at: Set(now),
+                profile_synced_at: Set(now),
+            }
+        }
     };
 
     let row = Entity::insert(model)
@@ -187,13 +186,18 @@ pub(super) async fn create_service_account(
     row.try_into().map_err(Error::EngineError)
 }
 
-pub(super) async fn list_service_accounts(
+pub(super) async fn list(
     db: &impl ConnectionTrait,
     tenant_id: TenantId,
+    kind: Option<UserKind>,
 ) -> Result<Vec<User>, Error> {
-    let rows = Entity::find()
-        .filter(Column::TenantId.eq(Uuid::from(tenant_id)))
-        .filter(Column::Kind.eq(Kind::ServiceAccount))
+    let mut query = Entity::find().filter(Column::TenantId.eq(Uuid::from(tenant_id)));
+
+    if let Some(kind) = kind {
+        query = query.filter(Column::Kind.eq(Kind::from(kind)));
+    }
+
+    let rows = query
         .order_by_asc(Column::CreatedAt)
         .all(db)
         .await
@@ -205,15 +209,14 @@ pub(super) async fn list_service_accounts(
         .map_err(Error::EngineError)
 }
 
-pub(super) async fn update_service_account(
+pub(super) async fn update(
     db: &impl ConnectionTrait,
     tenant_id: TenantId,
     id: UserId,
-    patch: ServiceAccountPatch,
+    patch: UserPatch,
 ) -> Result<User, Error> {
-    if patch == ServiceAccountPatch::default() {
+    if patch == UserPatch::default() {
         let row = Entity::find_by_id((tenant_id.into(), id.into()))
-            .filter(Column::Kind.eq(Kind::ServiceAccount))
             .one(db)
             .await
             .map_err(user_error)?
@@ -241,7 +244,6 @@ pub(super) async fn update_service_account(
     }
 
     let row = revise(tenant_id, id)
-        .filter(Column::Kind.eq(Kind::ServiceAccount))
         .set(changes)
         .exec_with_returning(db)
         .await
@@ -250,25 +252,6 @@ pub(super) async fn update_service_account(
         .ok_or(Error::NotFound)?;
 
     row.try_into().map_err(Error::EngineError)
-}
-
-pub(super) async fn delete_service_account(
-    db: &impl ConnectionTrait,
-    tenant_id: TenantId,
-    id: UserId,
-) -> Result<Option<User>, Error> {
-    let row = Entity::delete_many()
-        .filter(Column::TenantId.eq(Uuid::from(tenant_id)))
-        .filter(Column::Id.eq(Uuid::from(id)))
-        .filter(Column::Kind.eq(Kind::ServiceAccount))
-        .exec_with_returning(db)
-        .await
-        .map_err(user_error)?
-        .pop();
-
-    row.map(TryInto::try_into)
-        .transpose()
-        .map_err(Error::EngineError)
 }
 
 pub(super) async fn get(
@@ -358,23 +341,6 @@ pub(super) async fn create_identity(
     Ok(row.into())
 }
 
-async fn update(
-    db: &impl ConnectionTrait,
-    tenant_id: TenantId,
-    id: UserId,
-    changes: ActiveModel,
-) -> Result<User, Error> {
-    let row = revise(tenant_id, id)
-        .set(changes)
-        .exec_with_returning(db)
-        .await
-        .map_err(user_error)?
-        .pop()
-        .ok_or(Error::NotFound)?;
-
-    row.try_into().map_err(Error::EngineError)
-}
-
 pub(super) async fn update_profile(
     db: &impl ConnectionTrait,
     tenant_id: TenantId,
@@ -391,34 +357,6 @@ pub(super) async fn update_profile(
         .ok_or(Error::NotFound)?;
 
     row.try_into().map_err(Error::EngineError)
-}
-
-pub(super) async fn update_status(
-    db: &impl ConnectionTrait,
-    tenant_id: TenantId,
-    id: UserId,
-    status: UserStatus,
-) -> Result<User, Error> {
-    let changes = ActiveModel {
-        status: Set(status.into()),
-        ..Default::default()
-    };
-
-    update(db, tenant_id, id, changes).await
-}
-
-pub(super) async fn update_role(
-    db: &impl ConnectionTrait,
-    tenant_id: TenantId,
-    id: UserId,
-    role: UserRole,
-) -> Result<User, Error> {
-    let changes = ActiveModel {
-        role: Set(role.into()),
-        ..Default::default()
-    };
-
-    update(db, tenant_id, id, changes).await
 }
 
 pub(super) async fn delete(

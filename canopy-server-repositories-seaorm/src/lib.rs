@@ -1,6 +1,5 @@
 //! SeaORM repositories for SQLite and PostgreSQL.
 
-mod api_token;
 mod connection;
 pub mod entities;
 mod error;
@@ -14,7 +13,6 @@ mod session;
 mod tenant;
 mod user;
 
-pub use api_token::SeaOrmApiTokenRepository;
 pub use connection::connect;
 pub use migrations::{migrate, validate};
 #[cfg(feature = "oauth-as")]
