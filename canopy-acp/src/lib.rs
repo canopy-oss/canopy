@@ -2,9 +2,12 @@
 
 use std::pin::Pin;
 
+pub use agent_client_protocol_schema::v1::{
+    ContentBlock, HttpHeader, McpServer, McpServerHttp, SessionId, SessionUpdate,
+};
 use async_trait::async_trait;
-use canopy_protocol::{AgentEvent, AgentStreamMessage};
 use futures::stream::Stream;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 #[cfg(feature = "sdk")]
@@ -51,21 +54,14 @@ impl std::fmt::Debug for AcpEndpoint {
     }
 }
 
-/// Streamable HTTP MCP server entry passed to an ACP agent when creating or loading a session.
-#[derive(Clone, PartialEq, Eq)]
-pub struct AcpMcpServer {
-    pub name: String,
-    pub url: Url,
-    pub bearer_token: String,
-}
-
-impl std::fmt::Debug for AcpMcpServer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AcpMcpServer")
-            .field("name", &self.name)
-            .field("url", &self.url.as_str())
-            .finish_non_exhaustive()
-    }
+/// Frame delivered over a live agent event stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentStreamMessage {
+    Event { update: SessionUpdate },
+    ReplayComplete,
+    Error { message: String },
+    Closed,
 }
 
 /// Stream of agent session messages replaying history followed by live updates.
@@ -102,36 +98,36 @@ pub trait AcpClient: Send + Sync {
     async fn new_session(
         &self,
         endpoint: &AcpEndpoint,
-        mcp_servers: Vec<AcpMcpServer>,
-    ) -> Result<String, AcpClientError>;
+        mcp_servers: Vec<McpServer>,
+    ) -> Result<SessionId, AcpClientError>;
 
     /// Sends a prompt to an existing remote ACP session.
     async fn prompt(
         &self,
         endpoint: &AcpEndpoint,
-        remote_session_id: &str,
-        mcp_servers: Vec<AcpMcpServer>,
-        prompt: &str,
+        session_id: &SessionId,
+        mcp_servers: Vec<McpServer>,
+        prompt: Vec<ContentBlock>,
     ) -> Result<(), AcpClientError>;
 
     /// Cancels in-progress work on a remote ACP session.
     async fn cancel(
         &self,
         endpoint: &AcpEndpoint,
-        remote_session_id: &str,
+        session_id: &SessionId,
     ) -> Result<(), AcpClientError>;
 
     /// Loads the current transcript snapshot for a remote ACP session.
     async fn get_transcript(
         &self,
         endpoint: &AcpEndpoint,
-        remote_session_id: &str,
-    ) -> Result<Vec<AgentEvent>, AcpClientError>;
+        session_id: &SessionId,
+    ) -> Result<Vec<SessionUpdate>, AcpClientError>;
 
     /// Replays session history and attaches a live stream of subsequent updates.
     async fn stream_session(
         &self,
         endpoint: &AcpEndpoint,
-        remote_session_id: &str,
+        session_id: &SessionId,
     ) -> Result<AgentEventStream, AcpClientError>;
 }

@@ -12,8 +12,9 @@ use agent_client_protocol::{
     },
 };
 use agent_client_protocol_http::AcpHttpServer;
-use canopy_acp::{AcpClient, AcpEndpoint, AcpMcpServer, AcpSdkClient};
-use canopy_protocol::AgentStreamMessage;
+use canopy_acp::{
+    AcpClient, AcpEndpoint, AcpSdkClient, AgentStreamMessage, HttpHeader, McpServerHttp,
+};
 use futures::StreamExt;
 use tokio::sync::broadcast;
 use url::Url;
@@ -161,20 +162,19 @@ async fn acp_http_transport_round_trips_session_transcript_and_live_stream() {
         headers: vec![("X-Canopy-Test".into(), "1".into())],
     };
 
-    let mcp = vec![AcpMcpServer {
-        name: "canopy".into(),
-        url: Url::parse("http://localhost:3000/mcp").unwrap(),
-        bearer_token: "cnp_ephemeral_test_token".into(),
-    }];
+    let mcp = vec![McpServer::Http(
+        McpServerHttp::new("canopy", "http://localhost:3000/mcp").headers(vec![HttpHeader::new(
+            "Authorization",
+            "Bearer cnp_ephemeral_test_token",
+        )]),
+    )];
 
     let remote_session_id = transport.new_session(&config, mcp.clone()).await.unwrap();
 
     {
         let guard = store.lock().unwrap();
 
-        let record = guard
-            .get(&SessionId::new(remote_session_id.clone()))
-            .expect("session stored");
+        let record = guard.get(&remote_session_id).expect("session stored");
 
         assert_eq!(record.mcp_servers.len(), 1);
 
@@ -188,7 +188,12 @@ async fn acp_http_transport_round_trips_session_transcript_and_live_stream() {
     }
 
     transport
-        .prompt(&config, &remote_session_id, mcp.clone(), "hello world")
+        .prompt(
+            &config,
+            &remote_session_id,
+            mcp.clone(),
+            vec![ContentBlock::from("hello world")],
+        )
         .await
         .unwrap();
 
@@ -198,7 +203,7 @@ async fn acp_http_transport_round_trips_session_transcript_and_live_stream() {
         .unwrap();
 
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, "agent_message_chunk");
+    assert!(matches!(events[0], SessionUpdate::AgentMessageChunk(_)));
 
     let mut session_stream = transport
         .stream_session(&config, &remote_session_id)
@@ -211,11 +216,11 @@ async fn acp_http_transport_round_trips_session_transcript_and_live_stream() {
         .expect("stream ended before replayed event")
         .expect("replayed event error");
 
-    let AgentStreamMessage::Event(replayed) = first else {
+    let AgentStreamMessage::Event { update: replayed } = first else {
         panic!("expected replayed event first, got {first:?}");
     };
 
-    assert_eq!(replayed.kind, "agent_message_chunk");
+    assert!(matches!(replayed, SessionUpdate::AgentMessageChunk(_)));
 
     let second = tokio::time::timeout(std::time::Duration::from_secs(5), session_stream.next())
         .await
@@ -226,7 +231,12 @@ async fn acp_http_transport_round_trips_session_transcript_and_live_stream() {
     assert_eq!(second, AgentStreamMessage::ReplayComplete);
 
     transport
-        .prompt(&config, &remote_session_id, mcp, "follow-up message")
+        .prompt(
+            &config,
+            &remote_session_id,
+            mcp,
+            vec![ContentBlock::from("follow-up message")],
+        )
         .await
         .unwrap();
 
@@ -236,16 +246,17 @@ async fn acp_http_transport_round_trips_session_transcript_and_live_stream() {
         .expect("stream ended unexpectedly")
         .expect("live update error");
 
-    let AgentStreamMessage::Event(live_event) = live_item else {
+    let AgentStreamMessage::Event { update: live_event } = live_item else {
         panic!("expected live event, got {live_item:?}");
     };
 
-    assert_eq!(live_event.kind, "agent_message_chunk");
+    let SessionUpdate::AgentMessageChunk(chunk) = live_event else {
+        panic!("expected agent message chunk");
+    };
 
     assert!(
-        live_event
-            .payload
-            .to_string()
+        serde_json::to_string(&chunk)
+            .unwrap()
             .contains("echo: follow-up message")
     );
 }

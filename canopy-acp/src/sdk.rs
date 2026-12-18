@@ -6,24 +6,22 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            CancelNotification, ContentBlock, HttpHeader, Implementation, InitializeRequest,
-            LoadSessionRequest, McpServer, McpServerHttp, NewSessionRequest, PermissionOptionKind,
-            PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-            RequestPermissionResponse, SelectedPermissionOutcome, SessionId, SessionNotification,
-            SessionUpdate,
+            CancelNotification, ContentBlock, Implementation, InitializeRequest,
+            LoadSessionRequest, McpServer, NewSessionRequest, PermissionOptionKind, PromptRequest,
+            RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+            SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate,
         },
     },
 };
 use agent_client_protocol_http::HttpClient;
 use async_trait::async_trait;
-use canopy_protocol::{AgentEvent, AgentStreamMessage};
 use futures::StreamExt;
 use moka::sync::Cache;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::{AcpClient, AcpClientError, AcpEndpoint, AcpMcpServer, AgentEventStream};
+use crate::{AcpClient, AcpClientError, AcpEndpoint, AgentEventStream, AgentStreamMessage};
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -226,20 +224,19 @@ impl AcpClient for AcpSdkClient {
     async fn new_session(
         &self,
         endpoint: &AcpEndpoint,
-        mcp_servers: Vec<AcpMcpServer>,
-    ) -> Result<String, AcpClientError> {
+        mcp_servers: Vec<McpServer>,
+    ) -> Result<SessionId, AcpClientError> {
         let peer = self.peer(endpoint)?;
-        let servers = to_mcp_servers(mcp_servers);
 
         Client
             .v1()
             .connect_with(peer, async move |cx: ConnectionTo<Agent>| {
                 initialize(&cx).await?;
 
-                let request = NewSessionRequest::new(PathBuf::from("/")).mcp_servers(servers);
+                let request = NewSessionRequest::new(PathBuf::from("/")).mcp_servers(mcp_servers);
                 let response = cx.send_request(request).block_task().await?;
 
-                Ok(response.session_id.0.to_string())
+                Ok(response.session_id)
             })
             .await
             .map_err(AcpClientError::from)
@@ -248,14 +245,12 @@ impl AcpClient for AcpSdkClient {
     async fn prompt(
         &self,
         endpoint: &AcpEndpoint,
-        remote_session_id: &str,
-        mcp_servers: Vec<AcpMcpServer>,
-        prompt: &str,
+        session_id: &SessionId,
+        mcp_servers: Vec<McpServer>,
+        prompt: Vec<ContentBlock>,
     ) -> Result<(), AcpClientError> {
         let peer = self.peer(endpoint)?;
-        let session_id = SessionId::new(remote_session_id.to_owned());
-        let servers = to_mcp_servers(mcp_servers);
-        let prompt_text = prompt.to_owned();
+        let session_id = session_id.clone();
         let permission_policy = self.config.permission_policy;
 
         Client
@@ -270,11 +265,11 @@ impl AcpClient for AcpSdkClient {
                 initialize(&cx).await?;
 
                 let load = LoadSessionRequest::new(session_id.clone(), PathBuf::from("/"))
-                    .mcp_servers(servers);
+                    .mcp_servers(mcp_servers);
 
                 cx.send_request(load).block_task().await?;
 
-                let request = PromptRequest::new(session_id, vec![ContentBlock::from(prompt_text)]);
+                let request = PromptRequest::new(session_id, prompt);
 
                 cx.send_request(request).block_task().await?;
 
@@ -287,10 +282,10 @@ impl AcpClient for AcpSdkClient {
     async fn cancel(
         &self,
         endpoint: &AcpEndpoint,
-        remote_session_id: &str,
+        session_id: &SessionId,
     ) -> Result<(), AcpClientError> {
         let peer = self.peer(endpoint)?;
-        let session_id = SessionId::new(remote_session_id.to_owned());
+        let session_id = session_id.clone();
 
         Client
             .v1()
@@ -308,14 +303,14 @@ impl AcpClient for AcpSdkClient {
     async fn get_transcript(
         &self,
         endpoint: &AcpEndpoint,
-        remote_session_id: &str,
-    ) -> Result<Vec<AgentEvent>, AcpClientError> {
-        let mut stream = self.stream_session(endpoint, remote_session_id).await?;
-        let mut events = Vec::new();
+        session_id: &SessionId,
+    ) -> Result<Vec<SessionUpdate>, AcpClientError> {
+        let mut stream = self.stream_session(endpoint, session_id).await?;
+        let mut updates = Vec::new();
 
         while let Some(item) = stream.next().await {
             match item? {
-                AgentStreamMessage::Event(event) => events.push(event),
+                AgentStreamMessage::Event { update } => updates.push(update),
                 AgentStreamMessage::ReplayComplete | AgentStreamMessage::Closed => break,
                 AgentStreamMessage::Error { message } => {
                     return Err(AcpClientError::Unavailable(anyhow::anyhow!(message)));
@@ -323,16 +318,16 @@ impl AcpClient for AcpSdkClient {
             }
         }
 
-        Ok(events)
+        Ok(updates)
     }
 
     async fn stream_session(
         &self,
         endpoint: &AcpEndpoint,
-        remote_session_id: &str,
+        session_id: &SessionId,
     ) -> Result<AgentEventStream, AcpClientError> {
         let peer = self.peer(endpoint)?;
-        let target_id = SessionId::new(remote_session_id.to_owned());
+        let target_id = session_id.clone();
         let filter_id = target_id.clone();
 
         let (tx, rx) = mpsc::channel::<Result<AgentStreamMessage, AcpClientError>>(
@@ -351,10 +346,11 @@ impl AcpClient for AcpSdkClient {
                             return Ok(());
                         }
 
-                        let item = update_to_agent_event(&notification.update)
-                            .map(AgentStreamMessage::Event);
-
-                        let _ = notif_tx.send(item).await;
+                        let _ = notif_tx
+                            .send(Ok(AgentStreamMessage::Event {
+                                update: notification.update,
+                            }))
+                            .await;
 
                         Ok(())
                     },
@@ -402,38 +398,6 @@ impl From<agent_client_protocol::Error> for AcpClientError {
             _ => Self::Unavailable(error.into()),
         }
     }
-}
-
-fn to_mcp_servers(servers: Vec<AcpMcpServer>) -> Vec<McpServer> {
-    servers
-        .into_iter()
-        .map(|server| {
-            let auth_header =
-                HttpHeader::new("Authorization", format!("Bearer {}", server.bearer_token));
-
-            McpServer::Http(
-                McpServerHttp::new(server.name, String::from(server.url))
-                    .headers(vec![auth_header]),
-            )
-        })
-        .collect()
-}
-
-fn update_to_agent_event(update: &SessionUpdate) -> Result<AgentEvent, AcpClientError> {
-    let payload =
-        serde_json::to_value(update).map_err(|error| AcpClientError::Protocol(error.into()))?;
-
-    let kind = payload
-        .get("sessionUpdate")
-        .and_then(|value| value.as_str())
-        .ok_or_else(|| {
-            AcpClientError::Protocol(anyhow::anyhow!(
-                "serialized ACP session update missing sessionUpdate discriminant"
-            ))
-        })?
-        .to_owned();
-
-    Ok(AgentEvent { kind, payload })
 }
 
 #[cfg(test)]

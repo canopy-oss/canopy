@@ -19,13 +19,14 @@ mock = ["dep:mockall"]
 [dependencies]
 agent-client-protocol = { version = "5.9", features = ["process"], optional = true }
 agent-client-protocol-http = { version = "5.9", features = ["client"], optional = true }
+agent-client-protocol-schema = { version = "1.25", default-features = false }
 anyhow = "1"
 async-trait = "0.1.92"
-canopy-protocol = { path = "../canopy-protocol" }
 futures = "0.3.34"
 mockall = { version = "0.15", optional = true }
 moka = { version = "0.12", default-features = false, features = ["sync"], optional = true }
 reqwest = { version = "0.13", default-features = false, optional = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", optional = true }
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
@@ -36,6 +37,7 @@ url = "2"
 agent-client-protocol-http = { version = "5.9", features = ["client", "server"] }
 axum = "0.8"
 futures = "0.3.34"
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
