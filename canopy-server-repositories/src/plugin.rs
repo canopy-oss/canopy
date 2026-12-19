@@ -15,7 +15,7 @@ pub type Object = StoredObject<serde_json::Value>;
 use crate::{
     acp_session::{AcpSession, NewAcpSession, NewAcpSessionSubscription},
     tenant::TenantId,
-    users::UserId,
+    users::{User, UserId},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +175,17 @@ pub trait PluginRepositoryTransaction: Send {
         id: PluginInstanceId,
         scope: AccessScope,
     ) -> Result<Vec<InstanceAccess>, PluginRepositoryError>;
+
+    /// Returns unordered facts for `user_id` over the inheritance chain or complete subtree.
+    async fn access_for_user(
+        &mut self,
+        user_id: UserId,
+        id: PluginInstanceId,
+        scope: AccessScope,
+    ) -> Result<Vec<InstanceAccess>, PluginRepositoryError>;
+
+    /// Fetches a user within the transaction's tenant.
+    async fn get_user(&mut self, user_id: UserId) -> Result<Option<User>, PluginRepositoryError>;
 
     /// Returns the resolved explicit access policy for `id`, walking inherited ancestors.
     async fn effective_policy(

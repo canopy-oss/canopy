@@ -6,7 +6,7 @@ use sea_orm::{DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use crate::{connection::begin_transaction, error::user_error};
 
 mod api_tokens;
-mod queries;
+pub(crate) mod queries;
 
 pub struct SeaOrmUserRepository {
     db: DatabaseConnection,

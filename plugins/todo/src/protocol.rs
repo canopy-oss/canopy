@@ -29,6 +29,8 @@ pub enum TodoError {
     AlreadyExists,
     #[canopy_error(message = "Task no longer exists", code = NotFound)]
     NotFound,
+    #[canopy_error(message = "Invalid agent ID", code = InvalidArgument)]
+    InvalidAgentId,
 }
 
 #[canopy_plugin::event(prefix = "todo")]
@@ -74,4 +76,10 @@ pub trait TodoApi {
     async fn delete(
         #[canopy_parameter(description = "ID of the task to delete")] id: String,
     ) -> Result<Option<Todo>, TodoError>;
+
+    #[canopy_function(description = "Start an agent session for this todo list")]
+    async fn trigger_agent(
+        #[canopy_parameter(description = "ID of the agent user to start")] agent_id: String,
+        #[canopy_parameter(description = "Initial prompt for the agent")] prompt: String,
+    ) -> Result<String, TodoError>;
 }

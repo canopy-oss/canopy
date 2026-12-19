@@ -387,7 +387,7 @@ pub(super) async fn update(
     row.try_into().map_err(Error::EngineError)
 }
 
-pub(super) async fn get(
+pub(crate) async fn get(
     db: &impl ConnectionTrait,
     tenant_id: TenantId,
     id: UserId,

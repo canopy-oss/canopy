@@ -7,7 +7,7 @@ use canopy_server_repositories::{
     },
     plugin::*,
     tenant::TenantId,
-    users::UserId,
+    users::{User, UserId, UserRepositoryError},
 };
 use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
@@ -173,6 +173,30 @@ impl PluginRepositoryTransaction for SeaOrmPluginTransaction {
         scope: AccessScope,
     ) -> Result<Vec<InstanceAccess>, PluginRepositoryError> {
         queries::access(&self.tx, self.tenant_id, self.actor_id, id, scope).await
+    }
+
+    async fn access_for_user(
+        &mut self,
+        user_id: UserId,
+        id: PluginInstanceId,
+        scope: AccessScope,
+    ) -> Result<Vec<InstanceAccess>, PluginRepositoryError> {
+        queries::access(&self.tx, self.tenant_id, user_id, id, scope).await
+    }
+
+    async fn get_user(&mut self, user_id: UserId) -> Result<Option<User>, PluginRepositoryError> {
+        crate::user::queries::get(&self.tx, self.tenant_id, user_id)
+            .await
+            .map_err(|error| match error {
+                UserRepositoryError::NotFound => PluginRepositoryError::NotFound,
+                UserRepositoryError::TransactionConflict => {
+                    PluginRepositoryError::TransactionConflict
+                }
+                UserRepositoryError::EngineError(error) => {
+                    PluginRepositoryError::EngineError(error)
+                }
+                other => PluginRepositoryError::EngineError(other.into()),
+            })
     }
 
     async fn effective_policy(

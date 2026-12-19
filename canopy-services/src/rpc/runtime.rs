@@ -1,11 +1,9 @@
 //! Transaction-backed [`CanopyPluginRuntime`] enforcing parent/child authorization policy.
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use canopy_protocol::{
     AcpSessionId, ChildPage, ChildQuery, CompositeKey, JsonObject, NewAgentSession,
-    NewPluginInstance, ObjectPage, TenantId,
+    NewPluginInstance, ObjectPage,
 };
 use canopy_server_repositories::{
     acp_session::{NewAcpSession, NewAcpSessionSubscription},
@@ -13,7 +11,7 @@ use canopy_server_repositories::{
         AccessScope, Object, PluginInstance, PluginInstanceId, PluginPolicy, PluginRepositoryError,
         PluginRepositoryTransaction, Put, Query,
     },
-    users::{UserDetails, UserRepository, UserStatus},
+    users::{UserDetails, UserStatus},
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -31,27 +29,18 @@ pub(super) struct PendingAgentSession {
 
 /// Scoped host runtime backed by an active [`PluginRepositoryTransaction`].
 pub(super) struct TransactionalPluginRuntime {
-    tenant_id: TenantId,
     instance_id: PluginInstanceId,
-    users: Arc<dyn UserRepository>,
-    authorization: Arc<AuthorizationService>,
     transaction: Mutex<Box<dyn PluginRepositoryTransaction>>,
     pending_sessions: Mutex<Vec<PendingAgentSession>>,
 }
 
 impl TransactionalPluginRuntime {
     pub(super) fn new(
-        tenant_id: TenantId,
         instance_id: PluginInstanceId,
-        users: Arc<dyn UserRepository>,
-        authorization: Arc<AuthorizationService>,
         transaction: Box<dyn PluginRepositoryTransaction>,
     ) -> Self {
         Self {
-            tenant_id,
             instance_id,
-            users,
-            authorization,
             transaction: Mutex::new(transaction),
             pending_sessions: Mutex::new(Vec::new()),
         }
@@ -238,9 +227,10 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
         &self,
         session: NewAgentSession,
     ) -> Result<AcpSessionId, PluginRuntimeError> {
-        let agent = self
-            .users
-            .get(self.tenant_id, session.agent_id)
+        let mut transaction = self.transaction.lock().await;
+
+        let agent = transaction
+            .get_user(session.agent_id)
             .await?
             .filter(|user| {
                 user.status == UserStatus::Active && matches!(user.details, UserDetails::Agent(_))
@@ -251,9 +241,11 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
                 )
             })?;
 
-        self.authorization
-            .authorize_user_plugin_instance(self.tenant_id, agent.id, self.instance_id)
+        let path = transaction
+            .access_for_user(agent.id, self.instance_id, AccessScope::Ancestors)
             .await?;
+
+        AuthorizationService::evaluate_access(&path, AccessScope::Ancestors)?;
 
         let session_id = AcpSessionId::from(Uuid::new_v4());
 
@@ -268,9 +260,7 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
             })
             .collect();
 
-        self.transaction
-            .lock()
-            .await
+        transaction
             .create_acp_session(
                 NewAcpSession {
                     id: session_id,
@@ -279,6 +269,8 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
                 subscriptions,
             )
             .await?;
+
+        drop(transaction);
 
         self.pending_sessions
             .lock()
@@ -352,21 +344,7 @@ mod tests {
             }
         });
 
-        let users = Arc::new(canopy_server_repositories::users::MockUserRepository::new());
-
-        let authorization = Arc::new(AuthorizationService::new(
-            users.clone(),
-            Arc::new(canopy_server_repositories::tenant::MockTenantRepository::new()),
-            Arc::new(canopy_server_repositories::plugin::MockPluginRepository::new()),
-        ));
-
-        let runtime = TransactionalPluginRuntime::new(
-            TenantId::from(Uuid::from_u128(1)),
-            caller,
-            users,
-            authorization,
-            Box::new(tx),
-        );
+        let runtime = TransactionalPluginRuntime::new(caller, Box::new(tx));
 
         let direct = runtime.get_child_instance(child).await.unwrap();
 

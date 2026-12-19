@@ -159,6 +159,33 @@ impl TodoApi for TodoPlugin {
 
         Ok(todo)
     }
+
+    async fn trigger_agent(
+        ctx: &mut RpcContext,
+        agent_id: String,
+        prompt: String,
+    ) -> RpcResult<String, TodoError> {
+        let agent_id = agent_id
+            .parse::<canopy_plugin::UserId>()
+            .map_err(|_| TodoError::InvalidAgentId)?;
+
+        let session_id = ctx
+            .runtime()
+            .create_agent_session(NewAgentSession {
+                agent_id,
+                prompt,
+                context: Some(serde_json::json!({
+                    "plugin_instance_id": ctx.request().instance_id,
+                })),
+                subscriptions: vec![AcpEventSubscription {
+                    event_name: Some("todo.updated".into()),
+                    filter: None,
+                }],
+            })
+            .await?;
+
+        Ok(session_id.to_string())
+    }
 }
 
 canopy_plugin::export_service!(TodoPlugin, TodoApi);

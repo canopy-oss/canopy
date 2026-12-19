@@ -404,13 +404,7 @@ impl PluginService {
             return Err(PluginServiceError::PluginInstanceNotFound);
         }
 
-        let runtime = Arc::new(TransactionalPluginRuntime::new(
-            tenant_id,
-            instance.id,
-            self.users.clone(),
-            self.authorization.clone(),
-            transaction,
-        ));
+        let runtime = Arc::new(TransactionalPluginRuntime::new(instance.id, transaction));
 
         let runtime_port: Arc<dyn CanopyPluginRuntime> = runtime.clone();
 
