@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use canopy_protocol::{ApiScope, PluginPolicy};
+use canopy_protocol::{ApiScope, PluginPolicy, TenantId, UserId};
 use canopy_server_repositories::{
     plugin::{
         AccessMode, AccessScope, InstanceAccess, PluginInstanceId, PluginRepository,
@@ -92,6 +92,69 @@ impl AuthorizationService {
         }
     }
 
+    /// Authorizes `user_id` in `tenant_id` to access `instance_id`.
+    pub async fn authorize_user_plugin_instance(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        instance_id: PluginInstanceId,
+    ) -> Result<(), AuthorizationError> {
+        let path = self
+            .plugins
+            .access_path(tenant_id, user_id, instance_id)
+            .await?;
+
+        if visible(&path) {
+            Ok(())
+        } else {
+            Err(AuthorizationError::Forbidden)
+        }
+    }
+
+    /// Authorizes `user_id` in `tenant_id` against `policy`.
+    pub async fn authorize_user_policy(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        policy: &PluginPolicy,
+    ) -> Result<(), AuthorizationError> {
+        match policy {
+            PluginPolicy::Inherited | PluginPolicy::Public => Ok(()),
+            PluginPolicy::Membership { users, groups } => {
+                if users.contains(&user_id) {
+                    return Ok(());
+                }
+
+                if !groups.is_empty()
+                    && self
+                        .tenants
+                        .is_user_in_any_group(tenant_id, user_id, groups)
+                        .await?
+                {
+                    return Ok(());
+                }
+
+                Err(AuthorizationError::Forbidden)
+            }
+        }
+    }
+
+    /// Authorizes an active tenant `Owner` or `Admin` principal holding `scope`.
+    pub async fn authorize_tenant_manager(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        scope: ApiScope,
+    ) -> Result<(), AuthorizationError> {
+        self.authorize(
+            principal,
+            &AccessRequirement::TenantRole {
+                roles: &[UserRole::Owner, UserRole::Admin],
+                scope,
+            },
+        )
+        .await
+    }
+
     pub async fn authorize(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -118,36 +181,12 @@ impl AuthorizationService {
                 }
             }
             AccessRequirement::PluginInstance(instance_id) => {
-                let path = self
-                    .plugins
-                    .access_path(tenant_id, user_id, *instance_id)
-                    .await?;
-
-                if visible(&path) {
-                    Ok(())
-                } else {
-                    Err(AuthorizationError::Forbidden)
-                }
+                self.authorize_user_plugin_instance(tenant_id, user_id, *instance_id)
+                    .await
             }
-            AccessRequirement::Policy(policy) => match policy {
-                PluginPolicy::Inherited | PluginPolicy::Public => Ok(()),
-                PluginPolicy::Membership { users, groups } => {
-                    if users.contains(&user_id) {
-                        return Ok(());
-                    }
-
-                    if !groups.is_empty()
-                        && self
-                            .tenants
-                            .is_user_in_any_group(tenant_id, user_id, groups)
-                            .await?
-                    {
-                        return Ok(());
-                    }
-
-                    Err(AuthorizationError::Forbidden)
-                }
-            },
+            AccessRequirement::Policy(policy) => {
+                self.authorize_user_policy(tenant_id, user_id, policy).await
+            }
         }
     }
 
@@ -175,7 +214,7 @@ mod tests {
     use canopy_server_repositories::{
         plugin::MockPluginRepository,
         tenant::MockTenantRepository,
-        users::{MockUserRepository, Profile, User, UserKind},
+        users::{HumanDetails, MockUserRepository, User, UserDetails},
     };
     use chrono::Utc;
     use oauth_as::{ClientId, ScopeSet};
@@ -223,20 +262,16 @@ mod tests {
 
         User {
             id,
-            kind: UserKind::Human,
+            display_name: "Test User".into(),
             status,
             role,
             revision: 1,
-            profile: Profile {
-                display_name: "Test User".into(),
+            details: UserDetails::Human(HumanDetails {
                 email: "test@example.com".into(),
                 email_verified: true,
                 avatar_url: None,
-            },
-            description: None,
-            created_by: None,
+            }),
             created_at: now,
-            profile_synced_at: now,
         }
     }
 

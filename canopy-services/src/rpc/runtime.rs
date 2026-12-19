@@ -1,38 +1,72 @@
 //! Transaction-backed [`CanopyPluginRuntime`] enforcing parent/child authorization policy.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use canopy_protocol::{
-    ChildPage, ChildQuery, CompositeKey, JsonObject, NewPluginInstance, ObjectPage,
+    AcpSessionId, ChildPage, ChildQuery, CompositeKey, JsonObject, NewAgentSession,
+    NewPluginInstance, ObjectPage, TenantId,
 };
-use canopy_server_repositories::plugin::{
-    AccessScope, Object, PluginInstance, PluginInstanceId, PluginPolicy, PluginRepositoryError,
-    PluginRepositoryTransaction, Put, Query,
+use canopy_server_repositories::{
+    acp_session::{NewAcpSession, NewAcpSessionSubscription},
+    plugin::{
+        AccessScope, Object, PluginInstance, PluginInstanceId, PluginPolicy, PluginRepositoryError,
+        PluginRepositoryTransaction, Put, Query,
+    },
+    users::{UserDetails, UserRepository, UserStatus},
 };
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 use crate::authz::AuthorizationService;
 
 use super::{CanopyPluginRuntime, PluginRuntimeError};
 
+/// Initial ACP prompt buffered during a plugin transaction until commit succeeds.
+pub(super) struct PendingAgentSession {
+    pub(super) session_id: AcpSessionId,
+    pub(super) prompt: String,
+    pub(super) context: Option<serde_json::Value>,
+}
+
 /// Scoped host runtime backed by an active [`PluginRepositoryTransaction`].
 pub(super) struct TransactionalPluginRuntime {
+    tenant_id: TenantId,
     instance_id: PluginInstanceId,
+    users: Arc<dyn UserRepository>,
+    authorization: Arc<AuthorizationService>,
     transaction: Mutex<Box<dyn PluginRepositoryTransaction>>,
+    pending_sessions: Mutex<Vec<PendingAgentSession>>,
 }
 
 impl TransactionalPluginRuntime {
     pub(super) fn new(
+        tenant_id: TenantId,
         instance_id: PluginInstanceId,
+        users: Arc<dyn UserRepository>,
+        authorization: Arc<AuthorizationService>,
         transaction: Box<dyn PluginRepositoryTransaction>,
     ) -> Self {
         Self {
+            tenant_id,
             instance_id,
+            users,
+            authorization,
             transaction: Mutex::new(transaction),
+            pending_sessions: Mutex::new(Vec::new()),
         }
     }
 
-    pub(super) fn into_transaction(self) -> Box<dyn PluginRepositoryTransaction> {
-        self.transaction.into_inner()
+    pub(super) fn into_parts(
+        self,
+    ) -> (
+        Box<dyn PluginRepositoryTransaction>,
+        Vec<PendingAgentSession>,
+    ) {
+        (
+            self.transaction.into_inner(),
+            self.pending_sessions.into_inner(),
+        )
     }
 }
 
@@ -199,6 +233,64 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
 
         Ok(transaction.update_access_policy(id, policy).await?)
     }
+
+    async fn create_agent_session(
+        &self,
+        session: NewAgentSession,
+    ) -> Result<AcpSessionId, PluginRuntimeError> {
+        let agent = self
+            .users
+            .get(self.tenant_id, session.agent_id)
+            .await?
+            .filter(|user| {
+                user.status == UserStatus::Active && matches!(user.details, UserDetails::Agent(_))
+            })
+            .ok_or_else(|| {
+                PluginRuntimeError::InvalidArgument(
+                    "agent is not authorized for this plugin instance".into(),
+                )
+            })?;
+
+        self.authorization
+            .authorize_user_plugin_instance(self.tenant_id, agent.id, self.instance_id)
+            .await?;
+
+        let session_id = AcpSessionId::from(Uuid::new_v4());
+
+        let subscriptions = session
+            .subscriptions
+            .into_iter()
+            .map(|sub| NewAcpSessionSubscription {
+                session_id,
+                plugin_instance_id: self.instance_id,
+                event_name: sub.event_name,
+                filter: sub.filter,
+            })
+            .collect();
+
+        self.transaction
+            .lock()
+            .await
+            .create_acp_session(
+                NewAcpSession {
+                    id: session_id,
+                    agent_user_id: session.agent_id,
+                },
+                subscriptions,
+            )
+            .await?;
+
+        self.pending_sessions
+            .lock()
+            .await
+            .push(PendingAgentSession {
+                session_id,
+                prompt: session.prompt,
+                context: session.context,
+            });
+
+        Ok(session_id)
+    }
 }
 
 #[cfg(test)]
@@ -260,11 +352,26 @@ mod tests {
             }
         });
 
-        let runtime = TransactionalPluginRuntime::new(caller, Box::new(tx));
+        let users = Arc::new(canopy_server_repositories::users::MockUserRepository::new());
+
+        let authorization = Arc::new(AuthorizationService::new(
+            users.clone(),
+            Arc::new(canopy_server_repositories::tenant::MockTenantRepository::new()),
+            Arc::new(canopy_server_repositories::plugin::MockPluginRepository::new()),
+        ));
+
+        let runtime = TransactionalPluginRuntime::new(
+            TenantId::from(Uuid::from_u128(1)),
+            caller,
+            users,
+            authorization,
+            Box::new(tx),
+        );
 
         let direct = runtime.get_child_instance(child).await.unwrap();
 
         assert_eq!(direct.map(|instance| instance.id), Some(child));
+
         assert!(
             runtime
                 .get_child_instance(stranger)

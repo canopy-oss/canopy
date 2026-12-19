@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use canopy_server_repositories::{
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantId, TenantOidcConfig},
-    users::{MockUserRepository, Profile, User, UserId, UserRole, UserStatus},
+    users::{HumanDetails, MockUserRepository, User, UserDetails, UserId, UserRole, UserStatus},
 };
 use chrono::Utc;
 use uuid::Uuid;
@@ -33,20 +33,16 @@ fn user(id: UserId, status: UserStatus) -> User {
 
     User {
         id,
-        kind: canopy_server_repositories::users::UserKind::Human,
+        display_name: "Alice".into(),
         status,
         role: UserRole::Member,
         revision: 1,
-        profile: Profile {
-            display_name: "Alice".into(),
+        details: UserDetails::Human(HumanDetails {
             email: "alice@example.com".into(),
             email_verified: true,
             avatar_url: None,
-        },
-        description: None,
-        created_by: None,
+        }),
         created_at: now,
-        profile_synced_at: now,
     }
 }
 

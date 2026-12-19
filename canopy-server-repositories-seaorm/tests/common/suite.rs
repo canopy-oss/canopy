@@ -11,8 +11,8 @@ use canopy_server_repositories::{
         AuthConfig, NewTenant, TenantId, TenantOidcConfig, TenantRepository, TenantRepositoryError,
     },
     users::{
-        NewUser, OIDCInfo, Profile, UserId, UserPatch, UserRepository, UserRepositoryError,
-        UserRole, UserStatus,
+        AgentDetails, HumanDetails, NewUser, OIDCInfo, UserDetails, UserDetailsPatch, UserId,
+        UserPatch, UserRepository, UserRepositoryError, UserRole, UserStatus,
     },
 };
 use canopy_server_repositories_seaorm::{
@@ -25,12 +25,19 @@ use sea_orm::{DatabaseConnection as Db, EntityTrait};
 use serde_json::json;
 use uuid::Uuid;
 
-fn profile(email: &str) -> Profile {
-    Profile {
-        display_name: "Alice".into(),
+fn human_details(email: &str) -> HumanDetails {
+    HumanDetails {
         email: email.into(),
         email_verified: true,
         avatar_url: Some("https://example.test/avatar.png".into()),
+    }
+}
+
+fn human_user(email: &str) -> NewUser {
+    NewUser {
+        display_name: "Alice".into(),
+        role: UserRole::Member,
+        details: UserDetails::Human(human_details(email)),
     }
 }
 
@@ -128,24 +135,22 @@ pub async fn user_crud_identities_and_tenant_isolation(db: &Db) {
     super::seed_tenant(db, other_tenant).await;
 
     let created = repo
-        .create(tenant, NewUser::Human(profile("Alice@Example.Test")))
+        .create(tenant, human_user("Alice@Example.Test"))
         .await
         .unwrap();
 
     assert_eq!(created.revision, 1);
     assert_eq!(created.status, UserStatus::Active);
     assert_eq!(created.role, UserRole::Member);
-    assert_eq!(created.profile.email, "Alice@Example.Test");
+    assert_eq!(created.email(), Some("Alice@Example.Test"));
 
-    let dup = repo
-        .create(tenant, NewUser::Human(profile("alice@example.test")))
-        .await;
+    let dup = repo.create(tenant, human_user("alice@example.test")).await;
 
     assert!(matches!(dup, Err(UserRepositoryError::EmailConflict)));
 
     // Same email in another tenant succeeds.
     let other_user = repo
-        .create(other_tenant, NewUser::Human(profile("alice@example.test")))
+        .create(other_tenant, human_user("alice@example.test"))
         .await
         .unwrap();
 
@@ -230,7 +235,7 @@ pub async fn user_crud_identities_and_tenant_isolation(db: &Db) {
 
     assert_eq!(updated.status, UserStatus::Inactive);
     assert_eq!(updated.revision, 3);
-    assert_eq!(updated.profile_synced_at, created.profile_synced_at);
+    assert_eq!(updated.details, created.details);
 
     let promoted = repo
         .update(
@@ -260,18 +265,25 @@ pub async fn user_crud_identities_and_tenant_isolation(db: &Db) {
         Err(UserRepositoryError::NotFound)
     ));
 
-    let mut new_profile = profile("alice-new@example.test");
-    new_profile.display_name = "Alice Updated".into();
-
     let updated = repo
-        .update_profile(tenant, created.id, new_profile)
+        .update(
+            tenant,
+            created.id,
+            UserPatch {
+                display_name: Some("Alice Updated".into()),
+                details: Some(UserDetailsPatch::Human(human_details(
+                    "alice-new@example.test",
+                ))),
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
 
     assert_eq!(updated.revision, 5);
     assert_eq!(updated.role, UserRole::Owner);
-    assert_eq!(updated.profile.display_name, "Alice Updated");
-    assert_eq!(updated.profile.email, "alice-new@example.test");
+    assert_eq!(updated.display_name, "Alice Updated");
+    assert_eq!(updated.email(), Some("alice-new@example.test"));
 
     let deleted = repo.delete(tenant, created.id).await.unwrap().unwrap();
     assert_eq!(deleted.id, created.id);
@@ -301,10 +313,7 @@ pub async fn user_transactions_commit_and_rollback(db: &Db) {
 
     let mut tx = repo.begin_transaction(tenant).await.unwrap();
 
-    let cancelled = tx
-        .create(NewUser::Human(profile("cancel@example.test")))
-        .await
-        .unwrap();
+    let cancelled = tx.create(human_user("cancel@example.test")).await.unwrap();
 
     tx.create_identity(cancelled.id, identity("https://idp.test", "cancel-sub"))
         .await
@@ -316,10 +325,7 @@ pub async fn user_transactions_commit_and_rollback(db: &Db) {
 
     let mut tx = repo.begin_transaction(tenant).await.unwrap();
 
-    let committed = tx
-        .create(NewUser::Human(profile("commit@example.test")))
-        .await
-        .unwrap();
+    let committed = tx.create(human_user("commit@example.test")).await.unwrap();
 
     tx.create_identity(committed.id, identity("https://idp.test", "commit-sub"))
         .await
@@ -921,19 +927,19 @@ pub async fn plugin_access(db: &Db) {
     super::seed_tenant(db, other).await;
 
     let alice = users
-        .create(tenant, NewUser::Human(profile("alice@example.com")))
+        .create(tenant, human_user("alice@example.com"))
         .await
         .unwrap()
         .id;
 
     let bob = users
-        .create(tenant, NewUser::Human(profile("bob@example.com")))
+        .create(tenant, human_user("bob@example.com"))
         .await
         .unwrap()
         .id;
 
     let eve = users
-        .create(other, NewUser::Human(profile("eve@example.com")))
+        .create(other, human_user("eve@example.com"))
         .await
         .unwrap()
         .id;
@@ -1173,13 +1179,13 @@ pub async fn child_pages(db: &Db) {
     super::seed_tenant(db, tenant).await;
 
     let alice = users
-        .create(tenant, NewUser::Human(profile("alice@example.com")))
+        .create(tenant, human_user("alice@example.com"))
         .await
         .unwrap()
         .id;
 
     let bob = users
-        .create(tenant, NewUser::Human(profile("bob@example.com")))
+        .create(tenant, human_user("bob@example.com"))
         .await
         .unwrap()
         .id;
@@ -1320,13 +1326,13 @@ pub async fn access_cascades(db: &Db) {
     super::seed_tenant(db, tenant).await;
 
     let alice = users
-        .create(tenant, NewUser::Human(profile("alice@example.com")))
+        .create(tenant, human_user("alice@example.com"))
         .await
         .unwrap()
         .id;
 
     let bob = users
-        .create(tenant, NewUser::Human(profile("bob@example.com")))
+        .create(tenant, human_user("bob@example.com"))
         .await
         .unwrap()
         .id;
@@ -1478,7 +1484,7 @@ pub async fn oauth_repository_contract(db: &Db) {
         .unwrap();
 
     let user = users
-        .create(tenant.id, NewUser::Human(profile("oauth-user@example.test")))
+        .create(tenant.id, human_user("oauth-user@example.test"))
         .await
         .unwrap();
 
@@ -1570,12 +1576,12 @@ pub async fn sessions(db: &Db) {
         .unwrap();
 
     let user = users
-        .create(tenant.id, NewUser::Human(profile("alice@example.test")))
+        .create(tenant.id, human_user("alice@example.test"))
         .await
         .unwrap();
 
     let other_user = users
-        .create(other_tenant.id, NewUser::Human(profile("bob@example.test")))
+        .create(other_tenant.id, human_user("bob@example.test"))
         .await
         .unwrap();
 
@@ -1648,4 +1654,429 @@ pub async fn sessions(db: &Db) {
             .unwrap()
             .is_none()
     );
+}
+
+pub async fn agent_users_crud_and_cascade(db: &Db) {
+    use canopy_server_repositories::users::{AgentTransportConfig, UserKind};
+
+    let tenants = SeaOrmTenantRepository::new(db.clone());
+    let users = SeaOrmUserRepository::new(db.clone());
+
+    let tenant = tenants
+        .create(NewTenant {
+            slug: format!("agents-{}", Uuid::new_v4().simple())
+                .parse()
+                .unwrap(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    let admin = users
+        .create(tenant.id, human_user("admin@agents.test"))
+        .await
+        .unwrap();
+
+    let http_transport = AgentTransportConfig::AcpHttp {
+        endpoint_url: "https://agent.example.test/acp".into(),
+        bearer_token: Some("secret-token".into()),
+        headers: vec![("x-custom".into(), "value".into())],
+        mcp_token_ttl_seconds: Some(1800),
+    };
+
+    let agent = users
+        .create(
+            tenant.id,
+            NewUser {
+                display_name: "Helper Agent".into(),
+                role: UserRole::Member,
+                details: UserDetails::Agent(AgentDetails {
+                    description: Some("Assists in chat".into()),
+                    system_prompt: Some("You are helpful.".into()),
+                    transport: http_transport.clone(),
+                    created_by: Some(admin.id),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(agent.kind(), UserKind::Agent);
+    assert_eq!(agent.display_name, "Helper Agent");
+    assert_eq!(agent.email(), None);
+
+    assert_eq!(
+        agent.details,
+        UserDetails::Agent(AgentDetails {
+            description: Some("Assists in chat".into()),
+            system_prompt: Some("You are helpful.".into()),
+            transport: http_transport,
+            created_by: Some(admin.id),
+        })
+    );
+
+    let listed = users.list(tenant.id, Some(UserKind::Agent)).await.unwrap();
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, agent.id);
+
+    let stdio_transport = AgentTransportConfig::AcpStdio {
+        command: "npx".into(),
+        args: vec!["@example/acp-agent".into()],
+        env: vec![("LOG_LEVEL".into(), "info".into())],
+        mcp_token_ttl_seconds: Some(900),
+    };
+
+    let updated = users
+        .update(
+            tenant.id,
+            agent.id,
+            UserPatch {
+                display_name: Some("Helper v2".into()),
+                status: Some(UserStatus::Inactive),
+                details: Some(UserDetailsPatch::Agent {
+                    description: None,
+                    system_prompt: Some(None),
+                    transport: Some(stdio_transport.clone()),
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(updated.revision, agent.revision + 1);
+    assert_eq!(updated.display_name, "Helper v2");
+    assert_eq!(updated.status, UserStatus::Inactive);
+
+    assert_eq!(
+        updated.details,
+        UserDetails::Agent(AgentDetails {
+            description: Some("Assists in chat".into()),
+            system_prompt: None,
+            transport: stdio_transport,
+            created_by: Some(admin.id),
+        })
+    );
+
+    let profile_err = users
+        .update(
+            tenant.id,
+            agent.id,
+            UserPatch {
+                details: Some(UserDetailsPatch::Human(human_details("nope@agents.test"))),
+                ..Default::default()
+            },
+        )
+        .await;
+
+    assert!(matches!(profile_err, Err(UserRepositoryError::NotFound)));
+
+    assert!(users.delete(tenant.id, admin.id).await.unwrap().is_some());
+
+    let reloaded = users.get(tenant.id, agent.id).await.unwrap().unwrap();
+
+    assert!(matches!(
+        reloaded.details,
+        UserDetails::Agent(AgentDetails {
+            created_by: None,
+            ..
+        })
+    ));
+}
+
+pub async fn acp_sessions_atomic_claim_and_isolation(db: &Db) {
+    use canopy_server_repositories::{
+        acp_session::{
+            AcpSessionId, AcpSessionRepository, AcpSessionRepositoryError, AcpSessionState,
+            AcpSessionSubscriptionFilter, NewAcpSession, NewAcpSessionSubscription,
+        },
+        plugin::{NewPluginInstance, PluginIdentity, PluginRepository},
+        users::AgentTransportConfig,
+    };
+    use canopy_server_repositories_seaorm::SeaOrmAcpSessionRepository;
+
+    let tenants = SeaOrmTenantRepository::new(db.clone());
+    let users = SeaOrmUserRepository::new(db.clone());
+    let plugins = SeaOrmPluginRepository::new(db.clone());
+    let sessions = SeaOrmAcpSessionRepository::new(db.clone());
+
+    let tenant = tenants
+        .create(NewTenant {
+            slug: format!("acp-{}", Uuid::new_v4().simple()).parse().unwrap(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    let other_tenant = tenants
+        .create(NewTenant {
+            slug: format!("acp-other-{}", Uuid::new_v4().simple())
+                .parse()
+                .unwrap(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    let agent = users
+        .create(
+            tenant.id,
+            NewUser {
+                display_name: "Helper".into(),
+                role: UserRole::Member,
+                details: UserDetails::Agent(AgentDetails {
+                    description: None,
+                    system_prompt: Some("Help out.".into()),
+                    transport: AgentTransportConfig::AcpHttp {
+                        endpoint_url: "https://agent.example.test/acp".into(),
+                        bearer_token: None,
+                        headers: vec![],
+                        mcp_token_ttl_seconds: Some(3600),
+                    },
+                    created_by: None,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+    let instance = plugins
+        .create_instance(
+            tenant.id,
+            agent.id,
+            NewPluginInstance {
+                plugin: PluginIdentity::new(
+                    "canopy/chat".parse().unwrap(),
+                    "0.1.0".parse().unwrap(),
+                ),
+                parent: None,
+                config: Default::default(),
+                metadata: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let session_id = AcpSessionId::from(Uuid::new_v4());
+
+    // Atomic create inside PluginRepositoryTransaction: rollback leaves no session or subscriptions.
+    let mut tx = plugins
+        .begin_transaction(tenant.id, agent.id)
+        .await
+        .unwrap();
+
+    tx.create_acp_session(
+        NewAcpSession {
+            id: session_id,
+            agent_user_id: agent.id,
+        },
+        vec![NewAcpSessionSubscription {
+            session_id,
+            plugin_instance_id: instance.id,
+            event_name: Some("message_posted".into()),
+            filter: Some(object(json!({ "thread_id": "t1" }))),
+        }],
+    )
+    .await
+    .unwrap();
+
+    tx.rollback().await.unwrap();
+    assert!(sessions.get(tenant.id, session_id).await.unwrap().is_none());
+
+    // Commit persists session and initial subscription atomically.
+    let mut tx = plugins
+        .begin_transaction(tenant.id, agent.id)
+        .await
+        .unwrap();
+
+    let created = tx
+        .create_acp_session(
+            NewAcpSession {
+                id: session_id,
+                agent_user_id: agent.id,
+            },
+            vec![NewAcpSessionSubscription {
+                session_id,
+                plugin_instance_id: instance.id,
+                event_name: Some("message_posted".into()),
+                filter: Some(object(json!({ "thread_id": "t1" }))),
+            }],
+        )
+        .await
+        .unwrap();
+
+    tx.commit().await.unwrap();
+
+    assert_eq!(created.state, AcpSessionState::Creating);
+
+    let ready = sessions
+        .update_state(
+            tenant.id,
+            session_id,
+            AcpSessionState::Ready {
+                remote_session_id: "remote_sess_123".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        ready.state,
+        AcpSessionState::Ready {
+            remote_session_id: "remote_sess_123".into()
+        }
+    );
+
+    let failed_session_id = AcpSessionId::from(Uuid::new_v4());
+
+    sessions
+        .create(
+            tenant.id,
+            NewAcpSession {
+                id: failed_session_id,
+                agent_user_id: agent.id,
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+
+    let failed = sessions
+        .update_state(tenant.id, failed_session_id, AcpSessionState::Failed)
+        .await
+        .unwrap();
+
+    assert_eq!(failed.state, AcpSessionState::Failed);
+
+    assert!(matches!(
+        sessions
+            .update_state(other_tenant.id, session_id, AcpSessionState::Failed)
+            .await,
+        Err(AcpSessionRepositoryError::NotFound)
+    ));
+
+    // Tenant isolation: another tenant cannot read this session.
+    assert!(
+        sessions
+            .get(other_tenant.id, session_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let listed = sessions.list(tenant.id, Some(agent.id)).await.unwrap();
+
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().any(|s| s.id == session_id));
+    assert!(listed.iter().any(|s| s.id == failed_session_id));
+
+    let all_tenant_sessions = sessions.list(tenant.id, None).await.unwrap();
+
+    assert_eq!(all_tenant_sessions.len(), 2);
+
+    // Subscription matching and management.
+    let matched = sessions
+        .find_matching_subscriptions(tenant.id, instance.id, "message_posted")
+        .await
+        .unwrap();
+
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].session.id, session_id);
+
+    assert_eq!(
+        matched[0].subscription.filter,
+        Some(object(json!({ "thread_id": "t1" })))
+    );
+
+    let wildcard = sessions
+        .create_subscription(
+            tenant.id,
+            NewAcpSessionSubscription {
+                session_id,
+                plugin_instance_id: instance.id,
+                event_name: None,
+                filter: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let all_subs = sessions
+        .list_subscriptions(
+            tenant.id,
+            AcpSessionSubscriptionFilter {
+                session_id: Some(session_id),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(all_subs.len(), 2);
+
+    let instance_subs = sessions
+        .list_subscriptions(
+            tenant.id,
+            AcpSessionSubscriptionFilter {
+                session_id: Some(session_id),
+                plugin_instance_id: Some(instance.id),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(instance_subs.len(), 2);
+
+    let other_instance_subs = sessions
+        .list_subscriptions(
+            tenant.id,
+            AcpSessionSubscriptionFilter {
+                session_id: Some(session_id),
+                plugin_instance_id: Some(
+                    canopy_server_repositories::plugin::PluginInstanceId::from(Uuid::new_v4()),
+                ),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(other_instance_subs.is_empty());
+
+    assert_eq!(
+        sessions
+            .delete_subscriptions(tenant.id, session_id, Some(wildcard.id))
+            .await
+            .unwrap(),
+        1
+    );
+
+    // Deleting the plugin instance cascades only its subscriptions, preserving the session.
+    let mut tx = plugins
+        .begin_transaction(tenant.id, agent.id)
+        .await
+        .unwrap();
+    tx.delete_instance(instance.id).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert!(
+        sessions
+            .list_subscriptions(
+                tenant.id,
+                AcpSessionSubscriptionFilter {
+                    session_id: Some(session_id),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(sessions.get(tenant.id, session_id).await.unwrap().is_some());
+
+    // ON DELETE CASCADE removes acp_sessions when the agent user is deleted.
+    assert!(users.delete(tenant.id, agent.id).await.unwrap().is_some());
+    assert!(sessions.get(tenant.id, session_id).await.unwrap().is_none());
 }

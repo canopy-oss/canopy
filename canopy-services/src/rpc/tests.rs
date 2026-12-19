@@ -90,8 +90,10 @@ async fn describe_instance_caches_manifest_from_executor() {
 
     let service = PluginService::new(
         plugins.clone(),
+        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
         Arc::new(MockEventBus::new()),
+        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
         PluginServiceConfig::default(),
     );
@@ -139,8 +141,10 @@ async fn describe_instance_rejects_unauthorized_caller() {
 
     let service = PluginService::new(
         plugins.clone(),
+        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
         Arc::new(MockEventBus::new()),
+        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
         PluginServiceConfig::default(),
     );
@@ -229,10 +233,18 @@ async fn execute_rpc_resolves_inherited_events_commits_and_publishes() {
 
     let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
 
+    let mut acp = crate::acp::MockAcpEventProcessor::new();
+
+    acp.expect_on_plugin_event()
+        .once()
+        .returning(|_, _, _, _, _, _| Ok(()));
+
     let service = PluginService::new(
         plugins.clone(),
+        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
         Arc::new(events),
+        Arc::new(acp),
         Arc::new(executor),
         PluginServiceConfig::default(),
     );
@@ -297,10 +309,16 @@ async fn execute_rpc_rolls_back_and_skips_events_on_plugin_error() {
 
     let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
 
+    let mut acp = crate::acp::MockAcpEventProcessor::new();
+
+    acp.expect_on_plugin_event().never();
+
     let service = PluginService::new(
         plugins.clone(),
+        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
         Arc::new(events),
+        Arc::new(acp),
         Arc::new(executor),
         PluginServiceConfig::default(),
     );
@@ -370,8 +388,10 @@ async fn execute_rpc_rejects_oversized_plugin_error_details_as_plugin_fault() {
 
     let service = PluginService::new(
         plugins.clone(),
+        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
         Arc::new(MockEventBus::new()),
+        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
         PluginServiceConfig {
             max_payload_bytes: 64,
@@ -409,8 +429,10 @@ async fn execute_rpc_rejects_oversized_payload_before_authorization() {
 
     let service = PluginService::new(
         plugins.clone(),
+        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
         Arc::new(MockEventBus::new()),
+        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
         config,
     );
@@ -488,10 +510,16 @@ async fn execute_rpc_does_not_publish_events_when_commit_fails() {
 
     let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
 
+    let mut acp = crate::acp::MockAcpEventProcessor::new();
+
+    acp.expect_on_plugin_event().never();
+
     let service = PluginService::new(
         plugins.clone(),
+        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
         Arc::new(events),
+        Arc::new(acp),
         Arc::new(executor),
         PluginServiceConfig::default(),
     );
@@ -557,8 +585,10 @@ async fn execute_rpc_rejects_oversized_executor_response_and_rolls_back() {
 
     let service = PluginService::new(
         plugins.clone(),
+        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
         Arc::new(MockEventBus::new()),
+        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
         config,
     );
@@ -577,4 +607,95 @@ async fn execute_rpc_rejects_oversized_executor_response_and_rolls_back() {
         .unwrap_err();
 
     assert!(matches!(error, PluginServiceError::PluginFault(_)));
+}
+
+#[tokio::test]
+async fn execute_rpc_dispatches_acp_events_only_after_commit() {
+    use crate::acp::MockAcpEventProcessor;
+
+    let tenant_id = TenantId::from(Uuid::new_v4());
+    let user_id = UserId::from(Uuid::new_v4());
+    let instance_id = PluginInstanceId::from(Uuid::new_v4());
+    let inst = sample_instance(instance_id);
+
+    let mut plugins = MockPluginRepository::new();
+
+    plugins
+        .expect_access_path()
+        .returning(|_, _, id| Ok(public_access(id)));
+
+    plugins
+        .expect_get_instance()
+        .returning(move |_, _| Ok(Some(inst.clone())));
+
+    plugins.expect_begin_transaction().once().returning(|_, _| {
+        let mut tx = MockPluginRepositoryTransaction::new();
+
+        tx.expect_access().returning(|id, _| Ok(public_access(id)));
+        tx.expect_commit().once().returning(|| Ok(()));
+
+        Ok(Box::new(tx) as Box<dyn PluginRepositoryTransaction>)
+    });
+
+    let mut executor = MockPluginExecutor::new();
+
+    executor.expect_invoke().once().returning(move |_, _| {
+        Ok(InvocationOutput {
+            data: PluginData::new(serde_json::json!({ "ok": true }), 11),
+            events: PluginData::new(
+                vec![EmittedPluginEvent {
+                    name: "thread.created".into(),
+                    payload: serde_json::json!({ "id": "1" }),
+                    access: PluginPolicy::Public,
+                }],
+                16,
+            ),
+        })
+    });
+
+    let mut events = MockEventBus::new();
+
+    events.expect_publish().once().returning(|_, _| Ok(()));
+
+    let mut acp = MockAcpEventProcessor::new();
+
+    acp.expect_on_plugin_event()
+        .once()
+        .returning(move |t, inst, trig, name, payload, access| {
+            assert_eq!(t, tenant_id);
+            assert_eq!(inst, instance_id);
+            assert_eq!(trig, user_id);
+            assert_eq!(name, "thread.created");
+            assert_eq!(payload, serde_json::json!({ "id": "1" }));
+            assert_eq!(access, PluginPolicy::Public);
+
+            Ok(())
+        });
+
+    let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
+
+    let service = PluginService::new(
+        plugins.clone(),
+        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
+        authorization(plugins),
+        Arc::new(events),
+        Arc::new(acp),
+        Arc::new(executor),
+        PluginServiceConfig::default(),
+    );
+
+    let result = service
+        .execute_rpc(
+            &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
+            instance_id,
+            RpcRequest {
+                request_id: Uuid::new_v4(),
+                function: "create_thread".into(),
+                data: serde_json::json!({}),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(result, serde_json::json!({ "ok": true }));
 }

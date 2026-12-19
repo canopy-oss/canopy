@@ -95,7 +95,10 @@ impl WorkspaceApi for WorkspacePlugin {
 
         let entry: WorkspaceEntry = created.into();
 
-        ctx.emit_event(&WorkspaceEvent::EntryCreated(entry.clone()))?;
+        ctx.emit_event(
+            &WorkspaceEvent::EntryCreated(entry.clone()),
+            EmitOptions::default(),
+        )?;
 
         Ok(entry)
     }
@@ -115,7 +118,10 @@ impl WorkspaceApi for WorkspacePlugin {
             .map(Into::into);
 
         if let Some(entry) = &deleted {
-            ctx.emit_event(&WorkspaceEvent::EntryDeleted(entry.clone()))?;
+            ctx.emit_event(
+                &WorkspaceEvent::EntryDeleted(entry.clone()),
+                EmitOptions::default(),
+            )?;
         }
 
         Ok(deleted)

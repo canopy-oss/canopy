@@ -23,7 +23,9 @@ uuid = { version = "1", features = ["v4"] }
 axum = { version = "0.8", optional = true }
 
 [dev-dependencies]
+canopy-acp = { path = "../canopy-acp", features = ["mock"] }
 canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["mock"] }
+url = "2"
 canopy-server-repositories = { path = "../canopy-server-repositories", features = ["mock"] }
 canopy-services = { path = "../canopy-services", features = ["mock"] }
 chrono = "0.4"

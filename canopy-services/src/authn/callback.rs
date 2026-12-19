@@ -2,7 +2,7 @@ use aws_lc_rs::constant_time::verify_slices_are_equal;
 use canopy_server_repositories::{
     pending_login::PendingLogin,
     tenant::{AuthConfig, TenantId, TenantOidcConfig},
-    users::{OIDCInfo, Profile},
+    users::{HumanDetails, OIDCInfo},
 };
 use chrono::{DateTime, Utc};
 use openidconnect::{
@@ -222,14 +222,16 @@ impl AuthenticationService {
         let email = email
             .filter(|email| !email.trim().is_empty())
             .ok_or(AuthenticationServiceError::InvalidIdentityToken)?;
-        let profile = Profile {
-            display_name: display_name.unwrap_or_else(|| email.clone()),
+        let display_name = display_name.unwrap_or_else(|| email.clone());
+
+        let details = HumanDetails {
             email,
             email_verified,
             avatar_url,
         };
+
         let user = self
-            .get_or_create_user(tenant_id, identity, profile)
+            .get_or_create_user(tenant_id, identity, display_name, details)
             .await?;
 
         // Recheck after upstream I/O and user commit so disabled/reconfigured tenants get no session.

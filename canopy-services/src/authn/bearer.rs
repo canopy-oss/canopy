@@ -154,6 +154,7 @@ impl BearerAuthService {
             authentication: AuthenticationContext::ApiToken {
                 token_id: token.id,
                 scopes,
+                acp_session_id: token.acp_session_id,
             },
         })
     }

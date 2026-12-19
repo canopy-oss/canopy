@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use canopy_server_repositories::{
     session::{MockSessionRepository, Session},
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
-    users::{MockUserRepository, Profile, User, UserRole, UserStatus},
+    users::{HumanDetails, MockUserRepository, User, UserDetails, UserRole, UserStatus},
 };
 use chrono::Utc;
 
@@ -17,20 +17,16 @@ pub(super) fn active_users() -> Arc<MockUserRepository> {
 
         Ok(Some(User {
             id,
-            kind: canopy_server_repositories::users::UserKind::Human,
+            display_name: "Alice".into(),
             status: UserStatus::Active,
             role: UserRole::Member,
             revision: 1,
-            profile: Profile {
-                display_name: "Alice".into(),
+            details: UserDetails::Human(HumanDetails {
                 email: "alice@example.com".into(),
                 email_verified: true,
                 avatar_url: None,
-            },
-            description: None,
-            created_by: None,
+            }),
             created_at: now,
-            profile_synced_at: now,
         }))
     });
 

@@ -58,10 +58,9 @@ impl std::fmt::Debug for AcpEndpoint {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentStreamMessage {
-    Event { update: SessionUpdate },
+    Event { update: Box<SessionUpdate> },
     ReplayComplete,
     Error { message: String },
-    Closed,
 }
 
 /// Stream of agent session messages replaying history followed by live updates.

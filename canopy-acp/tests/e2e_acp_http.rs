@@ -220,7 +220,7 @@ async fn acp_http_transport_round_trips_session_transcript_and_live_stream() {
         panic!("expected replayed event first, got {first:?}");
     };
 
-    assert!(matches!(replayed, SessionUpdate::AgentMessageChunk(_)));
+    assert!(matches!(*replayed, SessionUpdate::AgentMessageChunk(_)));
 
     let second = tokio::time::timeout(std::time::Duration::from_secs(5), session_stream.next())
         .await
@@ -250,7 +250,7 @@ async fn acp_http_transport_round_trips_session_transcript_and_live_stream() {
         panic!("expected live event, got {live_item:?}");
     };
 
-    let SessionUpdate::AgentMessageChunk(chunk) = live_event else {
+    let SessionUpdate::AgentMessageChunk(chunk) = *live_event else {
         panic!("expected agent message chunk");
     };
 

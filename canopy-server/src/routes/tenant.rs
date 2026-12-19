@@ -153,7 +153,7 @@ impl From<Vec<UserGroup>> for GroupListResponse {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
-enum ServiceAccountRoleWire {
+pub(super) enum ServiceAccountRoleWire {
     Member,
     Admin,
 }
@@ -178,7 +178,7 @@ impl From<ServiceAccountRole> for ServiceAccountRoleWire {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
-enum ServiceAccountStatusWire {
+pub(super) enum ServiceAccountStatusWire {
     Active,
     Inactive,
 }

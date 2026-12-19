@@ -1,15 +1,19 @@
-use crate::{config::Config, routes::auth::cookies::AuthCookies};
+use crate::{
+    acp_dispatcher::InMemoryAcpDispatcher, config::Config, routes::auth::cookies::AuthCookies,
+};
+use canopy_acp::AcpSdkClient;
 use canopy_plugin_cache::{
     PluginCache, ReadThroughCache, storage::disk_lru::DiskBackedPluginStorage,
 };
 use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
 use canopy_server_event_bus::{InMemoryEventBusConfig, LocalEventBus};
 use canopy_server_repositories_seaorm::{
-    SeaOrmOAuthRepository, SeaOrmPendingLoginRepository,
+    SeaOrmAcpSessionRepository, SeaOrmOAuthRepository, SeaOrmPendingLoginRepository,
     SeaOrmPendingOAuthAuthorizationRepository, SeaOrmPluginRepository, SeaOrmTenantRepository,
     SeaOrmUserRepository,
 };
 use canopy_services::{
+    acp::{AcpDispatcher, AcpService, AcpServiceConfig, AgentTransportPolicy},
     authn::{
         AccountVerifier, AuthenticationService, BearerAuthService, SessionConfig, SessionService,
         oauth::{
@@ -49,6 +53,7 @@ pub struct AppState {
     pub health_check: Arc<HealthCheckService>,
     pub bootstrap: Arc<BootstrapService>,
     pub rpc: Arc<PluginRpcService>,
+    pub acp: Arc<AcpService>,
     pub public_origin: Option<PublicOrigin>,
 }
 
@@ -144,7 +149,8 @@ impl AppState {
             .build();
 
         let oauth_repository = SeaOrmOAuthRepository::new(db.clone());
-        let pending_oauth_repository = Arc::new(SeaOrmPendingOAuthAuthorizationRepository::new(db));
+        let pending_oauth_repository =
+            Arc::new(SeaOrmPendingOAuthAuthorizationRepository::new(db.clone()));
 
         let oauth_server = Arc::new(AuthorizationServer::new(
             oauth_config.to_server_config(),
@@ -226,6 +232,34 @@ impl AppState {
             plugin_repository.clone(),
         ));
 
+        let acp_session_repository = Arc::new(SeaOrmAcpSessionRepository::new(db.clone()));
+
+        let acp_client = Arc::new(AcpSdkClient::default());
+
+        let agent_transport_policy = AgentTransportPolicy {
+            allow_insecure_loopback: config.allow_insecure_loopback_auth,
+            allow_stdio: config.agents.allow_stdio_transport,
+        };
+
+        let acp_config = AcpServiceConfig::builder(oauth_origin)
+            .transport_policy(agent_transport_policy)
+            .build();
+
+        let acp_dispatcher: Arc<dyn AcpDispatcher> = Arc::new(InMemoryAcpDispatcher::spawn(
+            acp_client.clone(),
+            acp_session_repository.clone(),
+        ));
+
+        let acp = Arc::new(AcpService::new(
+            acp_client,
+            acp_dispatcher,
+            acp_session_repository,
+            user_repository.clone(),
+            users.clone(),
+            authorization.clone(),
+            acp_config,
+        ));
+
         let plugin_executor = Arc::new(
             canopy_plugin_executor_wasmtime::WasmtimePluginExecutor::new(
                 plugins.clone(),
@@ -235,8 +269,10 @@ impl AppState {
 
         let rpc = Arc::new(PluginRpcService::new(
             plugin_repository.clone(),
+            user_repository.clone(),
             authorization.clone(),
             events_bus.clone(),
+            acp.clone(),
             plugin_executor,
             (&config.rpc).into(),
         ));
@@ -270,6 +306,7 @@ impl AppState {
             users,
             tenants,
             rpc,
+            acp,
             plugins: Arc::new(PluginAssetService::new(
                 plugins,
                 config.public_origin.as_ref().map(ToString::to_string),

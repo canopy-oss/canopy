@@ -9,7 +9,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use canopy_protocol::Scope;
 use canopy_server_repositories::{
     oauth::{OAuthRepositoryError, PendingOAuthAuthorization, PendingOAuthAuthorizationRepository},
-    users::{UserKind, UserRole},
+    users::UserRole,
 };
 use chrono::{DateTime, Duration, Utc};
 use oauth_as::{ConsentRecord, ErrorResponse};
@@ -242,6 +242,8 @@ impl OAuthConsentService {
 
         let (redirect_host, redirect_is_loopback) = redirect_display(&pending.redirect_uri);
 
+        let user_email = user.email().unwrap_or_default().to_owned();
+
         Ok(ConsentDetails {
             transaction_id: pending.id,
             client_id: pending.client_id,
@@ -252,8 +254,8 @@ impl OAuthConsentService {
             resource: pending.resource,
             scopes: pending.scopes,
             tenant_slug: tenant.slug.into(),
-            user_display_name: user.profile.display_name,
-            user_email: user.profile.email,
+            user_display_name: user.display_name,
+            user_email,
         })
     }
 
@@ -384,7 +386,7 @@ impl OAuthConsentService {
             .await?
             .ok_or(OAuthConsentError::AccountUnavailable)?;
 
-        if account.user.kind != UserKind::Human {
+        if !account.user.is_human() {
             return Err(OAuthConsentError::AccountUnavailable);
         }
 

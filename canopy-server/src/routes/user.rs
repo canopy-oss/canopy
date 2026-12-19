@@ -27,13 +27,15 @@ use super::{
 enum UserKind {
     Human,
     ServiceAccount,
+    Agent,
 }
 
-impl From<canopy_server_repositories::users::UserKind> for UserKind {
-    fn from(value: canopy_server_repositories::users::UserKind) -> Self {
+impl From<canopy_services::user::UserKind> for UserKind {
+    fn from(value: canopy_services::user::UserKind) -> Self {
         match value {
-            canopy_server_repositories::users::UserKind::Human => Self::Human,
-            canopy_server_repositories::users::UserKind::ServiceAccount => Self::ServiceAccount,
+            canopy_services::user::UserKind::Human => Self::Human,
+            canopy_services::user::UserKind::ServiceAccount => Self::ServiceAccount,
+            canopy_services::user::UserKind::Agent => Self::Agent,
         }
     }
 }

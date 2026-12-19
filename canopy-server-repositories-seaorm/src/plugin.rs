@@ -1,7 +1,14 @@
 use std::num::NonZeroU16;
 
 use async_trait::async_trait;
-use canopy_server_repositories::{plugin::*, tenant::TenantId, users::UserId};
+use canopy_server_repositories::{
+    acp_session::{
+        AcpSession, AcpSessionRepositoryError, NewAcpSession, NewAcpSessionSubscription,
+    },
+    plugin::*,
+    tenant::TenantId,
+    users::UserId,
+};
 use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
 use crate::{connection::begin_transaction, error::plugin_error};
@@ -289,6 +296,24 @@ impl PluginRepositoryTransaction for SeaOrmPluginTransaction {
         key: CompositeKey,
     ) -> Result<Option<Object>, PluginRepositoryError> {
         queries::delete_object(&self.tx, self.tenant_id, instance_id, key).await
+    }
+
+    async fn create_acp_session(
+        &mut self,
+        session: NewAcpSession,
+        subscriptions: Vec<NewAcpSessionSubscription>,
+    ) -> Result<AcpSession, PluginRepositoryError> {
+        crate::acp_session::queries::create(&self.tx, self.tenant_id, session, subscriptions)
+            .await
+            .map_err(|error| match error {
+                AcpSessionRepositoryError::NotFound => PluginRepositoryError::NotFound,
+                AcpSessionRepositoryError::TransactionConflict => {
+                    PluginRepositoryError::TransactionConflict
+                }
+                AcpSessionRepositoryError::Storage(error) => {
+                    PluginRepositoryError::EngineError(error)
+                }
+            })
     }
 
     async fn commit(self: Box<Self>) -> Result<(), PluginRepositoryError> {

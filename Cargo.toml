@@ -6,6 +6,7 @@ members = [
     "canopy-api-client",
     "canopy-server",
     "canopy-cli",
+    "canopy-acp",
     "canopy-mcp-server",
     "canopy-plugin",
     "canopy-plugin-macros",

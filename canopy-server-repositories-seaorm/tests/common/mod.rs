@@ -546,6 +546,8 @@ pub async fn seed_tenant(db: &DatabaseConnection, tenant_id: TenantId) {
         email_verified: false,
         avatar_url: None,
         description: None,
+        system_prompt: None,
+        agent_transport: None,
         created_by: None,
         created_at: now,
         profile_synced_at: now,

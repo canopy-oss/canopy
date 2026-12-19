@@ -10,7 +10,10 @@ use canopy_protocol::{GroupId, TenantId, UserId};
 use canopy_server_repositories::{
     plugin::MockPluginRepository,
     tenant::{MockTenantRepository, TenantRepositoryError, UserGroup},
-    users::{MockUserRepository, Profile, User, UserKind, UserRole, UserStatus},
+    users::{
+        AgentDetails, AgentTransportConfig, HumanDetails, MockUserRepository,
+        ServiceAccountDetails, User, UserDetails, UserKind, UserRole, UserStatus,
+    },
 };
 use canopy_services::{
     authn::{AccountVerifier, BearerAuthService},
@@ -31,20 +34,16 @@ fn sample_user(id: UserId, role: UserRole) -> User {
 
     User {
         id,
-        kind: canopy_server_repositories::users::UserKind::Human,
+        display_name: "Admin".into(),
         status: UserStatus::Active,
         role,
         revision: 1,
-        profile: Profile {
-            display_name: "Admin".into(),
+        details: UserDetails::Human(HumanDetails {
             email: "admin@example.com".into(),
             email_verified: true,
             avatar_url: None,
-        },
-        description: None,
-        created_by: None,
+        }),
         created_at: now,
-        profile_synced_at: now,
     }
 }
 
@@ -528,26 +527,37 @@ async fn service_account_routes_enforce_admin_scopes_and_reject_conflicting_patc
     fn sa_user(id: UserId, kind: UserKind, role: UserRole) -> User {
         let now = Utc::now();
 
+        let details = match kind {
+            UserKind::Human => UserDetails::Human(HumanDetails {
+                email: "admin@example.com".into(),
+                email_verified: true,
+                avatar_url: None,
+            }),
+            UserKind::ServiceAccount => UserDetails::ServiceAccount(ServiceAccountDetails {
+                description: Some("Automation".into()),
+                created_by: None,
+            }),
+            UserKind::Agent => UserDetails::Agent(AgentDetails {
+                description: Some("Automation".into()),
+                system_prompt: Some("You are helpful.".into()),
+                transport: AgentTransportConfig::AcpHttp {
+                    endpoint_url: "https://agent.example.com/acp".into(),
+                    bearer_token: Some("secret".into()),
+                    headers: vec![("X-Custom".into(), "val".into())],
+                    mcp_token_ttl_seconds: Some(3600),
+                },
+                created_by: None,
+            }),
+        };
+
         User {
             id,
-            kind,
+            display_name: "Bot".into(),
             status: UserStatus::Active,
             role,
             revision: 1,
-            profile: Profile {
-                display_name: "Bot".into(),
-                email: if kind == UserKind::Human {
-                    "admin@example.com".into()
-                } else {
-                    String::new()
-                },
-                email_verified: kind == UserKind::Human,
-                avatar_url: None,
-            },
-            description: Some("Automation".into()),
-            created_by: None,
+            details,
             created_at: now,
-            profile_synced_at: now,
         }
     }
 
@@ -560,7 +570,11 @@ async fn service_account_routes_enforce_admin_scopes_and_reject_conflicting_patc
         if id == admin_id {
             Ok(Some(sa_user(id, UserKind::Human, UserRole::Admin)))
         } else if id == sa_id {
-            Ok(Some(sa_user(id, UserKind::ServiceAccount, UserRole::Member)))
+            Ok(Some(sa_user(
+                id,
+                UserKind::ServiceAccount,
+                UserRole::Member,
+            )))
         } else {
             Ok(None)
         }

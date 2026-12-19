@@ -1,7 +1,8 @@
 use canopy_server_repositories::{
     tenant::TenantId,
     users::{
-        NewUser, OIDCInfo, Profile, User, UserId, UserIdentity, UserKind, UserPatch,
+        AgentDetails, AgentTransportConfig, HumanDetails, NewUser, OIDCInfo, ServiceAccountDetails,
+        User, UserDetails, UserDetailsPatch, UserId, UserIdentity, UserKind, UserPatch,
         UserRepositoryError as Error, UserRole, UserStatus,
     },
 };
@@ -11,6 +12,7 @@ use sea_orm::{
     UpdateMany,
     sea_query::{Expr, ExprTrait},
 };
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
@@ -21,11 +23,93 @@ use crate::{
     error::user_error,
 };
 
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum AgentTransportRecord {
+    AcpHttp {
+        endpoint_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bearer_token: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        headers: Vec<(String, String)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp_token_ttl_seconds: Option<u64>,
+    },
+    AcpStdio {
+        command: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        env: Vec<(String, String)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp_token_ttl_seconds: Option<u64>,
+    },
+}
+
+impl From<AgentTransportConfig> for AgentTransportRecord {
+    fn from(value: AgentTransportConfig) -> Self {
+        match value {
+            AgentTransportConfig::AcpHttp {
+                endpoint_url,
+                bearer_token,
+                headers,
+                mcp_token_ttl_seconds,
+            } => Self::AcpHttp {
+                endpoint_url,
+                bearer_token,
+                headers,
+                mcp_token_ttl_seconds,
+            },
+            AgentTransportConfig::AcpStdio {
+                command,
+                args,
+                env,
+                mcp_token_ttl_seconds,
+            } => Self::AcpStdio {
+                command,
+                args,
+                env,
+                mcp_token_ttl_seconds,
+            },
+        }
+    }
+}
+
+impl From<AgentTransportRecord> for AgentTransportConfig {
+    fn from(value: AgentTransportRecord) -> Self {
+        match value {
+            AgentTransportRecord::AcpHttp {
+                endpoint_url,
+                bearer_token,
+                headers,
+                mcp_token_ttl_seconds,
+            } => Self::AcpHttp {
+                endpoint_url,
+                bearer_token,
+                headers,
+                mcp_token_ttl_seconds,
+            },
+            AgentTransportRecord::AcpStdio {
+                command,
+                args,
+                env,
+                mcp_token_ttl_seconds,
+            } => Self::AcpStdio {
+                command,
+                args,
+                env,
+                mcp_token_ttl_seconds,
+            },
+        }
+    }
+}
+
 impl From<UserKind> for Kind {
     fn from(value: UserKind) -> Self {
         match value {
             UserKind::Human => Self::Human,
             UserKind::ServiceAccount => Self::ServiceAccount,
+            UserKind::Agent => Self::Agent,
         }
     }
 }
@@ -35,6 +119,7 @@ impl From<Kind> for UserKind {
         match value {
             Kind::Human => Self::Human,
             Kind::ServiceAccount => Self::ServiceAccount,
+            Kind::Agent => Self::Agent,
         }
     }
 }
@@ -72,34 +157,49 @@ impl TryFrom<Model> for User {
     type Error = anyhow::Error;
 
     fn try_from(model: Model) -> anyhow::Result<Self> {
-        let kind = UserKind::from(model.kind);
+        let details = match model.kind {
+            Kind::Human => {
+                let email = model
+                    .email
+                    .ok_or_else(|| anyhow::anyhow!("human user missing email"))?;
 
-        let email = match kind {
-            UserKind::Human => model
-                .email
-                .ok_or_else(|| anyhow::anyhow!("human user missing email"))?,
-            UserKind::ServiceAccount => String::new(),
+                UserDetails::Human(HumanDetails {
+                    email,
+                    email_verified: model.email_verified,
+                    avatar_url: model.avatar_url,
+                })
+            }
+            Kind::ServiceAccount => UserDetails::ServiceAccount(ServiceAccountDetails {
+                description: model.description,
+                created_by: model.created_by.map(Into::into),
+            }),
+            Kind::Agent => {
+                let raw_transport = model
+                    .agent_transport
+                    .ok_or_else(|| anyhow::anyhow!("agent user missing transport config"))?;
+
+                let transport_record: AgentTransportRecord = serde_json::from_value(raw_transport)?;
+
+                UserDetails::Agent(AgentDetails {
+                    description: model.description,
+                    system_prompt: model.system_prompt,
+                    transport: transport_record.into(),
+                    created_by: model.created_by.map(Into::into),
+                })
+            }
         };
 
         Ok(Self {
             id: model.id.into(),
-            kind,
+            display_name: model.display_name,
             role: model.role.into(),
             status: match model.status {
                 Status::Active => UserStatus::Active,
                 Status::Inactive => UserStatus::Inactive,
             },
             revision: model.revision.try_into()?,
-            profile: Profile {
-                display_name: model.display_name,
-                email,
-                email_verified: model.email_verified,
-                avatar_url: model.avatar_url,
-            },
-            description: model.description,
-            created_by: model.created_by.map(Into::into),
+            details,
             created_at: model.created_at,
-            profile_synced_at: model.profile_synced_at,
         })
     }
 }
@@ -118,65 +218,58 @@ impl From<identity::Model> for UserIdentity {
     }
 }
 
-impl From<Profile> for ActiveModel {
-    fn from(profile: Profile) -> Self {
-        Self {
-            display_name: Set(profile.display_name),
-            email_key: Set(Some(profile.email.to_lowercase())),
-            email: Set(Some(profile.email)),
-            email_verified: Set(profile.email_verified),
-            avatar_url: Set(profile.avatar_url),
-            profile_synced_at: Set(Utc::now()),
-            ..Default::default()
-        }
-    }
-}
-
 pub(super) async fn create(
     db: &impl ConnectionTrait,
     tenant_id: TenantId,
     user: NewUser,
 ) -> Result<User, Error> {
-    let model = match user {
-        NewUser::Human(profile) => {
-            let mut model = ActiveModel::from(profile);
-            model.id = Set(Uuid::new_v4());
-            model.tenant_id = Set(tenant_id.into());
-            model.kind = Set(Kind::Human);
-            model.status = Set(Status::Active);
-            model.role = Set(Role::Member);
-            model.revision = Set(1);
-            model.created_at = model.profile_synced_at.clone();
+    let now = Utc::now();
 
-            model
-        }
-        NewUser::ServiceAccount {
-            display_name,
-            description,
-            role,
-            created_by,
-        } => {
-            let now = Utc::now();
-
-            ActiveModel {
-                id: Set(Uuid::new_v4()),
-                tenant_id: Set(tenant_id.into()),
-                kind: Set(Kind::ServiceAccount),
-                status: Set(Status::Active),
-                role: Set(role.into()),
-                revision: Set(1),
-                display_name: Set(display_name),
-                email: Set(None),
-                email_key: Set(None),
-                email_verified: Set(false),
-                avatar_url: Set(None),
-                description: Set(description),
-                created_by: Set(created_by.map(Into::into)),
-                created_at: Set(now),
-                profile_synced_at: Set(now),
-            }
-        }
+    let mut model = ActiveModel {
+        id: Set(Uuid::new_v4()),
+        tenant_id: Set(tenant_id.into()),
+        status: Set(Status::Active),
+        role: Set(user.role.into()),
+        revision: Set(1),
+        display_name: Set(user.display_name),
+        email: Set(None),
+        email_key: Set(None),
+        email_verified: Set(false),
+        avatar_url: Set(None),
+        description: Set(None),
+        system_prompt: Set(None),
+        agent_transport: Set(None),
+        created_by: Set(None),
+        created_at: Set(now),
+        profile_synced_at: Set(now),
+        ..Default::default()
     };
+
+    match user.details {
+        UserDetails::Human(details) => {
+            model.kind = Set(Kind::Human);
+            model.email_key = Set(Some(details.email.to_lowercase()));
+            model.email = Set(Some(details.email));
+            model.email_verified = Set(details.email_verified);
+            model.avatar_url = Set(details.avatar_url);
+        }
+        UserDetails::ServiceAccount(details) => {
+            model.kind = Set(Kind::ServiceAccount);
+            model.description = Set(details.description);
+            model.created_by = Set(details.created_by.map(Into::into));
+        }
+        UserDetails::Agent(details) => {
+            let transport_json =
+                serde_json::to_value(AgentTransportRecord::from(details.transport))
+                    .map_err(|error| Error::EngineError(error.into()))?;
+
+            model.kind = Set(Kind::Agent);
+            model.description = Set(details.description);
+            model.system_prompt = Set(details.system_prompt);
+            model.agent_transport = Set(Some(transport_json));
+            model.created_by = Set(details.created_by.map(Into::into));
+        }
+    }
 
     let row = Entity::insert(model)
         .exec_with_returning(db)
@@ -226,13 +319,10 @@ pub(super) async fn update(
     }
 
     let mut changes = ActiveModel::default();
+    let mut query = revise(tenant_id, id);
 
     if let Some(display_name) = patch.display_name {
         changes.display_name = Set(display_name);
-    }
-
-    if let Some(description) = patch.description {
-        changes.description = Set(description);
     }
 
     if let Some(role) = patch.role {
@@ -243,7 +333,50 @@ pub(super) async fn update(
         changes.status = Set(status.into());
     }
 
-    let row = revise(tenant_id, id)
+    if let Some(details) = patch.details {
+        match details {
+            UserDetailsPatch::Human(human) => {
+                query = query.filter(Column::Kind.eq(Kind::Human));
+                changes.email_key = Set(Some(human.email.to_lowercase()));
+                changes.email = Set(Some(human.email));
+                changes.email_verified = Set(human.email_verified);
+                changes.avatar_url = Set(human.avatar_url);
+                changes.profile_synced_at = Set(Utc::now());
+            }
+            UserDetailsPatch::ServiceAccount { description } => {
+                query = query.filter(Column::Kind.eq(Kind::ServiceAccount));
+
+                if let Some(description) = description {
+                    changes.description = Set(description);
+                }
+            }
+            UserDetailsPatch::Agent {
+                description,
+                system_prompt,
+                transport,
+            } => {
+                query = query.filter(Column::Kind.eq(Kind::Agent));
+
+                if let Some(description) = description {
+                    changes.description = Set(description);
+                }
+
+                if let Some(system_prompt) = system_prompt {
+                    changes.system_prompt = Set(system_prompt);
+                }
+
+                if let Some(transport) = transport {
+                    let transport_json =
+                        serde_json::to_value(AgentTransportRecord::from(transport))
+                            .map_err(|error| Error::EngineError(error.into()))?;
+
+                    changes.agent_transport = Set(Some(transport_json));
+                }
+            }
+        }
+    }
+
+    let row = query
         .set(changes)
         .exec_with_returning(db)
         .await
@@ -339,24 +472,6 @@ pub(super) async fn create_identity(
         .map_err(user_error)?;
 
     Ok(row.into())
-}
-
-pub(super) async fn update_profile(
-    db: &impl ConnectionTrait,
-    tenant_id: TenantId,
-    id: UserId,
-    profile: Profile,
-) -> Result<User, Error> {
-    let row = revise(tenant_id, id)
-        .filter(Column::Kind.eq(Kind::Human))
-        .set(ActiveModel::from(profile))
-        .exec_with_returning(db)
-        .await
-        .map_err(user_error)?
-        .pop()
-        .ok_or(Error::NotFound)?;
-
-    row.try_into().map_err(Error::EngineError)
 }
 
 pub(super) async fn delete(

@@ -11,9 +11,10 @@ use axum::{
     routing::get,
 };
 use canopy_services::{
+    acp::AcpService,
     authn::AuthenticatedPrincipal,
-    authn::{BearerAuthError, BearerAuthService},
     authn::oauth::PublicOrigin,
+    authn::{BearerAuthError, BearerAuthService},
     bootstrap::BootstrapService,
     rpc::PluginService,
 };
@@ -78,6 +79,7 @@ pub fn router(
     bearer: Arc<BearerAuthService>,
     bootstrap: Arc<BootstrapService>,
     rpc: Arc<PluginService>,
+    acp: Arc<AcpService>,
     public_origin: Option<PublicOrigin>,
 ) -> Router {
     let mut config = StreamableHttpServerConfig::default();
@@ -106,8 +108,7 @@ pub fn router(
         }
     }
 
-    let server =
-        CanopyMcpServer::with_principal_extractor(bootstrap, rpc, Arc::new(AxumPrincipalExtractor));
+    let server = CanopyMcpServer::new(bootstrap, rpc, acp, Arc::new(AxumPrincipalExtractor));
 
     let mcp_service = StreamableHttpService::new(
         move || Ok(server.clone()),

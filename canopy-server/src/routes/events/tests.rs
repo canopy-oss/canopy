@@ -10,7 +10,10 @@ use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::{
     plugin::MockPluginRepository,
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
-    users::{ApiToken, MockUserRepository, Profile, User, UserKind, UserRole, UserStatus},
+    users::{
+        ApiToken, MockUserRepository, ServiceAccountDetails, User, UserDetails, UserRole,
+        UserStatus,
+    },
 };
 use canopy_services::{
     authn::{
@@ -33,20 +36,15 @@ fn sample_user(id: canopy_protocol::UserId) -> User {
 
     User {
         id,
-        kind: UserKind::ServiceAccount,
+        display_name: "Bot".into(),
         status: UserStatus::Active,
         role: UserRole::Member,
         revision: 1,
-        profile: Profile {
-            display_name: "Bot".into(),
-            email: String::new(),
-            email_verified: false,
-            avatar_url: None,
-        },
-        description: None,
-        created_by: None,
+        details: UserDetails::ServiceAccount(ServiceAccountDetails {
+            description: None,
+            created_by: None,
+        }),
         created_at: now,
-        profile_synced_at: now,
     }
 }
 
@@ -64,6 +62,7 @@ fn token(secret: &str, scopes: Vec<Scope>) -> ApiToken {
         last_used_at: None,
         created_at: Utc::now(),
         created_by: None,
+        acp_session_id: None,
     }
 }
 
@@ -91,12 +90,14 @@ fn app(tokens: Vec<ApiToken>) -> axum::Router {
         }))
     });
 
-    users.expect_find_api_token_by_hash().returning(move |hash| {
-        Ok(tokens
-            .iter()
-            .find(|token| token.token_hash == hash)
-            .cloned())
-    });
+    users
+        .expect_find_api_token_by_hash()
+        .returning(move |hash| {
+            Ok(tokens
+                .iter()
+                .find(|token| token.token_hash == hash)
+                .cloned())
+        });
 
     users
         .expect_touch_api_token_last_used()

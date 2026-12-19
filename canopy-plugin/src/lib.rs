@@ -1,8 +1,9 @@
 pub use canopy_plugin_macros::{error, event, parameter, service};
 pub use canopy_protocol::rpc::{RpcCode, RpcError};
 pub use canopy_protocol::{
-    CanopyParameter, ChildCursor, EnumVariantSchema, GroupId, MethodDescriptor, ParameterSchema,
-    PluginApiManifest, PluginDescription, PluginInstanceId, PluginPolicy, UserId,
+    AcpEventSubscription, AcpSessionId, CanopyParameter, ChildCursor, EnumVariantSchema, GroupId,
+    MethodDescriptor, NewAgentSession, ParameterSchema, PluginApiManifest, PluginDescription,
+    PluginInstanceId, PluginPolicy, UserId,
 };
 
 #[doc(hidden)]
@@ -110,7 +111,7 @@ mod server;
 pub use runtime::PluginRuntimeService;
 
 #[cfg(feature = "server")]
-pub use server::RpcContext;
+pub use server::{EmitOptions, RpcContext};
 
 /// Export a type implementing a `#[canopy_plugin::service]` trait as the WASM server plugin.
 #[cfg(feature = "server")]
@@ -154,14 +155,15 @@ pub use web::{
 /// Common traits, macros, and types for building Canopy plugins.
 pub mod prelude {
     pub use crate::{
-        CanopyParameter, IntoPluginStatus, RpcCode, RpcError, RpcResult, error, event, parameter,
-        service,
+        AcpSessionId, CanopyParameter, IntoPluginStatus, RpcCode, RpcError, RpcResult, error,
+        event, parameter, service,
     };
 
     #[cfg(feature = "server")]
     pub use crate::{
-        CanopyServerPlugin, InvokeResponse, PluginError, PluginEvent, PluginRuntimeService,
-        PluginStatus, RequestContext, RpcContext, export_service,
+        AcpEventSubscription, CanopyServerPlugin, EmitOptions, InvokeResponse, NewAgentSession,
+        PluginError, PluginEvent, PluginRuntimeService, PluginStatus, RequestContext, RpcContext,
+        export_service,
     };
 
     #[cfg(feature = "web")]

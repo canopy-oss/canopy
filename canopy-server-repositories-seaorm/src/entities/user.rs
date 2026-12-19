@@ -7,6 +7,8 @@ pub enum Kind {
     Human,
     #[sea_orm(string_value = "service_account")]
     ServiceAccount,
+    #[sea_orm(string_value = "agent")]
+    Agent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter, DeriveActiveEnum)]
@@ -46,6 +48,8 @@ pub struct Model {
     pub email_verified: bool,
     pub avatar_url: Option<String>,
     pub description: Option<String>,
+    pub system_prompt: Option<String>,
+    pub agent_transport: Option<Json>,
     pub created_by: Option<Uuid>,
     pub created_at: DateTimeUtc,
     pub profile_synced_at: DateTimeUtc,

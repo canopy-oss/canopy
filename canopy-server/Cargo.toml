@@ -11,6 +11,7 @@ anyhow = "1"
 async-trait = "0.1.92"
 axum = { version = "0.8", features = ["ws", "macros"] }
 axum-extra = { version = "0.12.6", features = ["cookie", "typed-header", "with-rejection"] }
+canopy-acp = { path = "../canopy-acp", features = ["sdk"] }
 canopy-mcp-server = { path = "../canopy-mcp-server", features = ["axum"] }
 canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-plugin-executor-wasmtime = { path = "../canopy-plugin-executor-wasmtime" }
@@ -33,11 +34,13 @@ tower = { version = "0.5", features = ["limit"] }
 tower-http = { version = "0.6", features = ["trace", "set-header", "fs"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
+url = "2"
 utoipa = { version = "6", features = ["uuid"] }
 utoipa-axum = "0.3"
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
 
 [dev-dependencies]
+canopy-acp = { path = "../canopy-acp", features = ["mock"] }
 canopy-api-client = { path = "../canopy-api-client" }
 canopy-plugin-cache = { path = "../canopy-plugin-cache", features = ["mock"] }
 canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["mock"] }

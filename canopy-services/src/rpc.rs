@@ -3,8 +3,8 @@ use std::{num::NonZeroUsize, sync::Arc};
 use async_trait::async_trait;
 use canopy_plugin_cache::PluginIdentity;
 use canopy_protocol::{
-    ChildPage, ChildQuery, CompositeKey, JsonObject, NewPluginInstance, ObjectPage,
-    PluginApiManifest,
+    AcpSessionId, ChildPage, ChildQuery, CompositeKey, JsonObject, NewAgentSession,
+    NewPluginInstance, ObjectPage, PluginApiManifest,
     rpc::{PluginStatus, RpcRequest},
 };
 use canopy_server_event_bus::{Event, EventBus, EventBusMessage, EventSource};
@@ -14,11 +14,14 @@ use canopy_server_repositories::{
         Put, Query,
     },
     tenant::TenantId,
-    users::UserId,
+    users::{UserId, UserRepository, UserRepositoryError},
 };
 use moka::future::Cache as MokaCache;
 
-use crate::authz::{AccessRequirement, AuthorizationError, AuthorizationService};
+use crate::{
+    acp::AcpEventProcessor,
+    authz::{AccessRequirement, AuthorizationError, AuthorizationService},
+};
 
 pub use canopy_protocol::PluginDescription;
 pub use canopy_server_repositories::plugin::PluginInstanceId;
@@ -109,6 +112,23 @@ impl From<PluginRepositoryError> for PluginRuntimeError {
     }
 }
 
+impl From<AuthorizationError> for PluginRuntimeError {
+    fn from(error: AuthorizationError) -> Self {
+        match error {
+            AuthorizationError::Forbidden | AuthorizationError::InsufficientScope(_) => {
+                Self::InvalidArgument("agent is not authorized for this plugin instance".into())
+            }
+            AuthorizationError::Internal(error) => Self::Engine(error),
+        }
+    }
+}
+
+impl From<UserRepositoryError> for PluginRuntimeError {
+    fn from(error: UserRepositoryError) -> Self {
+        Self::Engine(error.into())
+    }
+}
+
 /// Host runtime capabilities exposed to an executing plugin within its scoped transaction.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 #[async_trait]
@@ -154,6 +174,11 @@ pub trait CanopyPluginRuntime: Send + Sync {
         id: PluginInstanceId,
         policy: PluginPolicy,
     ) -> Result<PluginInstance, PluginRuntimeError>;
+
+    async fn create_agent_session(
+        &self,
+        session: NewAgentSession,
+    ) -> Result<AcpSessionId, PluginRuntimeError>;
 }
 
 /// Errors returned by a [`PluginExecutor`] implementation.
@@ -277,8 +302,10 @@ pub trait PluginExecutor: Send + Sync {
 
 pub struct PluginService {
     plugins: Arc<dyn PluginRepository>,
+    users: Arc<dyn UserRepository>,
     authorization: Arc<AuthorizationService>,
     events: Arc<dyn EventBus>,
+    acp: Arc<dyn AcpEventProcessor>,
     executor: Arc<dyn PluginExecutor>,
     manifests: MokaCache<PluginIdentity, Arc<PluginApiManifest>>,
     config: PluginServiceConfig,
@@ -287,8 +314,10 @@ pub struct PluginService {
 impl PluginService {
     pub fn new(
         plugins: Arc<dyn PluginRepository>,
+        users: Arc<dyn UserRepository>,
         authorization: Arc<AuthorizationService>,
         events: Arc<dyn EventBus>,
+        acp: Arc<dyn AcpEventProcessor>,
         executor: Arc<dyn PluginExecutor>,
         config: PluginServiceConfig,
     ) -> Self {
@@ -296,8 +325,10 @@ impl PluginService {
 
         Self {
             plugins,
+            users,
             authorization,
             events,
+            acp,
             executor,
             manifests,
             config,
@@ -373,7 +404,14 @@ impl PluginService {
             return Err(PluginServiceError::PluginInstanceNotFound);
         }
 
-        let runtime = Arc::new(TransactionalPluginRuntime::new(instance.id, transaction));
+        let runtime = Arc::new(TransactionalPluginRuntime::new(
+            tenant_id,
+            instance.id,
+            self.users.clone(),
+            self.authorization.clone(),
+            transaction,
+        ));
+
         let runtime_port: Arc<dyn CanopyPluginRuntime> = runtime.clone();
 
         let invocation = PluginInvocation {
@@ -386,13 +424,13 @@ impl PluginService {
 
         let outcome = self.executor.invoke(invocation, runtime_port).await;
 
-        let mut transaction = Arc::into_inner(runtime)
+        let (mut transaction, pending_sessions) = Arc::into_inner(runtime)
             .ok_or_else(|| {
                 PluginServiceError::InternalEngineError(anyhow::anyhow!(
                     "plugin runtime still referenced after invocation completed"
                 ))
             })?
-            .into_transaction();
+            .into_parts();
 
         let validated = outcome
             .validate(self.config.max_payload_bytes)
@@ -423,6 +461,22 @@ impl PluginService {
 
                 transaction.commit().await?;
 
+                for pending in pending_sessions {
+                    if let Err(error) = self
+                        .acp
+                        .start_session(
+                            tenant_id,
+                            pending.session_id,
+                            user_id,
+                            pending.prompt,
+                            pending.context,
+                        )
+                        .await
+                    {
+                        tracing::warn!(tenant_id = %tenant_id, %instance_id, %error, "acp session start was not dispatched");
+                    }
+                }
+
                 let source = EventSource::PluginInstance { instance_id };
 
                 for emitted in emitted_events {
@@ -433,15 +487,30 @@ impl PluginService {
 
                     let published = EventBusMessage {
                         event: Event {
-                            name: emitted.name,
+                            name: emitted.name.clone(),
                             source,
-                            payload: emitted.payload,
+                            payload: emitted.payload.clone(),
                         },
-                        access,
+                        access: access.clone(),
                     };
 
                     if let Err(error) = self.events.publish(tenant_id, published).await {
                         tracing::warn!(tenant_id = %tenant_id, ?source, %error, "plugin event was not published");
+                    }
+
+                    if let Err(error) = self
+                        .acp
+                        .on_plugin_event(
+                            tenant_id,
+                            instance_id,
+                            user_id,
+                            emitted.name,
+                            emitted.payload,
+                            access,
+                        )
+                        .await
+                    {
+                        tracing::warn!(tenant_id = %tenant_id, %instance_id, %error, "acp event delivery was not dispatched");
                     }
                 }
 

@@ -1,5 +1,6 @@
 //! SeaORM repositories for SQLite and PostgreSQL.
 
+mod acp_session;
 mod connection;
 pub mod entities;
 mod error;
@@ -13,6 +14,7 @@ mod session;
 mod tenant;
 mod user;
 
+pub use acp_session::SeaOrmAcpSessionRepository;
 pub use connection::connect;
 pub use migrations::{migrate, validate};
 #[cfg(feature = "oauth-as")]

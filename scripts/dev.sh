@@ -93,6 +93,8 @@ directory = "target/plugin-cache"
 [session]
 issuer = "http://localhost:3000"
 lifetime_seconds = 3600
+[agents]
+allow_stdio_transport = true
 CONFIG
 
 

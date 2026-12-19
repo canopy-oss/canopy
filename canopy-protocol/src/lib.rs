@@ -1,5 +1,6 @@
 //! Shared wire protocol types and core identifiers across host, server, and plugins.
 
+pub mod agent;
 pub mod api_scope;
 pub mod events;
 pub mod ids;
@@ -7,9 +8,12 @@ pub mod plugin;
 pub mod rpc;
 pub mod storage;
 
+pub use agent::{AcpEventSubscription, AgentStreamMessage, NewAgentSession, SessionUpdate};
 pub use api_scope::{ApiScope, McpScope, Scope};
 pub use chrono::{self, DateTime, Utc};
-pub use ids::{ApiTokenId, GroupId, PluginInstanceId, TenantId, UserId};
+pub use ids::{
+    AcpSessionId, AcpSubscriptionId, ApiTokenId, GroupId, PluginInstanceId, TenantId, UserId,
+};
 pub use plugin::{
     ChildCursor, ChildPage, ChildQuery, InvalidName, InvalidVersion, JsonObject, NewPluginInstance,
     PluginDescription, PluginIdentity, PluginInstance, PluginName, PluginPolicy, PluginVersion,

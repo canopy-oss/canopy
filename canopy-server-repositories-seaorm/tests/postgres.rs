@@ -82,6 +82,8 @@ async fn postgres_full_repository_contract() {
     common::suite::actor_metadata_and_dropped_transactions(&db).await;
     common::suite::foreign_keys_and_direct_cascades(&db).await;
     common::suite::oauth_repository_contract(&db).await;
+    common::suite::agent_users_crud_and_cascade(&db).await;
+    common::suite::acp_sessions_atomic_claim_and_isolation(&db).await;
 }
 
 #[cfg(feature = "oauth-as")]

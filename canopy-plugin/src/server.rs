@@ -5,6 +5,25 @@ use crate::{
     PluginStatus, RequestContext, RpcCode, RpcError, runtime::PluginRuntimeService,
 };
 
+/// Delivery options for an emitted plugin event.
+#[derive(Debug, Clone, Default)]
+pub struct EmitOptions {
+    pub access: PluginPolicy,
+}
+
+impl EmitOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn with_access(mut self, access: PluginPolicy) -> Self {
+        self.access = access;
+
+        self
+    }
+}
+
 /// Context passed to server RPC handlers for reading caller metadata, configuration, accessing runtime services, and emitting events.
 pub struct RpcContext<C = serde_json::Value> {
     request: RequestContext,
@@ -45,55 +64,19 @@ impl<C> RpcContext<C> {
         &self.config
     }
 
-    /// Buffer a JSON event to be published if the handler returns `Ok`.
-    pub fn emit<T: Serialize>(
-        &mut self,
-        name: impl Into<String>,
-        payload: &T,
-    ) -> Result<(), serde_json::Error> {
-        self.push_event(name, payload, PluginPolicy::Inherited)
-    }
-
-    /// Buffer a JSON event with an access policy to be published if the handler returns `Ok`.
-    pub fn emit_with_access<T: Serialize>(
-        &mut self,
-        name: impl Into<String>,
-        payload: &T,
-        access: PluginPolicy,
-    ) -> Result<(), serde_json::Error> {
-        self.push_event(name, payload, access)
-    }
-
-    /// Buffer a tagged JSON event (`{ "name": ..., "payload": ... }`) to be published if the handler returns `Ok`.
-    pub fn emit_event<T: Serialize>(&mut self, event: &T) -> Result<(), serde_json::Error> {
-        let (name, payload) = decode_tagged_event(event)?;
-
-        self.push_event(name, &payload, PluginPolicy::Inherited)
-    }
-
-    /// Buffer a tagged JSON event with an access policy to be published if the handler returns `Ok`.
-    pub fn emit_event_with_access<T: Serialize>(
+    /// Buffer a tagged JSON event (`{ "name": ..., "payload": ... }`) with [`EmitOptions`] to be published if the handler returns `Ok`.
+    pub fn emit_event<T: Serialize>(
         &mut self,
         event: &T,
-        access: PluginPolicy,
+        options: EmitOptions,
     ) -> Result<(), serde_json::Error> {
         let (name, payload) = decode_tagged_event(event)?;
-
-        self.push_event(name, &payload, access)
-    }
-
-    fn push_event<T: Serialize>(
-        &mut self,
-        name: impl Into<String>,
-        payload: &T,
-        access: PluginPolicy,
-    ) -> Result<(), serde_json::Error> {
-        let payload = serde_json::to_string(payload)?;
+        let payload = serde_json::to_string(&payload)?;
 
         self.events.push(PluginEvent {
-            name: name.into(),
+            name,
             payload,
-            access: access.into(),
+            access: options.access.into(),
         });
 
         Ok(())

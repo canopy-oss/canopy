@@ -1,13 +1,13 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use canopy_protocol::{ApiTokenId, Scope};
+use canopy_protocol::{AcpSessionId, ApiTokenId, Scope};
 use canopy_server_repositories::pending_login::{
     PendingLoginRepository, PendingLoginRepositoryError,
 };
 use canopy_server_repositories::tenant::{TenantId, TenantRepository, TenantRepositoryError};
 use canopy_server_repositories::users::{
-    NewUser, OIDCInfo, Profile, User, UserKind, UserRepository, UserRepositoryError,
-    UserRepositoryTransaction, UserStatus,
+    HumanDetails, NewUser, OIDCInfo, User, UserDetails, UserDetailsPatch, UserPatch,
+    UserRepository, UserRepositoryError, UserRepositoryTransaction, UserRole, UserStatus,
 };
 
 mod account;
@@ -51,6 +51,7 @@ pub enum AuthenticationContext {
     ApiToken {
         token_id: ApiTokenId,
         scopes: BTreeSet<Scope>,
+        acp_session_id: Option<AcpSessionId>,
     },
 }
 
@@ -73,6 +74,14 @@ impl AuthenticatedPrincipal {
             AuthenticationContext::Session { .. } => true,
             AuthenticationContext::OAuth { scopes, .. } => scopes.contains(scope.as_str()),
             AuthenticationContext::ApiToken { scopes, .. } => scopes.contains(&scope),
+        }
+    }
+
+    /// Returns the bound ACP session ID when authenticated with a session-scoped agent API token.
+    pub fn acp_session_id(&self) -> Option<AcpSessionId> {
+        match &self.authentication {
+            AuthenticationContext::ApiToken { acp_session_id, .. } => *acp_session_id,
+            AuthenticationContext::Session { .. } | AuthenticationContext::OAuth { .. } => None,
         }
     }
 }
@@ -185,11 +194,13 @@ impl AuthenticationService {
         &self,
         tenant_id: TenantId,
         identity: OIDCInfo,
-        profile: Profile,
+        display_name: String,
+        details: HumanDetails,
     ) -> Result<User, AuthenticationServiceError> {
         let mut tx = self.user_repository.begin_transaction(tenant_id).await?;
 
-        let result = Self::resolve_user(tx.as_mut(), tenant_id, identity, profile).await;
+        let result =
+            Self::resolve_user(tx.as_mut(), tenant_id, identity, display_name, details).await;
 
         match result {
             Ok(user) => {
@@ -211,39 +222,48 @@ impl AuthenticationService {
         repository: &mut dyn UserRepositoryTransaction,
         tenant_id: TenantId,
         identity: OIDCInfo,
-        mut profile: Profile,
+        display_name: String,
+        mut details: HumanDetails,
     ) -> Result<User, AuthenticationServiceError> {
         if let Some(user) = repository.find_by_identity(&identity).await? {
             Self::require_active(&user)?;
 
             // The external identity remains authoritative even when its new email is occupied.
-            if let Some(owner) = repository.find_by_email(&profile.email).await?
+            if let Some(owner) = repository.find_by_email(&details.email).await?
                 && owner.id != user.id
             {
                 tracing::warn!(%tenant_id, user_id = %user.id, conflicting_user_id = %owner.id,
                     "OIDC email is already in use; keeping the user's cached email");
 
-                profile.email = user.profile.email.clone();
-                profile.email_verified = user.profile.email_verified;
+                if let UserDetails::Human(existing) = &user.details {
+                    details.email = existing.email.clone();
+                    details.email_verified = existing.email_verified;
+                }
             }
 
-            return Self::sync_profile(repository, user, profile).await;
+            return Self::sync_profile(repository, user, display_name, details).await;
         }
 
-        if !profile.email_verified {
+        if !details.email_verified {
             return Err(AuthenticationServiceError::UnverifiedEmail);
         }
 
-        if let Some(user) = repository.find_by_email(&profile.email).await? {
+        if let Some(user) = repository.find_by_email(&details.email).await? {
             Self::require_active(&user)?;
 
             // A conflict must fail login rather than falling through to provisioning.
             repository.create_identity(user.id, identity).await?;
 
-            return Self::sync_profile(repository, user, profile).await;
+            return Self::sync_profile(repository, user, display_name, details).await;
         }
 
-        let user = repository.create(NewUser::Human(profile)).await?;
+        let user = repository
+            .create(NewUser {
+                display_name,
+                role: UserRole::Member,
+                details: UserDetails::Human(details),
+            })
+            .await?;
 
         repository.create_identity(user.id, identity).await?;
 
@@ -255,7 +275,7 @@ impl AuthenticationService {
     }
 
     fn require_active(user: &User) -> Result<(), AuthenticationServiceError> {
-        if user.kind != UserKind::Human {
+        if !user.is_human() {
             return Err(AuthenticationServiceError::InactiveUser);
         }
 
@@ -268,13 +288,25 @@ impl AuthenticationService {
     async fn sync_profile(
         repository: &mut dyn UserRepositoryTransaction,
         user: User,
-        mut profile: Profile,
+        display_name: String,
+        mut details: HumanDetails,
     ) -> Result<User, AuthenticationServiceError> {
-        if profile.avatar_url.is_none() {
-            profile.avatar_url = user.profile.avatar_url;
+        if details.avatar_url.is_none()
+            && let UserDetails::Human(existing) = user.details
+        {
+            details.avatar_url = existing.avatar_url;
         }
 
         // Always write the selected user so concurrent deactivation or identity changes conflict.
-        Ok(repository.update_profile(user.id, profile).await?)
+        Ok(repository
+            .update(
+                user.id,
+                UserPatch {
+                    display_name: Some(display_name),
+                    details: Some(UserDetailsPatch::Human(details)),
+                    ..Default::default()
+                },
+            )
+            .await?)
     }
 }

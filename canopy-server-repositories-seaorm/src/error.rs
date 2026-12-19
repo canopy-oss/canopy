@@ -1,5 +1,6 @@
 use canopy_server_repositories::{
-    plugin::PluginRepositoryError, tenant::TenantRepositoryError, users::UserRepositoryError,
+    acp_session::AcpSessionRepositoryError, plugin::PluginRepositoryError,
+    tenant::TenantRepositoryError, users::UserRepositoryError,
 };
 use sea_orm::{DbErr, RuntimeErr, sqlx::error::DatabaseError};
 
@@ -94,4 +95,16 @@ pub(crate) fn plugin_error(error: DbErr) -> PluginRepositoryError {
     }
 
     PluginRepositoryError::EngineError(error.into())
+}
+
+pub(crate) fn acp_session_error(error: DbErr) -> AcpSessionRepositoryError {
+    if is_transaction_conflict(&error) {
+        return AcpSessionRepositoryError::TransactionConflict;
+    }
+
+    if database_error(&error).is_some_and(|error| error.is_foreign_key_violation()) {
+        return AcpSessionRepositoryError::NotFound;
+    }
+
+    AcpSessionRepositoryError::Storage(error.into())
 }

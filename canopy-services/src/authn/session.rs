@@ -4,7 +4,7 @@ use aws_lc_rs::digest::{SHA256, digest};
 use canopy_server_repositories::{
     session::{Session, SessionRepository},
     tenant::TenantId,
-    users::{UserId, UserKind},
+    users::UserId,
 };
 use chrono::{DateTime, Duration, Utc};
 use openidconnect::CsrfToken;
@@ -111,7 +111,7 @@ impl SessionService {
             .await?
             .ok_or(Error::InvalidSessionToken)?;
 
-        if account.user.kind != UserKind::Human {
+        if !account.user.is_human() {
             return Err(Error::InvalidSessionToken);
         }
 

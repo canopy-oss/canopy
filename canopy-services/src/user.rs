@@ -1,13 +1,13 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use canopy_protocol::{ApiTokenId, Scope, TenantId};
+use canopy_protocol::{AcpSessionId, ApiTokenId, Scope, TenantId};
 use canopy_server_repositories::users::{
-    ApiToken, User, UserId, UserKind, UserRepository, UserRepositoryError, UserStatus,
+    ApiToken, User, UserDetails, UserId, UserRepository, UserRepositoryError, UserStatus,
 };
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-pub use canopy_server_repositories::users::UserRole;
+pub use canopy_server_repositories::users::{UserKind, UserRole};
 
 use crate::authn::{
     AccountVerifier, AccountVerifierError, AuthenticatedPrincipal, AuthenticationContext,
@@ -33,16 +33,25 @@ pub struct UserProfile {
 
 impl From<User> for UserProfile {
     fn from(user: User) -> Self {
-        let email = user.email().map(str::to_owned);
+        let kind = user.kind();
+
+        let (email, email_verified, avatar_url) = match user.details {
+            UserDetails::Human(details) => (
+                Some(details.email),
+                details.email_verified,
+                details.avatar_url,
+            ),
+            UserDetails::ServiceAccount(_) | UserDetails::Agent(_) => (None, false, None),
+        };
 
         Self {
             user_id: user.id,
-            kind: user.kind,
+            kind,
             role: user.role,
-            display_name: user.profile.display_name,
+            display_name: user.display_name,
             email,
-            email_verified: user.profile.email_verified,
-            avatar_url: user.profile.avatar_url,
+            email_verified,
+            avatar_url,
         }
     }
 }
@@ -174,8 +183,14 @@ impl UserService {
     ) -> Result<IssuedApiToken, UserServiceError> {
         let user = self.verify_human_session(principal).await?;
 
-        self.issue_api_token_for_user(principal.tenant_id, &user, Some(principal.user_id), request)
-            .await
+        self.issue_api_token_for_user(
+            principal.tenant_id,
+            &user,
+            Some(principal.user_id),
+            None,
+            request,
+        )
+        .await
     }
 
     /// Lists personal access tokens owned by the interactive human session user.
@@ -207,6 +222,7 @@ impl UserService {
         tenant_id: TenantId,
         target_user: &User,
         created_by: Option<UserId>,
+        acp_session_id: Option<AcpSessionId>,
         request: CreateApiToken,
     ) -> Result<IssuedApiToken, UserServiceError> {
         if target_user.status != UserStatus::Active {
@@ -250,6 +266,7 @@ impl UserService {
             last_used_at: None,
             created_at: now,
             created_by,
+            acp_session_id,
         };
 
         let created = self.user_repository.create_api_token(record).await?;
@@ -305,7 +322,7 @@ impl UserService {
             .await?
             .ok_or(UserServiceError::InactiveUser)?;
 
-        if account.user.kind != UserKind::Human {
+        if !account.user.is_human() {
             return Err(UserServiceError::InactiveUser);
         }
 

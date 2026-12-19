@@ -4,7 +4,10 @@ use canopy_protocol::{ApiScope, McpScope, Scope, TenantId, UserId};
 use canopy_server_repositories::{
     plugin::MockPluginRepository,
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
-    users::{MockUserRepository, Profile, User, UserKind, UserRole, UserStatus},
+    users::{
+        AgentDetails, AgentTransportConfig, HumanDetails, MockUserRepository,
+        ServiceAccountDetails, User, UserDetails, UserKind, UserRole, UserStatus,
+    },
 };
 use chrono::Utc;
 use oauth_as::{ClientId, ScopeSet};
@@ -29,26 +32,37 @@ fn user_id(n: u128) -> UserId {
 fn sample_user(id: UserId, kind: UserKind, role: UserRole, status: UserStatus) -> User {
     let now = Utc::now();
 
+    let details = match kind {
+        UserKind::Human => UserDetails::Human(HumanDetails {
+            email: "admin@example.com".into(),
+            email_verified: true,
+            avatar_url: None,
+        }),
+        UserKind::ServiceAccount => UserDetails::ServiceAccount(ServiceAccountDetails {
+            description: Some("Automation bot".into()),
+            created_by: None,
+        }),
+        UserKind::Agent => UserDetails::Agent(AgentDetails {
+            description: Some("Automation agent".into()),
+            system_prompt: Some("You are helpful.".into()),
+            transport: AgentTransportConfig::AcpHttp {
+                endpoint_url: "https://agent.example.com/acp".into(),
+                bearer_token: None,
+                headers: vec![],
+                mcp_token_ttl_seconds: Some(3600),
+            },
+            created_by: None,
+        }),
+    };
+
     User {
         id,
-        kind,
+        display_name: "Bot".into(),
         status,
         role,
         revision: 1,
-        profile: Profile {
-            display_name: "Bot".into(),
-            email: if kind == UserKind::Human {
-                "admin@example.com".into()
-            } else {
-                String::new()
-            },
-            email_verified: kind == UserKind::Human,
-            avatar_url: None,
-        },
-        description: Some("Automation bot".into()),
-        created_by: None,
+        details,
         created_at: now,
-        profile_synced_at: now,
     }
 }
 

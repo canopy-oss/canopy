@@ -169,8 +169,9 @@ async fn service_accounts_api_tokens_and_creator_deletion() {
     use canopy_server_repositories::{
         tenant::{AuthConfig, NewTenant, TenantRepository},
         users::{
-            ApiScope, ApiToken, McpScope, NewUser, Profile, Scope, UserKind, UserPatch,
-            UserRepository, UserRepositoryError, UserRole, UserStatus,
+            ApiScope, ApiToken, HumanDetails, McpScope, NewUser, Scope, ServiceAccountDetails,
+            UserDetails, UserDetailsPatch, UserKind, UserPatch, UserRepository,
+            UserRepositoryError, UserRole, UserStatus,
         },
     };
     use canopy_server_repositories_seaorm::{SeaOrmTenantRepository, SeaOrmUserRepository};
@@ -191,12 +192,15 @@ async fn service_accounts_api_tokens_and_creator_deletion() {
     let admin = users
         .create(
             tenant.id,
-            NewUser::Human(Profile {
+            NewUser {
                 display_name: "Admin".into(),
-                email: "admin@acme.test".into(),
-                email_verified: true,
-                avatar_url: None,
-            }),
+                role: UserRole::Member,
+                details: UserDetails::Human(HumanDetails {
+                    email: "admin@acme.test".into(),
+                    email_verified: true,
+                    avatar_url: None,
+                }),
+            },
         )
         .await
         .unwrap();
@@ -204,19 +208,28 @@ async fn service_accounts_api_tokens_and_creator_deletion() {
     let sa = users
         .create(
             tenant.id,
-            NewUser::ServiceAccount {
+            NewUser {
                 display_name: "CI Bot".into(),
-                description: Some("Runs builds".into()),
                 role: UserRole::Member,
-                created_by: Some(admin.id),
+                details: UserDetails::ServiceAccount(ServiceAccountDetails {
+                    description: Some("Runs builds".into()),
+                    created_by: Some(admin.id),
+                }),
             },
         )
         .await
         .unwrap();
 
-    assert_eq!(sa.kind, UserKind::ServiceAccount);
+    assert_eq!(sa.kind(), UserKind::ServiceAccount);
     assert_eq!(sa.email(), None);
-    assert_eq!(sa.created_by, Some(admin.id));
+
+    assert_eq!(
+        sa.details,
+        UserDetails::ServiceAccount(ServiceAccountDetails {
+            description: Some("Runs builds".into()),
+            created_by: Some(admin.id),
+        })
+    );
 
     let listed = users
         .list(tenant.id, Some(UserKind::ServiceAccount))
@@ -243,28 +256,41 @@ async fn service_accounts_api_tokens_and_creator_deletion() {
             sa.id,
             UserPatch {
                 display_name: Some("Deploy Bot".into()),
-                description: Some(None),
                 role: Some(UserRole::Admin),
                 status: Some(UserStatus::Active),
+                details: Some(UserDetailsPatch::ServiceAccount {
+                    description: Some(None),
+                }),
             },
         )
         .await
         .unwrap();
 
     assert_eq!(updated.revision, sa.revision + 1);
-    assert_eq!(updated.profile.display_name, "Deploy Bot");
-    assert_eq!(updated.description, None);
+    assert_eq!(updated.display_name, "Deploy Bot");
+
+    assert_eq!(
+        updated.details,
+        UserDetails::ServiceAccount(ServiceAccountDetails {
+            description: None,
+            created_by: Some(admin.id),
+        })
+    );
+
     assert_eq!(updated.role, UserRole::Admin);
 
     let profile_err = users
-        .update_profile(
+        .update(
             tenant.id,
             sa.id,
-            Profile {
-                display_name: "Nope".into(),
-                email: "nope@acme.test".into(),
-                email_verified: true,
-                avatar_url: None,
+            UserPatch {
+                display_name: Some("Nope".into()),
+                details: Some(UserDetailsPatch::Human(HumanDetails {
+                    email: "nope@acme.test".into(),
+                    email_verified: true,
+                    avatar_url: None,
+                })),
+                ..Default::default()
             },
         )
         .await;
@@ -287,6 +313,7 @@ async fn service_accounts_api_tokens_and_creator_deletion() {
             last_used_at: None,
             created_at: now,
             created_by: Some(admin.id),
+            acp_session_id: None,
         })
         .await
         .unwrap();
@@ -313,7 +340,13 @@ async fn service_accounts_api_tokens_and_creator_deletion() {
 
     let reloaded_sa = users.get(tenant.id, sa.id).await.unwrap().unwrap();
 
-    assert_eq!(reloaded_sa.created_by, None);
+    assert_eq!(
+        reloaded_sa.details,
+        UserDetails::ServiceAccount(ServiceAccountDetails {
+            description: None,
+            created_by: None,
+        })
+    );
 
     let reloaded_token = users
         .find_api_token_by_hash(&[1, 2, 3, 4])
@@ -348,4 +381,18 @@ async fn service_accounts_api_tokens_and_creator_deletion() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn agent_users_crud_and_cascade() {
+    let db = sqlite_db().await;
+
+    common::suite::agent_users_crud_and_cascade(&db).await;
+}
+
+#[tokio::test]
+async fn acp_sessions_atomic_claim_and_isolation() {
+    let db = sqlite_db().await;
+
+    common::suite::acp_sessions_atomic_claim_and_isolation(&db).await;
 }

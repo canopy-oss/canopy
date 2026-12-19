@@ -310,8 +310,8 @@ impl AcpClient for AcpSdkClient {
 
         while let Some(item) = stream.next().await {
             match item? {
-                AgentStreamMessage::Event { update } => updates.push(update),
-                AgentStreamMessage::ReplayComplete | AgentStreamMessage::Closed => break,
+                AgentStreamMessage::Event { update } => updates.push(*update),
+                AgentStreamMessage::ReplayComplete => break,
                 AgentStreamMessage::Error { message } => {
                     return Err(AcpClientError::Unavailable(anyhow::anyhow!(message)));
                 }
@@ -348,7 +348,7 @@ impl AcpClient for AcpSdkClient {
 
                         let _ = notif_tx
                             .send(Ok(AgentStreamMessage::Event {
-                                update: notification.update,
+                                update: notification.update.into(),
                             }))
                             .await;
 

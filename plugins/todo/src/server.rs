@@ -75,7 +75,7 @@ impl TodoApi for TodoPlugin {
         )
         .await?;
 
-        ctx.emit_event(&TodoEvent::Created(todo.clone()))?;
+        ctx.emit_event(&TodoEvent::Created(todo.clone()), EmitOptions::default())?;
 
         Ok(todo)
     }
@@ -141,7 +141,7 @@ impl TodoApi for TodoPlugin {
 
         let todo = put(runtime, value).await?;
 
-        ctx.emit_event(&TodoEvent::Updated(todo.clone()))?;
+        ctx.emit_event(&TodoEvent::Updated(todo.clone()), EmitOptions::default())?;
 
         Ok(todo)
     }
@@ -154,7 +154,7 @@ impl TodoApi for TodoPlugin {
             .map(Into::into);
 
         if let Some(todo) = &todo {
-            ctx.emit_event(&TodoEvent::Deleted(todo.clone()))?;
+            ctx.emit_event(&TodoEvent::Deleted(todo.clone()), EmitOptions::default())?;
         }
 
         Ok(todo)

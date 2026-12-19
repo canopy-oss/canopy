@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use canopy_protocol::McpScope;
-use canopy_server_repositories::users::UserKind;
 use oauth_as::{ClientId, ProtectedResourceConfig, ProtectedResourceMetadata, ScopeSet};
 
 use crate::authn::{AccountVerifier, AccountVerifierError};
@@ -171,7 +170,7 @@ impl OAuthResourceService {
             .await?
             .ok_or(OAuthResourceError::InvalidToken)?;
 
-        if account.user.kind != UserKind::Human {
+        if !account.user.is_human() {
             return Err(OAuthResourceError::InvalidToken);
         }
 
@@ -203,7 +202,7 @@ mod tests {
         tenant::{
             AuthConfig, MockTenantRepository, Tenant, TenantId, TenantOidcConfig, TenantSlug,
         },
-        users::{MockUserRepository, Profile, User, UserId, UserRole, UserStatus},
+        users::{MockUserRepository, User, UserId, UserRole, UserStatus},
     };
     use chrono::Utc;
     use oauth_as::{ClientId, IssuedToken, ScopeSet};
@@ -248,20 +247,18 @@ mod tests {
 
         User {
             id: user_id(),
-            kind: canopy_server_repositories::users::UserKind::Human,
+            display_name: "Ada Lovelace".into(),
             status,
             role: UserRole::Member,
             revision: 1,
-            profile: Profile {
-                display_name: "Ada Lovelace".into(),
-                email: "ada@acme.example".into(),
-                email_verified: true,
-                avatar_url: None,
-            },
-            description: None,
-            created_by: None,
+            details: canopy_server_repositories::users::UserDetails::Human(
+                canopy_server_repositories::users::HumanDetails {
+                    email: "ada@acme.example".into(),
+                    email_verified: true,
+                    avatar_url: None,
+                },
+            ),
             created_at: now,
-            profile_synced_at: now,
         }
     }
 

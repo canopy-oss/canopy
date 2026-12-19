@@ -19,7 +19,7 @@ use canopy_server_repositories::{
         PluginRepositoryTransaction,
     },
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantId, TenantOidcConfig, TenantSlug},
-    users::{MockUserRepository, Profile, User, UserId, UserRole, UserStatus},
+    users::{HumanDetails, MockUserRepository, User, UserDetails, UserId, UserRole, UserStatus},
 };
 use canopy_services::{
     authn::{
@@ -77,20 +77,16 @@ fn sample_user() -> User {
 
     User {
         id: user_id(),
-        kind: canopy_server_repositories::users::UserKind::Human,
         status: UserStatus::Active,
         role: UserRole::Member,
         revision: 1,
-        profile: Profile {
-            display_name: "Grace Hopper".into(),
+        display_name: "Grace Hopper".into(),
+        details: UserDetails::Human(HumanDetails {
             email: "grace@acme.example".into(),
             email_verified: true,
             avatar_url: None,
-        },
-        description: None,
-        created_by: None,
+        }),
         created_at: now,
-        profile_synced_at: now,
     }
 }
 
@@ -235,7 +231,7 @@ fn build_app() -> Router {
     let bearer = Arc::new(BearerAuthService::new(
         oauth_resource,
         users.clone(),
-        accounts,
+        accounts.clone(),
     ));
 
     let bootstrap = Arc::new(BootstrapService::new(
@@ -244,17 +240,41 @@ fn build_app() -> Router {
         plugins.clone(),
     ));
 
-    let authorization = Arc::new(AuthorizationService::new(users, tenants, plugins.clone()));
+    let authorization = Arc::new(AuthorizationService::new(
+        users.clone(),
+        tenants,
+        plugins.clone(),
+    ));
+
+    let acp_config = canopy_services::acp::AcpServiceConfig::builder(
+        canopy_services::authn::oauth::PublicOrigin::parse(ORIGIN).unwrap(),
+    )
+    .build();
+
+    let acp = Arc::new(canopy_services::acp::AcpService::new(
+        Arc::new(canopy_acp::MockAcpClient::new()),
+        Arc::new(canopy_services::acp::MockAcpDispatcher::new()),
+        Arc::new(canopy_server_repositories::acp_session::MockAcpSessionRepository::new()),
+        users.clone(),
+        Arc::new(canopy_services::user::UserService::new(
+            users.clone(),
+            accounts,
+        )),
+        authorization.clone(),
+        acp_config,
+    ));
 
     let rpc = Arc::new(PluginService::new(
         plugins,
+        users,
         authorization,
         Arc::new(MockEventBus::new()),
+        Arc::new(canopy_services::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
         PluginServiceConfig::default(),
     ));
 
-    router(bearer, bootstrap, rpc, Some(ORIGIN.parse().unwrap()))
+    router(bearer, bootstrap, rpc, acp, Some(ORIGIN.parse().unwrap()))
 }
 
 #[tokio::test]
@@ -639,41 +659,45 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
 
     users.expect_get().returning(|_, _| Ok(Some(sample_user())));
 
-    users.expect_find_api_token_by_hash().returning(move |hash| {
-        if hash == mcp_hash.as_slice() {
-            Ok(Some(ApiToken {
-                id: Uuid::from_u128(101).into(),
-                tenant_id: tenant_id(),
-                user_id: user_id(),
-                name: "mcp-agent".into(),
-                token_prefix: "cnp_mcpagent".into(),
-                token_hash: mcp_hash.clone(),
-                scopes: vec![Scope::Mcp(McpScope::Access)],
-                expires_at: None,
-                revoked_at: None,
-                last_used_at: None,
-                created_at: now,
-                created_by: None,
-            }))
-        } else if hash == api_only_hash.as_slice() {
-            Ok(Some(ApiToken {
-                id: Uuid::from_u128(102).into(),
-                tenant_id: tenant_id(),
-                user_id: user_id(),
-                name: "api-only".into(),
-                token_prefix: "cnp_apionly0".into(),
-                token_hash: api_only_hash.clone(),
-                scopes: vec![Scope::Api(ApiScope::Read)],
-                expires_at: None,
-                revoked_at: None,
-                last_used_at: None,
-                created_at: now,
-                created_by: None,
-            }))
-        } else {
-            Ok(None)
-        }
-    });
+    users
+        .expect_find_api_token_by_hash()
+        .returning(move |hash| {
+            if hash == mcp_hash.as_slice() {
+                Ok(Some(ApiToken {
+                    id: Uuid::from_u128(101).into(),
+                    tenant_id: tenant_id(),
+                    user_id: user_id(),
+                    name: "mcp-agent".into(),
+                    token_prefix: "cnp_mcpagent".into(),
+                    token_hash: mcp_hash.clone(),
+                    scopes: vec![Scope::Mcp(McpScope::Access)],
+                    expires_at: None,
+                    revoked_at: None,
+                    last_used_at: None,
+                    created_at: now,
+                    created_by: None,
+                    acp_session_id: None,
+                }))
+            } else if hash == api_only_hash.as_slice() {
+                Ok(Some(ApiToken {
+                    id: Uuid::from_u128(102).into(),
+                    tenant_id: tenant_id(),
+                    user_id: user_id(),
+                    name: "api-only".into(),
+                    token_prefix: "cnp_apionly0".into(),
+                    token_hash: api_only_hash.clone(),
+                    scopes: vec![Scope::Api(ApiScope::Read)],
+                    expires_at: None,
+                    revoked_at: None,
+                    last_used_at: None,
+                    created_at: now,
+                    created_by: None,
+                    acp_session_id: None,
+                }))
+            } else {
+                Ok(None)
+            }
+        });
 
     users
         .expect_touch_api_token_last_used()
@@ -707,7 +731,7 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
     let bearer = Arc::new(BearerAuthService::new(
         oauth_resource,
         users.clone(),
-        accounts,
+        accounts.clone(),
     ));
 
     let bootstrap = Arc::new(BootstrapService::new(
@@ -716,17 +740,41 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
         plugins.clone(),
     ));
 
-    let authorization = Arc::new(AuthorizationService::new(users, tenants, plugins.clone()));
+    let authorization = Arc::new(AuthorizationService::new(
+        users.clone(),
+        tenants,
+        plugins.clone(),
+    ));
+
+    let acp_config = canopy_services::acp::AcpServiceConfig::builder(
+        canopy_services::authn::oauth::PublicOrigin::parse(ORIGIN).unwrap(),
+    )
+    .build();
+
+    let acp = Arc::new(canopy_services::acp::AcpService::new(
+        Arc::new(canopy_acp::MockAcpClient::new()),
+        Arc::new(canopy_services::acp::MockAcpDispatcher::new()),
+        Arc::new(canopy_server_repositories::acp_session::MockAcpSessionRepository::new()),
+        users.clone(),
+        Arc::new(canopy_services::user::UserService::new(
+            users.clone(),
+            accounts,
+        )),
+        authorization.clone(),
+        acp_config,
+    ));
 
     let rpc = Arc::new(PluginService::new(
         plugins,
+        users,
         authorization,
         Arc::new(MockEventBus::new()),
+        Arc::new(canopy_services::acp::MockAcpEventProcessor::new()),
         Arc::new(MockPluginExecutor::new()),
         PluginServiceConfig::default(),
     ));
 
-    let app = router(bearer, bootstrap, rpc, Some(ORIGIN.parse().unwrap()));
+    let app = router(bearer, bootstrap, rpc, acp, Some(ORIGIN.parse().unwrap()));
 
     let discover = serde_json::json!({
         "jsonrpc": "2.0",
@@ -782,4 +830,206 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
         .unwrap();
 
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
+    use canopy_acp::MockAcpClient;
+    use canopy_protocol::{AcpSessionId, McpScope, Scope};
+    use canopy_server_repositories::{
+        acp_session::MockAcpSessionRepository,
+        users::{ApiToken, MockUserRepository},
+    };
+    use canopy_services::{
+        acp::AcpService,
+        authn::{API_TOKEN_PREFIX, BearerAuthService, api_token_hash},
+        user::UserService,
+    };
+
+    let human_secret = format!("{API_TOKEN_PREFIX}human-token-0123456789abcdef");
+    let agent_secret = format!("{API_TOKEN_PREFIX}agent-token-0123456789abcdef");
+    let human_hash = api_token_hash(&human_secret);
+    let agent_hash = api_token_hash(&agent_secret);
+    let session_id = AcpSessionId::from(Uuid::from_u128(555));
+    let now = Utc::now();
+
+    let mut users = MockUserRepository::new();
+
+    users.expect_get().returning(|_, _| Ok(Some(sample_user())));
+
+    users
+        .expect_find_api_token_by_hash()
+        .returning(move |hash| {
+            if hash == human_hash.as_slice() {
+                Ok(Some(ApiToken {
+                    id: Uuid::from_u128(201).into(),
+                    tenant_id: tenant_id(),
+                    user_id: user_id(),
+                    name: "human-pat".into(),
+                    token_prefix: "cnp_humanpat".into(),
+                    token_hash: human_hash.clone(),
+                    scopes: vec![Scope::Mcp(McpScope::Access)],
+                    expires_at: None,
+                    revoked_at: None,
+                    last_used_at: None,
+                    created_at: now,
+                    created_by: None,
+                    acp_session_id: None,
+                }))
+            } else if hash == agent_hash.as_slice() {
+                Ok(Some(ApiToken {
+                    id: Uuid::from_u128(202).into(),
+                    tenant_id: tenant_id(),
+                    user_id: user_id(),
+                    name: "acp-session".into(),
+                    token_prefix: "cnp_acpsess0".into(),
+                    token_hash: agent_hash.clone(),
+                    scopes: vec![Scope::Mcp(McpScope::Access)],
+                    expires_at: None,
+                    revoked_at: None,
+                    last_used_at: None,
+                    created_at: now,
+                    created_by: None,
+                    acp_session_id: Some(session_id),
+                }))
+            } else {
+                Ok(None)
+            }
+        });
+
+    users
+        .expect_touch_api_token_last_used()
+        .returning(|_, _, _| Ok(()));
+
+    let mut tenants = MockTenantRepository::new();
+    tenants
+        .expect_get()
+        .returning(|_| Ok(Some(sample_tenant())));
+
+    let users = Arc::new(users);
+    let tenants = Arc::new(tenants);
+    let plugins = Arc::new(MockPluginRepository::new());
+
+    let accounts = AccountVerifier::new(users.clone(), tenants.clone());
+    let user_service = Arc::new(UserService::new(users.clone(), accounts.clone()));
+
+    let authorization = Arc::new(AuthorizationService::new(
+        users.clone(),
+        tenants.clone(),
+        plugins.clone(),
+    ));
+
+    let acp_config = canopy_services::acp::AcpServiceConfig::builder(
+        canopy_services::authn::oauth::PublicOrigin::parse(ORIGIN).unwrap(),
+    )
+    .build();
+
+    let acp = Arc::new(AcpService::new(
+        Arc::new(MockAcpClient::new()),
+        Arc::new(canopy_services::acp::MockAcpDispatcher::new()),
+        Arc::new(MockAcpSessionRepository::new()),
+        users.clone(),
+        user_service,
+        authorization.clone(),
+        acp_config,
+    ));
+
+    let config = OAuthConfig::builder(ORIGIN)
+        .allowed_resource(MCP_RESOURCE)
+        .supported_scope("mcp:access")
+        .default_scope("mcp:access")
+        .build();
+
+    let oauth = Arc::new(OAuthResourceService::new(
+        config,
+        Arc::new(MockOAuthServer::new()),
+        accounts.clone(),
+    ));
+
+    let bearer = Arc::new(BearerAuthService::new(oauth, users.clone(), accounts));
+
+    let bootstrap = Arc::new(BootstrapService::new(
+        users.clone(),
+        tenants,
+        plugins.clone(),
+    ));
+
+    let rpc = Arc::new(PluginService::new(
+        plugins,
+        users,
+        authorization,
+        Arc::new(MockEventBus::new()),
+        Arc::new(canopy_services::acp::MockAcpEventProcessor::new()),
+        Arc::new(MockPluginExecutor::new()),
+        PluginServiceConfig::default(),
+    ));
+
+    let app = router(bearer, bootstrap, rpc, acp, Some(ORIGIN.parse().unwrap()));
+
+    let list_tools_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": ProtocolVersion::LATEST.as_str(),
+                "io.modelcontextprotocol/clientCapabilities": {}
+            }
+        }
+    });
+
+    let human_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, "canopy.example.com")
+                .header(header::AUTHORIZATION, format!("Bearer {human_secret}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header("mcp-protocol-version", ProtocolVersion::LATEST.as_str())
+                .header("mcp-method", "tools/list")
+                .body(Body::from(list_tools_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(human_resp.status(), StatusCode::OK);
+
+    let human_bytes = human_resp.into_body().collect().await.unwrap().to_bytes();
+    let human_text = std::str::from_utf8(&human_bytes).unwrap();
+
+    assert!(human_text.contains("canopy_discover"));
+    assert!(!human_text.contains("canopy_subscribe_events"));
+    assert!(!human_text.contains("canopy_list_event_subscriptions"));
+    assert!(!human_text.contains("canopy_unsubscribe_events"));
+
+    let agent_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, "canopy.example.com")
+                .header(header::AUTHORIZATION, format!("Bearer {agent_secret}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header("mcp-protocol-version", ProtocolVersion::LATEST.as_str())
+                .header("mcp-method", "tools/list")
+                .body(Body::from(list_tools_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(agent_resp.status(), StatusCode::OK);
+
+    let agent_bytes = agent_resp.into_body().collect().await.unwrap().to_bytes();
+    let agent_text = std::str::from_utf8(&agent_bytes).unwrap();
+
+    assert!(agent_text.contains("canopy_discover"));
+    assert!(agent_text.contains("canopy_subscribe_events"));
+    assert!(agent_text.contains("canopy_list_event_subscriptions"));
+    assert!(agent_text.contains("canopy_unsubscribe_events"));
 }

@@ -4,7 +4,8 @@ use canopy_protocol::{ApiScope, ApiTokenId, UserId};
 use canopy_server_repositories::{
     tenant::{Tenant, TenantRepository, TenantRepositoryError},
     users::{
-        NewUser, User, UserKind, UserPatch, UserRepository, UserRepositoryError, UserRole,
+        NewUser, ServiceAccountDetails, User, UserDetails, UserDetailsPatch, UserKind, UserPatch,
+        UserRepository, UserRepositoryError, UserRole,
     },
 };
 use chrono::{DateTime, Utc};
@@ -17,7 +18,7 @@ pub use canopy_server_repositories::{
 
 use crate::{
     authn::AuthenticatedPrincipal,
-    authz::{AccessRequirement, AuthorizationError, AuthorizationService},
+    authz::{AuthorizationError, AuthorizationService},
     user::{ApiTokenSummary, CreateApiToken, IssuedApiToken, UserService, UserServiceError},
 };
 
@@ -28,10 +29,14 @@ mod tests;
 
 pub use service_account_description::{
     InvalidServiceAccountDescription, ServiceAccountDescription,
+    ServiceAccountDescription as AccountDescription,
 };
-pub use service_account_name::{InvalidServiceAccountName, ServiceAccountName};
+pub use service_account_name::{
+    InvalidServiceAccountName, ServiceAccountName, ServiceAccountName as AccountName,
+};
 
-const MANAGEMENT_ROLES: &[UserRole] = &[UserRole::Owner, UserRole::Admin];
+/// Roles assignable to a managed non-human account (service account or agent).
+pub type ManagedAccountRole = ServiceAccountRole;
 
 /// Roles assignable to a service account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,17 +83,17 @@ impl TryFrom<User> for ServiceAccount {
     type Error = anyhow::Error;
 
     fn try_from(user: User) -> anyhow::Result<Self> {
-        if user.kind != UserKind::ServiceAccount {
+        let UserDetails::ServiceAccount(details) = user.details else {
             return Err(anyhow::anyhow!("user is not a service account"));
-        }
+        };
 
         Ok(Self {
             id: user.id,
-            display_name: user.profile.display_name,
-            description: user.description,
+            display_name: user.display_name,
+            description: details.description,
             role: user.role.try_into()?,
             status: user.status,
-            created_by: user.created_by,
+            created_by: details.created_by,
             created_at: user.created_at,
         })
     }
@@ -117,15 +122,15 @@ pub enum TenantServiceError {
     Forbidden,
     #[error("credential lacks required scope: {0}")]
     InsufficientScope(ApiScope),
-    #[error("tenant, group, service account, or member not found")]
+    #[error("tenant, group, account, or member not found")]
     NotFound,
     #[error("tenant update conflicted")]
     Conflict,
-    #[error("service account is inactive")]
+    #[error("account is inactive")]
     InactiveServiceAccount,
     #[error("at least one valid scope is required")]
     EmptyScopes,
-    #[error("requested scopes exceed service account role")]
+    #[error("requested scopes exceed account role")]
     ForbiddenScope,
     #[error("token expiration must be in the future")]
     InvalidExpiration,
@@ -216,24 +221,6 @@ impl TenantService {
         }
     }
 
-    async fn require_manager(
-        &self,
-        principal: &AuthenticatedPrincipal,
-        scope: ApiScope,
-    ) -> Result<(), TenantServiceError> {
-        self.authorization
-            .authorize(
-                principal,
-                &AccessRequirement::TenantRole {
-                    roles: MANAGEMENT_ROLES,
-                    scope,
-                },
-            )
-            .await?;
-
-        Ok(())
-    }
-
     async fn load_service_account(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -243,7 +230,7 @@ impl TenantService {
             .user_repository
             .get(principal.tenant_id, id)
             .await?
-            .filter(|user| user.kind == UserKind::ServiceAccount)
+            .filter(|user| matches!(user.details, UserDetails::ServiceAccount(_)))
             .ok_or(TenantServiceError::NotFound)?;
 
         Ok(user)
@@ -266,7 +253,8 @@ impl TenantService {
         principal: &AuthenticatedPrincipal,
         group: NewUserGroup,
     ) -> Result<UserGroup, TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminWrite)
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminWrite)
             .await?;
 
         Ok(self
@@ -281,7 +269,9 @@ impl TenantService {
         principal: &AuthenticatedPrincipal,
         id: GroupId,
     ) -> Result<UserGroup, TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminRead).await?;
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminRead)
+            .await?;
 
         self.tenant_repository
             .get_group(principal.tenant_id, id)
@@ -294,7 +284,9 @@ impl TenantService {
         &self,
         principal: &AuthenticatedPrincipal,
     ) -> Result<Vec<UserGroup>, TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminRead).await?;
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminRead)
+            .await?;
 
         Ok(self
             .tenant_repository
@@ -309,7 +301,8 @@ impl TenantService {
         id: GroupId,
         group: NewUserGroup,
     ) -> Result<UserGroup, TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminWrite)
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminWrite)
             .await?;
 
         Ok(self
@@ -324,7 +317,8 @@ impl TenantService {
         principal: &AuthenticatedPrincipal,
         id: GroupId,
     ) -> Result<(), TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminWrite)
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminWrite)
             .await?;
 
         self.tenant_repository
@@ -341,14 +335,17 @@ impl TenantService {
         principal: &AuthenticatedPrincipal,
         request: CreateServiceAccount,
     ) -> Result<ServiceAccount, TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminWrite)
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminWrite)
             .await?;
 
-        let new_account = NewUser::ServiceAccount {
+        let new_account = NewUser {
             display_name: request.display_name.into(),
-            description: request.description.map(Into::into),
             role: request.role.into(),
-            created_by: Some(principal.user_id),
+            details: UserDetails::ServiceAccount(ServiceAccountDetails {
+                description: request.description.map(Into::into),
+                created_by: Some(principal.user_id),
+            }),
         };
 
         let created = self
@@ -364,7 +361,9 @@ impl TenantService {
         &self,
         principal: &AuthenticatedPrincipal,
     ) -> Result<Vec<ServiceAccount>, TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminRead).await?;
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminRead)
+            .await?;
 
         let rows = self
             .user_repository
@@ -383,7 +382,9 @@ impl TenantService {
         principal: &AuthenticatedPrincipal,
         id: UserId,
     ) -> Result<ServiceAccount, TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminRead).await?;
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminRead)
+            .await?;
 
         let user = self.load_service_account(principal, id).await?;
 
@@ -397,16 +398,21 @@ impl TenantService {
         id: UserId,
         update: UpdateServiceAccount,
     ) -> Result<ServiceAccount, TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminWrite)
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminWrite)
             .await?;
 
         self.load_service_account(principal, id).await?;
 
+        let description = update.description.map(|value| value.map(Into::into));
+
         let patch = UserPatch {
             display_name: update.display_name.map(Into::into),
-            description: update.description.map(|value| value.map(Into::into)),
             role: update.role.map(Into::into),
             status: update.status,
+            details: description.map(|description| UserDetailsPatch::ServiceAccount {
+                description: Some(description),
+            }),
         };
 
         let updated = self
@@ -423,7 +429,8 @@ impl TenantService {
         principal: &AuthenticatedPrincipal,
         id: UserId,
     ) -> Result<(), TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminWrite)
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminWrite)
             .await?;
 
         self.load_service_account(principal, id).await?;
@@ -443,7 +450,8 @@ impl TenantService {
         id: UserId,
         request: CreateApiToken,
     ) -> Result<IssuedApiToken, TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminWrite)
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminWrite)
             .await?;
 
         let user = self.load_service_account(principal, id).await?;
@@ -454,7 +462,13 @@ impl TenantService {
 
         Ok(self
             .users
-            .issue_api_token_for_user(principal.tenant_id, &user, Some(principal.user_id), request)
+            .issue_api_token_for_user(
+                principal.tenant_id,
+                &user,
+                Some(principal.user_id),
+                None,
+                request,
+            )
             .await?)
     }
 
@@ -464,7 +478,9 @@ impl TenantService {
         principal: &AuthenticatedPrincipal,
         id: UserId,
     ) -> Result<Vec<ApiTokenSummary>, TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminRead).await?;
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminRead)
+            .await?;
 
         self.load_service_account(principal, id).await?;
 
@@ -481,7 +497,8 @@ impl TenantService {
         id: UserId,
         token_id: ApiTokenId,
     ) -> Result<(), TenantServiceError> {
-        self.require_manager(principal, ApiScope::AdminWrite)
+        self.authorization
+            .authorize_tenant_manager(principal, ApiScope::AdminWrite)
             .await?;
 
         self.load_service_account(principal, id).await?;

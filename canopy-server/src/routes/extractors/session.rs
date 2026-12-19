@@ -8,8 +8,8 @@ use axum::{
 use axum_extra::extract::cookie::CookieJar;
 use canopy_server_repositories::{session::Session, tenant::TenantId, users::UserId};
 use canopy_services::{
-    authn::{AuthenticatedPrincipal, BearerAuthError, BearerAuthService, SessionService},
     authn::oauth::ApiScope,
+    authn::{AuthenticatedPrincipal, BearerAuthError, BearerAuthService, SessionService},
 };
 
 pub(crate) struct AuthenticatedSession(Session);
@@ -207,7 +207,7 @@ pub(in crate::routes) mod tests {
     use canopy_server_repositories::{
         session::MockSessionRepository,
         tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
-        users::{MockUserRepository, Profile, User, UserRole, UserStatus},
+        users::{MockUserRepository, User, UserRole, UserStatus},
     };
     use canopy_services::authn::AccountVerifier;
     use chrono::{Duration, Utc};
@@ -253,20 +253,18 @@ pub(in crate::routes) mod tests {
 
             Ok(Some(User {
                 id,
-                kind: canopy_server_repositories::users::UserKind::Human,
+                display_name: "Alice".into(),
                 status: UserStatus::Active,
                 role: UserRole::Member,
                 revision: 1,
-                profile: Profile {
-                    display_name: "Alice".into(),
-                    email: "alice@example.com".into(),
-                    email_verified: true,
-                    avatar_url: None,
-                },
-                description: None,
-                created_by: None,
+                details: canopy_server_repositories::users::UserDetails::Human(
+                    canopy_server_repositories::users::HumanDetails {
+                        email: "alice@example.com".into(),
+                        email_verified: true,
+                        avatar_url: None,
+                    },
+                ),
                 created_at: now,
-                profile_synced_at: now,
             }))
         });
 
@@ -381,20 +379,18 @@ pub(in crate::routes) mod tests {
 
             Ok(Some(User {
                 id,
-                kind: canopy_server_repositories::users::UserKind::Human,
+                display_name: "Alice".into(),
                 status: UserStatus::Active,
                 role: UserRole::Member,
                 revision: 1,
-                profile: Profile {
-                    display_name: "Alice".into(),
-                    email: "alice@example.com".into(),
-                    email_verified: true,
-                    avatar_url: None,
-                },
-                description: None,
-                created_by: None,
+                details: canopy_server_repositories::users::UserDetails::Human(
+                    canopy_server_repositories::users::HumanDetails {
+                        email: "alice@example.com".into(),
+                        email_verified: true,
+                        avatar_url: None,
+                    },
+                ),
                 created_at: now,
-                profile_synced_at: now,
             }))
         });
 

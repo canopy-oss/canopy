@@ -30,6 +30,7 @@ impl TryFrom<ApiToken> for Model {
             last_used_at: value.last_used_at,
             created_at: value.created_at,
             created_by: value.created_by.map(Into::into),
+            acp_session_id: value.acp_session_id.map(Into::into),
         })
     }
 }
@@ -58,6 +59,7 @@ impl TryFrom<Model> for ApiToken {
             last_used_at: value.last_used_at,
             created_at: value.created_at,
             created_by: value.created_by.map(Into::into),
+            acp_session_id: value.acp_session_id.map(Into::into),
         })
     }
 }

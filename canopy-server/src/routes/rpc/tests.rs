@@ -29,17 +29,20 @@ const USER_ID: Uuid = Uuid::from_u128(4);
 
 fn app(plugins: MockPluginRepository, executor: MockPluginExecutor) -> Router {
     let plugins = Arc::new(plugins);
+    let users = Arc::new(canopy_server_repositories::users::MockUserRepository::new());
 
     let authz = Arc::new(canopy_services::authz::AuthorizationService::new(
-        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
+        users.clone(),
         Arc::new(canopy_server_repositories::tenant::MockTenantRepository::new()),
         plugins.clone(),
     ));
 
     let rpc = PluginService::new(
         plugins,
+        users,
         authz,
         Arc::new(MockEventBus::new()),
+        Arc::new(canopy_services::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
         PluginServiceConfig::default(),
     );

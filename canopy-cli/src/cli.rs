@@ -46,6 +46,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ServiceAccountCommand,
     },
+    /// Manage tenant agent users.
+    Agent {
+        #[command(subcommand)]
+        command: AgentCommand,
+    },
     Plugin {
         #[command(subcommand)]
         command: PluginCommand,
@@ -67,31 +72,68 @@ pub enum GroupCommand {
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
-pub enum ServiceAccountRoleArg {
+pub enum AccountRoleArg {
     Member,
     Admin,
 }
 
-impl From<ServiceAccountRoleArg> for canopy_api_client::types::ServiceAccountRoleWire {
-    fn from(value: ServiceAccountRoleArg) -> Self {
+impl From<AccountRoleArg> for canopy_api_client::types::ServiceAccountRoleWire {
+    fn from(value: AccountRoleArg) -> Self {
         match value {
-            ServiceAccountRoleArg::Member => Self::Member,
-            ServiceAccountRoleArg::Admin => Self::Admin,
+            AccountRoleArg::Member => Self::Member,
+            AccountRoleArg::Admin => Self::Admin,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
-pub enum ServiceAccountStatusArg {
+pub enum AccountStatusArg {
     Active,
     Inactive,
 }
 
-impl From<ServiceAccountStatusArg> for canopy_api_client::types::ServiceAccountStatusWire {
-    fn from(value: ServiceAccountStatusArg) -> Self {
+impl From<AccountStatusArg> for canopy_api_client::types::ServiceAccountStatusWire {
+    fn from(value: AccountStatusArg) -> Self {
         match value {
-            ServiceAccountStatusArg::Active => Self::Active,
-            ServiceAccountStatusArg::Inactive => Self::Inactive,
+            AccountStatusArg::Active => Self::Active,
+            AccountStatusArg::Inactive => Self::Inactive,
+        }
+    }
+}
+
+/// Validated `Name=Value` CLI key-value argument for HTTP headers or environment variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyValueArg {
+    pub name: String,
+    pub value: String,
+}
+
+impl std::str::FromStr for KeyValueArg {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let (name, value) = raw
+            .split_once('=')
+            .ok_or_else(|| "expected Name=Value format".to_owned())?;
+
+        let name = name.trim();
+
+        if name.is_empty() {
+            return Err("name must not be empty".to_owned());
+        }
+
+        Ok(Self {
+            name: name.to_owned(),
+            value: value.to_owned(),
+        })
+    }
+}
+
+impl From<KeyValueArg> for canopy_api_client::types::AgentTransportKeyValueWire {
+    fn from(value: KeyValueArg) -> Self {
+        Self {
+            name: value.name,
+            value: value.value,
         }
     }
 }
@@ -105,7 +147,7 @@ pub enum ServiceAccountCommand {
         #[arg(long)]
         description: Option<String>,
         #[arg(long, value_enum, default_value = "member")]
-        role: ServiceAccountRoleArg,
+        role: AccountRoleArg,
     },
     /// List service accounts in the current tenant.
     List,
@@ -121,9 +163,9 @@ pub enum ServiceAccountCommand {
         #[arg(long)]
         clear_description: bool,
         #[arg(long, value_enum)]
-        role: Option<ServiceAccountRoleArg>,
+        role: Option<AccountRoleArg>,
         #[arg(long, value_enum)]
-        status: Option<ServiceAccountStatusArg>,
+        status: Option<AccountStatusArg>,
     },
     /// Delete a service account and revoke its API tokens.
     Delete { id: uuid::Uuid },
@@ -132,6 +174,83 @@ pub enum ServiceAccountCommand {
         #[command(subcommand)]
         command: ServiceAccountTokenCommand,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentCommand {
+    /// Create a new agent user backed by ACP over HTTP or stdio.
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        system_prompt: Option<String>,
+        /// Remote ACP HTTP/SSE/WebSocket endpoint URL (mutually exclusive with --command).
+        #[arg(long, required_unless_present = "command", conflicts_with = "command")]
+        endpoint_url: Option<String>,
+        #[arg(long, requires = "endpoint_url")]
+        bearer_token: Option<String>,
+        /// Custom HTTP header in `Name=Value` format (repeatable).
+        #[arg(long = "header", requires = "endpoint_url")]
+        headers: Vec<KeyValueArg>,
+        /// Local ACP stdio command (mutually exclusive with --endpoint-url).
+        #[arg(
+            long,
+            required_unless_present = "endpoint_url",
+            conflicts_with = "endpoint_url"
+        )]
+        command: Option<String>,
+        /// Command-line argument for `--command` (repeatable).
+        #[arg(long = "arg", requires = "command")]
+        args: Vec<String>,
+        /// Environment variable for `--command` in `Name=Value` format (repeatable).
+        #[arg(long = "env", requires = "command")]
+        env: Vec<KeyValueArg>,
+        #[arg(long)]
+        mcp_token_ttl_seconds: Option<i64>,
+        #[arg(long, value_enum, default_value = "member")]
+        role: AccountRoleArg,
+    },
+    /// List agent users in the current tenant.
+    List,
+    /// Show details for one agent user.
+    Get { id: uuid::Uuid },
+    /// Update an agent user.
+    Update {
+        id: uuid::Uuid,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        clear_description: bool,
+        #[arg(long)]
+        system_prompt: Option<String>,
+        #[arg(long)]
+        clear_system_prompt: bool,
+        #[arg(long, group = "transport_target", conflicts_with = "command")]
+        endpoint_url: Option<String>,
+        #[arg(long, requires = "endpoint_url")]
+        bearer_token: Option<String>,
+        /// Custom HTTP header in `Name=Value` format (repeatable).
+        #[arg(long = "header", requires = "endpoint_url")]
+        headers: Vec<KeyValueArg>,
+        #[arg(long, group = "transport_target", conflicts_with = "endpoint_url")]
+        command: Option<String>,
+        #[arg(long = "arg", requires = "command")]
+        args: Vec<String>,
+        #[arg(long = "env", requires = "command")]
+        env: Vec<KeyValueArg>,
+        #[arg(long, requires = "transport_target")]
+        mcp_token_ttl_seconds: Option<i64>,
+        #[arg(long, value_enum)]
+        role: Option<AccountRoleArg>,
+        #[arg(long, value_enum)]
+        status: Option<AccountStatusArg>,
+    },
+    /// Delete an agent user.
+    Delete { id: uuid::Uuid },
 }
 
 #[derive(Debug, Subcommand)]
@@ -467,6 +586,138 @@ pub async fn run(
                         .await?;
 
                     println!("Revoked token {token_id}");
+                }
+            }
+        }
+        Command::Agent { command } => {
+            let client = auth.api_client(cli.profile.as_ref()).await?;
+
+            match command {
+                AgentCommand::Create {
+                    name,
+                    description,
+                    system_prompt,
+                    endpoint_url,
+                    bearer_token,
+                    headers,
+                    command,
+                    args,
+                    env,
+                    mcp_token_ttl_seconds,
+                    role,
+                } => {
+                    let transport = match (endpoint_url, command) {
+                        (Some(endpoint_url), None) => {
+                            canopy_api_client::types::AgentTransportRequest::AcpHttp {
+                                endpoint_url,
+                                bearer_token,
+                                headers: headers.into_iter().map(Into::into).collect(),
+                                mcp_token_ttl_seconds,
+                            }
+                        }
+                        (None, Some(command)) => {
+                            canopy_api_client::types::AgentTransportRequest::AcpStdio {
+                                command,
+                                args,
+                                env: env.into_iter().map(Into::into).collect(),
+                                mcp_token_ttl_seconds,
+                            }
+                        }
+                        _ => unreachable!("clap enforces exactly one of endpoint_url or command"),
+                    };
+
+                    let body = canopy_api_client::types::CreateAgentRequest {
+                        display_name: name,
+                        description,
+                        system_prompt,
+                        role: role.into(),
+                        transport,
+                    };
+
+                    let created = client.create_agent(&body).await?.into_inner();
+
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&created).expect("agent serializes to JSON")
+                    );
+                }
+                AgentCommand::List => {
+                    let list = client.list_agents().await?.into_inner();
+
+                    for agent in list.agents {
+                        println!(
+                            "{}  {}  {:?}  {:?}",
+                            agent.id, agent.display_name, agent.role, agent.status
+                        );
+                    }
+                }
+                AgentCommand::Get { id } => {
+                    let agent = client.get_agent(&id).await?.into_inner();
+
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&agent).expect("agent serializes to JSON")
+                    );
+                }
+                AgentCommand::Update {
+                    id,
+                    name,
+                    description,
+                    clear_description,
+                    system_prompt,
+                    clear_system_prompt,
+                    endpoint_url,
+                    bearer_token,
+                    headers,
+                    command,
+                    args,
+                    env,
+                    mcp_token_ttl_seconds,
+                    role,
+                    status,
+                } => {
+                    let transport = match (endpoint_url, command) {
+                        (Some(endpoint_url), None) => {
+                            Some(canopy_api_client::types::AgentTransportRequest::AcpHttp {
+                                endpoint_url,
+                                bearer_token,
+                                headers: headers.into_iter().map(Into::into).collect(),
+                                mcp_token_ttl_seconds,
+                            })
+                        }
+                        (None, Some(command)) => {
+                            Some(canopy_api_client::types::AgentTransportRequest::AcpStdio {
+                                command,
+                                args,
+                                env: env.into_iter().map(Into::into).collect(),
+                                mcp_token_ttl_seconds,
+                            })
+                        }
+                        _ => None,
+                    };
+
+                    let body = canopy_api_client::types::UpdateAgentRequest {
+                        display_name: name,
+                        description,
+                        clear_description: Some(clear_description),
+                        system_prompt,
+                        clear_system_prompt: Some(clear_system_prompt),
+                        transport,
+                        role: role.map(Into::into),
+                        status: status.map(Into::into),
+                    };
+
+                    let updated = client.update_agent(&id, &body).await?.into_inner();
+
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&updated).expect("agent serializes to JSON")
+                    );
+                }
+                AgentCommand::Delete { id } => {
+                    client.delete_agent(&id).await?;
+
+                    println!("Deleted agent {id}");
                 }
             }
         }

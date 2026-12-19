@@ -162,20 +162,18 @@ fn user() -> User {
 
     User {
         id: Uuid::from_u128(2).into(),
-        kind: canopy_server_repositories::users::UserKind::Human,
+        display_name: "Alice".into(),
         status: UserStatus::Active,
         role: canopy_server_repositories::users::UserRole::Member,
         revision: 1,
-        profile: Profile {
-            display_name: "Alice".into(),
-            email: "alice@example.com".into(),
-            email_verified: true,
-            avatar_url: None,
-        },
-        description: None,
-        created_by: None,
+        details: canopy_server_repositories::users::UserDetails::Human(
+            canopy_server_repositories::users::HumanDetails {
+                email: "alice@example.com".into(),
+                email_verified: true,
+                avatar_url: None,
+            },
+        ),
         created_at: now,
-        profile_synced_at: now,
     }
 }
 
@@ -192,8 +190,21 @@ fn transaction(commit_fails: bool) -> MockUserRepositoryTransaction {
         .with(eq("alice@example.com".to_owned()))
         .once()
         .return_once(|_| Ok(Some(user())));
-    tx.expect_update_profile()
-        .with(eq(user().id), eq(user().profile))
+    tx.expect_update()
+        .with(
+            eq(user().id),
+            eq(canopy_server_repositories::users::UserPatch {
+                display_name: Some("Alice".into()),
+                details: Some(canopy_server_repositories::users::UserDetailsPatch::Human(
+                    canopy_server_repositories::users::HumanDetails {
+                        email: "alice@example.com".into(),
+                        email_verified: true,
+                        avatar_url: None,
+                    },
+                )),
+                ..Default::default()
+            }),
+        )
         .once()
         .return_once(|_, _| Ok(user()));
     tx.expect_commit().once().return_once(move || {

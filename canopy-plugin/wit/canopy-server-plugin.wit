@@ -1,4 +1,4 @@
-package canopy:server-plugin@0.7.0;
+package canopy:server-plugin@0.8.0;
 
 interface plugin-runtime-service {
     record composite-key {
@@ -118,8 +118,23 @@ interface plugin-runtime-service {
     update-child-config: async func(id: string, patch: string) -> result<plugin-instance, runtime-error>;
     update-child-access-policy: async func(id: string, policy: access-policy) -> result<plugin-instance, runtime-error>;
 
+    record event-subscription {
+        event-name: option<string>,
+        filter: option<string>,
+    }
+
+    record new-agent-session {
+        agent-id: string,
+        prompt: string,
+        context: option<string>,
+        subscriptions: list<event-subscription>,
+    }
+
     /// Update Instance Metadata
     update-metadata: async func(patch: string) -> result<plugin-instance, runtime-error>;
+
+    /// Create an ACP agent session with optional initial event subscriptions scoped to this instance.
+    create-agent-session: async func(session: new-agent-session) -> result<string, runtime-error>;
 }
 
 interface server-plugin-runtime {

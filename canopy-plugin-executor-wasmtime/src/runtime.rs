@@ -2,9 +2,9 @@ use std::{num::NonZeroU16, sync::Arc};
 
 use canopy_plugin_cache::{InvalidName, InvalidVersion, PluginIdentity, PluginName, PluginVersion};
 use canopy_protocol::{
-    ChildCursor, ChildPage, ChildQuery, CollectionKey, CompositeKey, Direction, NewPluginInstance,
-    ObjectCursor, ObjectPage, PluginInstance, PluginInstanceId, PluginPolicy, RangeFilter,
-    RangeKey, StorageKeyError,
+    AcpEventSubscription, ChildCursor, ChildPage, ChildQuery, CollectionKey, CompositeKey,
+    Direction, NewAgentSession, NewPluginInstance, ObjectCursor, ObjectPage, PluginInstance,
+    PluginInstanceId, PluginPolicy, RangeFilter, RangeKey, StorageKeyError, UserId,
 };
 use canopy_server_repositories::plugin::{Object, Put, Query};
 use canopy_services::rpc::{CanopyPluginRuntime, PluginRuntimeError};
@@ -285,6 +285,50 @@ fn runtime_port(
 
 impl bindings::Host for ExecutionState {}
 
+impl TryFrom<bindings::EventSubscription> for AcpEventSubscription {
+    type Error = bindings::RuntimeError;
+
+    fn try_from(sub: bindings::EventSubscription) -> Result<Self, Self::Error> {
+        let filter = sub
+            .filter
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?;
+
+        Ok(Self {
+            event_name: sub.event_name,
+            filter,
+        })
+    }
+}
+
+impl TryFrom<bindings::NewAgentSession> for NewAgentSession {
+    type Error = bindings::RuntimeError;
+
+    fn try_from(session: bindings::NewAgentSession) -> Result<Self, Self::Error> {
+        let agent_id = session.agent_id.parse::<UserId>()?;
+
+        let context = session
+            .context
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?;
+
+        let subscriptions = session
+            .subscriptions
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Self {
+            agent_id,
+            prompt: session.prompt,
+            context,
+            subscriptions,
+        })
+    }
+}
+
 impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
     async fn put_object(
         accessor: &Accessor<ExecutionState, Self>,
@@ -543,6 +587,27 @@ impl bindings::HostWithStore<ExecutionState> for HasSelf<ExecutionState> {
             .update_child_access_policy(id, policy)
             .await
             .map(Into::into)
+            .map_err(Into::into))
+    }
+
+    async fn create_agent_session(
+        accessor: &Accessor<ExecutionState, Self>,
+        session: bindings::NewAgentSession,
+    ) -> wasmtime::Result<Result<String, bindings::RuntimeError>> {
+        let request = match NewAgentSession::try_from(session) {
+            Ok(request) => request,
+            Err(error) => return Ok(Err(error)),
+        };
+
+        let runtime = match runtime_port(accessor) {
+            Ok(runtime) => runtime,
+            Err(error) => return Ok(Err(error)),
+        };
+
+        Ok(runtime
+            .create_agent_session(request)
+            .await
+            .map(|id| id.to_string())
             .map_err(Into::into))
     }
 }

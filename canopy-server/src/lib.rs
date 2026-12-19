@@ -1,3 +1,4 @@
+mod acp_dispatcher;
 mod config;
 pub mod openapi;
 pub mod routes;
@@ -47,6 +48,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
         users: state.users,
         health: state.health_check,
         rpc: state.rpc.clone(),
+        acp: state.acp.clone(),
     });
 
     router
@@ -61,6 +63,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
         .merge(axum::Router::from(api))
         .merge(routes::plugin::router(state.plugins))
         .merge(routes::events::router(state.events, origins))
+        .merge(routes::agents::stream_router(state.acp.clone()))
         .merge(routes::oauth::router(
             state.oauth_server,
             state.oauth_consent.clone(),
@@ -69,6 +72,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
             state.bearer_auth.clone(),
             state.bootstrap.clone(),
             state.rpc,
+            state.acp,
             state.public_origin.clone(),
         ))
         .layer(axum::Extension(routes::extractors::origin::RequestOrigins::new(state.public_origin.clone())))

@@ -23,6 +23,14 @@ pub struct Config {
     pub plugin_cache: Cache,
     #[serde(default)]
     pub rpc: Rpc,
+    #[serde(default)]
+    pub agents: Agents,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Agents {
+    pub allow_stdio_transport: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -378,5 +386,32 @@ mod tests {
         )
         .unwrap();
         assert!(Config::load(&path).is_err());
+    }
+
+    #[test]
+    fn agents_config_disallows_stdio_by_default_and_accepts_override() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("canopy.toml");
+
+        let base = format!(
+            "[[registries]]\nhost = 'localhost:5000'\n{}",
+            session_settings()
+        );
+
+        std::fs::write(&path, &base).unwrap();
+
+        let default_config = Config::load(&path).unwrap();
+
+        assert!(!default_config.agents.allow_stdio_transport);
+
+        std::fs::write(
+            &path,
+            format!("{base}\n[agents]\nallow_stdio_transport = true\n"),
+        )
+        .unwrap();
+
+        let custom_config = Config::load(&path).unwrap();
+
+        assert!(custom_config.agents.allow_stdio_transport);
     }
 }

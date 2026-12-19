@@ -75,15 +75,6 @@ impl UserRepository for SeaOrmUserRepository {
         Ok(result)
     }
 
-    async fn update_profile(
-        &self,
-        tenant_id: TenantId,
-        id: UserId,
-        profile: Profile,
-    ) -> Result<User, UserRepositoryError> {
-        queries::update_profile(&self.db, tenant_id, id, profile).await
-    }
-
     async fn update(
         &self,
         tenant_id: TenantId,
@@ -181,14 +172,6 @@ impl UserRepositoryTransaction for SeaOrmUserTransaction {
         identity: OIDCInfo,
     ) -> Result<UserIdentity, UserRepositoryError> {
         queries::create_identity(&self.tx, self.tenant_id, user_id, identity).await
-    }
-
-    async fn update_profile(
-        &mut self,
-        id: UserId,
-        profile: Profile,
-    ) -> Result<User, UserRepositoryError> {
-        queries::update_profile(&self.tx, self.tenant_id, id, profile).await
     }
 
     async fn update(&mut self, id: UserId, patch: UserPatch) -> Result<User, UserRepositoryError> {

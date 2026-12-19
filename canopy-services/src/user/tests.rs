@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use canopy_protocol::{ApiScope, Scope};
 use canopy_server_repositories::{
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
-    users::{MockUserRepository, Profile, User},
+    users::{HumanDetails, MockUserRepository, User, UserDetails},
 };
 use chrono::{Duration, Utc};
 use mockall::predicate::eq;
@@ -15,22 +15,20 @@ use crate::authn::{AccountVerifier, AuthenticatedPrincipal, AuthenticationContex
 use super::*;
 
 fn user() -> User {
+    let now = Utc::now();
+
     User {
         id: Uuid::from_u128(2).into(),
-        kind: UserKind::Human,
+        display_name: "Alice".into(),
         status: UserStatus::Active,
         role: UserRole::Member,
         revision: 7,
-        profile: Profile {
-            display_name: "Alice".into(),
+        details: UserDetails::Human(HumanDetails {
             email: "alice@example.com".into(),
             email_verified: true,
             avatar_url: None,
-        },
-        description: None,
-        created_by: None,
-        created_at: Utc::now(),
-        profile_synced_at: Utc::now(),
+        }),
+        created_at: now,
     }
 }
 
@@ -159,7 +157,9 @@ async fn personal_token_operations_require_active_human_session_and_role_scopes(
 
     repository.expect_get().returning(|_, _| Ok(Some(user())));
     repository.expect_create_api_token().returning(Ok);
-    repository.expect_list_api_tokens().returning(|_, _| Ok(vec![]));
+    repository
+        .expect_list_api_tokens()
+        .returning(|_, _| Ok(vec![]));
     repository
         .expect_revoke_api_token()
         .returning(|_, _, _, _| Ok(true));

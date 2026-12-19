@@ -235,3 +235,104 @@ fn plugin_rpc_commands_parse_arguments() {
         .is_err()
     );
 }
+
+#[test]
+fn agent_commands_validate_transport_flags_and_key_values() {
+    let agent_id = uuid::Uuid::from_u128(99);
+    let agent_id_str = agent_id.to_string();
+
+    // Valid HTTP agent creation.
+    let create_http = Cli::try_parse_from([
+        "canopy",
+        "agent",
+        "create",
+        "--name",
+        "Helper",
+        "--endpoint-url",
+        "https://agent.example.com/acp",
+        "--header",
+        "X-Api-Key=secret",
+        "--mcp-token-ttl-seconds",
+        "1800",
+    ])
+    .unwrap();
+
+    assert!(matches!(
+        create_http.command,
+        Command::Agent {
+            command: AgentCommand::Create {
+                endpoint_url: Some(_),
+                command: None,
+                ..
+            }
+        }
+    ));
+
+    // Valid stdio agent creation.
+    let create_stdio = Cli::try_parse_from([
+        "canopy",
+        "agent",
+        "create",
+        "--name",
+        "Local",
+        "--command",
+        "npx",
+        "--arg",
+        "@example/acp",
+        "--env",
+        "LOG_LEVEL=info",
+    ])
+    .unwrap();
+
+    assert!(matches!(
+        create_stdio.command,
+        Command::Agent {
+            command: AgentCommand::Create {
+                endpoint_url: None,
+                command: Some(_),
+                ..
+            }
+        }
+    ));
+
+    // Rejects empty key name like `=value`.
+    assert!(
+        Cli::try_parse_from([
+            "canopy",
+            "agent",
+            "create",
+            "--name",
+            "Bad",
+            "--endpoint-url",
+            "https://agent.example.com/acp",
+            "--header",
+            "=value",
+        ])
+        .is_err()
+    );
+
+    // Rejects transport sub-flags on update when --endpoint-url / --command is omitted.
+    assert!(
+        Cli::try_parse_from([
+            "canopy",
+            "agent",
+            "update",
+            &agent_id_str,
+            "--bearer-token",
+            "tok",
+        ])
+        .is_err()
+    );
+
+    assert!(
+        Cli::try_parse_from([
+            "canopy",
+            "agent",
+            "update",
+            &agent_id_str,
+            "--mcp-token-ttl-seconds",
+            "900",
+        ])
+        .is_err()
+    );
+}

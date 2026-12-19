@@ -4,7 +4,7 @@ use canopy_api_client::types;
 use canopy_server_repositories::{
     plugin::{MockPluginRepository, PluginInstance, PluginInstanceId},
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantId},
-    users::{MockUserRepository, Profile, User, UserId, UserStatus},
+    users::{MockUserRepository, User, UserId, UserStatus},
 };
 use http_body_util::BodyExt;
 use tower::ServiceExt;
@@ -37,20 +37,18 @@ fn app(root: Option<PluginInstanceId>) -> Router {
 
         Ok(Some(User {
             id,
-            kind: canopy_server_repositories::users::UserKind::Human,
+            display_name: "Alice Example".into(),
             status: UserStatus::Active,
             role: canopy_server_repositories::users::UserRole::Owner,
             revision: 1,
-            profile: Profile {
-                display_name: "Alice Example".into(),
-                email: "alice@example.com".into(),
-                email_verified: true,
-                avatar_url: None,
-            },
-            description: None,
-            created_by: None,
+            details: canopy_server_repositories::users::UserDetails::Human(
+                canopy_server_repositories::users::HumanDetails {
+                    email: "alice@example.com".into(),
+                    email_verified: true,
+                    avatar_url: None,
+                },
+            ),
             created_at: Default::default(),
-            profile_synced_at: Default::default(),
         }))
     });
 

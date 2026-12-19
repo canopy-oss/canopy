@@ -1,6 +1,6 @@
 use crate::tenant::TenantId;
 use async_trait::async_trait;
-pub use canopy_protocol::{ApiScope, ApiTokenId, McpScope, Scope, UserId};
+pub use canopy_protocol::{AcpSessionId, ApiScope, ApiTokenId, McpScope, Scope, UserId};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -41,19 +41,93 @@ pub struct OIDCInfo {
     pub subject: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Profile {
-    pub display_name: String,
-    pub email: String,
-    pub email_verified: bool,
-    pub avatar_url: Option<String>,
-}
-
+/// Discriminant for filtering users by account type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserKind {
     Human,
     ServiceAccount,
+    Agent,
+}
+
+/// Transport configuration for an agent user.
+#[derive(Clone, PartialEq, Eq)]
+pub enum AgentTransportConfig {
+    AcpHttp {
+        endpoint_url: String,
+        bearer_token: Option<String>,
+        headers: Vec<(String, String)>,
+        mcp_token_ttl_seconds: Option<u64>,
+    },
+    AcpStdio {
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        mcp_token_ttl_seconds: Option<u64>,
+    },
+}
+
+impl std::fmt::Debug for AgentTransportConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AcpHttp {
+                endpoint_url,
+                bearer_token,
+                headers,
+                mcp_token_ttl_seconds,
+            } => f
+                .debug_struct("AcpHttp")
+                .field("endpoint_url", endpoint_url)
+                .field("has_bearer_token", &bearer_token.is_some())
+                .field("header_count", &headers.len())
+                .field("mcp_token_ttl_seconds", mcp_token_ttl_seconds)
+                .finish(),
+            Self::AcpStdio {
+                command,
+                args,
+                env,
+                mcp_token_ttl_seconds,
+            } => f
+                .debug_struct("AcpStdio")
+                .field("command", command)
+                .field("arg_count", &args.len())
+                .field("env_count", &env.len())
+                .field("mcp_token_ttl_seconds", mcp_token_ttl_seconds)
+                .finish(),
+        }
+    }
+}
+
+/// Profile fields specific to a human user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HumanDetails {
+    pub email: String,
+    pub email_verified: bool,
+    pub avatar_url: Option<String>,
+}
+
+/// Metadata specific to a service account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceAccountDetails {
+    pub description: Option<String>,
+    pub created_by: Option<UserId>,
+}
+
+/// Configuration and metadata specific to an agent user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentDetails {
+    pub description: Option<String>,
+    pub system_prompt: Option<String>,
+    pub transport: AgentTransportConfig,
+    pub created_by: Option<UserId>,
+}
+
+/// Type-specific details for a user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserDetails {
+    Human(HumanDetails),
+    ServiceAccount(ServiceAccountDetails),
+    Agent(AgentDetails),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,43 +146,66 @@ pub enum UserRole {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NewUser {
-    Human(Profile),
+pub struct NewUser {
+    pub display_name: String,
+    pub role: UserRole,
+    pub details: UserDetails,
+}
+
+/// Type-specific mutable fields for updating a user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserDetailsPatch {
+    /// Replaces cached human profile fields and updates `profile_synced_at`.
+    Human(HumanDetails),
     ServiceAccount {
-        display_name: String,
-        description: Option<String>,
-        role: UserRole,
-        created_by: Option<UserId>,
+        description: Option<Option<String>>,
+    },
+    Agent {
+        description: Option<Option<String>>,
+        system_prompt: Option<Option<String>>,
+        transport: Option<AgentTransportConfig>,
     },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserPatch {
     pub display_name: Option<String>,
-    pub description: Option<Option<String>>,
     pub role: Option<UserRole>,
     pub status: Option<UserStatus>,
+    pub details: Option<UserDetailsPatch>,
 }
 
 #[derive(Debug, Clone)]
 pub struct User {
     pub id: UserId,
-    pub kind: UserKind,
+    pub display_name: String,
     pub status: UserStatus,
     pub role: UserRole,
     pub revision: u64,
-    pub profile: Profile,
-    pub description: Option<String>,
-    pub created_by: Option<UserId>,
+    pub details: UserDetails,
     pub created_at: DateTime<Utc>,
-    pub profile_synced_at: DateTime<Utc>,
 }
 
 impl User {
+    /// Returns the account type discriminant of this user.
+    pub fn kind(&self) -> UserKind {
+        match &self.details {
+            UserDetails::Human(_) => UserKind::Human,
+            UserDetails::ServiceAccount(_) => UserKind::ServiceAccount,
+            UserDetails::Agent(_) => UserKind::Agent,
+        }
+    }
+
+    /// Returns whether this user is a human account.
+    pub fn is_human(&self) -> bool {
+        matches!(self.details, UserDetails::Human(_))
+    }
+
+    /// Returns the email address for human users, or `None` for non-human accounts.
     pub fn email(&self) -> Option<&str> {
-        match self.kind {
-            UserKind::Human => Some(self.profile.email.as_str()),
-            UserKind::ServiceAccount => None,
+        match &self.details {
+            UserDetails::Human(details) => Some(details.email.as_str()),
+            UserDetails::ServiceAccount(_) | UserDetails::Agent(_) => None,
         }
     }
 }
@@ -136,6 +233,7 @@ pub struct ApiToken {
     pub last_used_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub created_by: Option<UserId>,
+    pub acp_session_id: Option<AcpSessionId>,
 }
 
 impl std::fmt::Debug for ApiToken {
@@ -152,6 +250,7 @@ impl std::fmt::Debug for ApiToken {
             .field("last_used_at", &self.last_used_at)
             .field("created_at", &self.created_at)
             .field("created_by", &self.created_by)
+            .field("acp_session_id", &self.acp_session_id)
             .finish_non_exhaustive()
     }
 }
@@ -175,11 +274,8 @@ pub enum UserRepositoryError {
 #[async_trait]
 pub trait UserRepository: Send + Sync {
     /// Create a new active user. Human email addresses are case-insensitively unique across all statuses.
-    async fn create(
-        &self,
-        tenant_id: TenantId,
-        user: NewUser,
-    ) -> Result<User, UserRepositoryError>;
+    async fn create(&self, tenant_id: TenantId, user: NewUser)
+    -> Result<User, UserRepositoryError>;
 
     /// Fetch the current details about a user.
     async fn get(
@@ -219,14 +315,6 @@ pub trait UserRepository: Send + Sync {
         user_id: UserId,
         identity: OIDCInfo,
     ) -> Result<UserIdentity, UserRepositoryError>;
-
-    /// Replaces the cached profile data for a User.
-    async fn update_profile(
-        &self,
-        tenant_id: TenantId,
-        id: UserId,
-        profile: Profile,
-    ) -> Result<User, UserRepositoryError>;
 
     /// Updates mutable fields on a user.
     async fn update(
@@ -310,13 +398,6 @@ pub trait UserRepositoryTransaction: Send {
         user_id: UserId,
         identity: OIDCInfo,
     ) -> Result<UserIdentity, UserRepositoryError>;
-
-    /// Replaces the cached profile data for a User.
-    async fn update_profile(
-        &mut self,
-        id: UserId,
-        profile: Profile,
-    ) -> Result<User, UserRepositoryError>;
 
     /// Updates mutable fields on a user.
     async fn update(&mut self, id: UserId, patch: UserPatch) -> Result<User, UserRepositoryError>;

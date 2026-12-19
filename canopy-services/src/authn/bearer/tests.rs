@@ -3,7 +3,10 @@ use std::sync::Arc;
 use canopy_protocol::{ApiScope, McpScope, Scope, TenantId, UserId};
 use canopy_server_repositories::{
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
-    users::{ApiToken, MockUserRepository, Profile, User, UserKind, UserRole, UserStatus},
+    users::{
+        AgentDetails, AgentTransportConfig, ApiToken, HumanDetails, MockUserRepository,
+        ServiceAccountDetails, User, UserDetails, UserKind, UserRole, UserStatus,
+    },
 };
 use chrono::{Duration, Utc};
 use uuid::Uuid;
@@ -26,26 +29,37 @@ fn user_id(n: u128) -> UserId {
 fn sample_user(id: UserId, kind: UserKind, role: UserRole, status: UserStatus) -> User {
     let now = Utc::now();
 
+    let details = match kind {
+        UserKind::Human => UserDetails::Human(HumanDetails {
+            email: "alice@example.com".into(),
+            email_verified: true,
+            avatar_url: None,
+        }),
+        UserKind::ServiceAccount => UserDetails::ServiceAccount(ServiceAccountDetails {
+            description: None,
+            created_by: None,
+        }),
+        UserKind::Agent => UserDetails::Agent(AgentDetails {
+            description: None,
+            system_prompt: None,
+            transport: AgentTransportConfig::AcpHttp {
+                endpoint_url: "https://agent.example.com/acp".into(),
+                bearer_token: None,
+                headers: vec![],
+                mcp_token_ttl_seconds: None,
+            },
+            created_by: None,
+        }),
+    };
+
     User {
         id,
-        kind,
+        display_name: "Alice".into(),
         status,
         role,
         revision: 1,
-        profile: Profile {
-            display_name: "Alice".into(),
-            email: if kind == UserKind::Human {
-                "alice@example.com".into()
-            } else {
-                String::new()
-            },
-            email_verified: kind == UserKind::Human,
-            avatar_url: None,
-        },
-        description: None,
-        created_by: None,
+        details,
         created_at: now,
-        profile_synced_at: now,
     }
 }
 
@@ -103,6 +117,7 @@ async fn authenticate_validates_hash_expiry_revocation_account_and_scopes() {
         last_used_at: None,
         created_at: now,
         created_by: None,
+        acp_session_id: None,
     };
 
     let mut users = MockUserRepository::new();
@@ -231,6 +246,7 @@ async fn bearer_auth_service_routes_api_tokens_without_calling_oauth_introspect(
             last_used_at: None,
             created_at: now,
             created_by: None,
+            acp_session_id: None,
         }))
     });
 

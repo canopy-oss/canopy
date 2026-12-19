@@ -82,6 +82,8 @@ async fn main() -> anyhow::Result<()> {
                 email_verified: true,
                 avatar_url: None,
                 description: None,
+                system_prompt: None,
+                agent_transport: None,
                 created_by: None,
                 created_at: now,
                 profile_synced_at: now,

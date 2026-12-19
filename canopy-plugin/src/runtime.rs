@@ -2,10 +2,11 @@ use anyhow::anyhow;
 use serde::{Serialize, de::DeserializeOwned};
 
 pub use canopy_protocol::{
-    ChildCursor, ChildPage, ChildQuery, CollectionKey, CompositeKey, DateTime, Direction, GroupId,
-    InvalidName, InvalidVersion, JsonObject, ObjectCursor, ObjectPage, ObjectQuery, PluginIdentity,
-    PluginInstance, PluginInstanceId, PluginName, PluginPolicy, PluginVersion, RangeFilter,
-    RangeKey, StorageKeyError, StoredObject, UserId, Utc,
+    AcpEventSubscription, AcpSessionId, ChildCursor, ChildPage, ChildQuery, CollectionKey,
+    CompositeKey, DateTime, Direction, GroupId, InvalidName, InvalidVersion, JsonObject,
+    NewAgentSession, ObjectCursor, ObjectPage, ObjectQuery, PluginIdentity, PluginInstance,
+    PluginInstanceId, PluginName, PluginPolicy, PluginVersion, RangeFilter, RangeKey,
+    StorageKeyError, StoredObject, UserId, Utc,
 };
 
 use crate::{RpcError, canopy::server_plugin::plugin_runtime_service as wit};
@@ -277,6 +278,44 @@ impl From<PluginPolicy> for wit::AccessPolicy {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PluginRuntimeService;
 
+impl TryFrom<AcpEventSubscription> for wit::EventSubscription {
+    type Error = RuntimeError;
+
+    fn try_from(sub: AcpEventSubscription) -> Result<Self, Self::Error> {
+        let filter = sub.filter.as_ref().map(serde_json::to_string).transpose()?;
+
+        Ok(Self {
+            event_name: sub.event_name,
+            filter,
+        })
+    }
+}
+
+impl TryFrom<NewAgentSession> for wit::NewAgentSession {
+    type Error = RuntimeError;
+
+    fn try_from(session: NewAgentSession) -> Result<Self, Self::Error> {
+        let context = session
+            .context
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+
+        let subscriptions = session
+            .subscriptions
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Self {
+            agent_id: session.agent_id.to_string(),
+            prompt: session.prompt,
+            context,
+            subscriptions,
+        })
+    }
+}
+
 impl PluginRuntimeService {
     pub const fn new() -> Self {
         Self
@@ -406,5 +445,15 @@ impl PluginRuntimeService {
         let instance = wit::update_child_access_policy(id.to_string(), policy.into()).await?;
 
         instance.try_into()
+    }
+
+    /// Creates a new ACP agent session with optional initial event subscriptions scoped to this instance.
+    pub async fn create_agent_session(
+        &self,
+        session: NewAgentSession,
+    ) -> Result<AcpSessionId, RuntimeError> {
+        let id = wit::create_agent_session(session.try_into()?).await?;
+
+        Ok(id.parse()?)
     }
 }

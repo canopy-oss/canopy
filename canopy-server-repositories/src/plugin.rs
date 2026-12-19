@@ -12,7 +12,11 @@ pub use canopy_protocol::{
 
 pub type Object = StoredObject<serde_json::Value>;
 
-use crate::{tenant::TenantId, users::UserId};
+use crate::{
+    acp_session::{AcpSession, NewAcpSession, NewAcpSessionSubscription},
+    tenant::TenantId,
+    users::UserId,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OciArtifactRef {
@@ -245,6 +249,13 @@ pub trait PluginRepositoryTransaction: Send {
         instance_id: PluginInstanceId,
         key: CompositeKey,
     ) -> Result<Option<Object>, PluginRepositoryError>;
+
+    /// Creates an ACP session and optional initial event subscriptions inside this transaction.
+    async fn create_acp_session(
+        &mut self,
+        session: NewAcpSession,
+        subscriptions: Vec<NewAcpSessionSubscription>,
+    ) -> Result<AcpSession, PluginRepositoryError>;
 
     /// Commit the transaction.
     async fn commit(self: Box<Self>) -> Result<(), PluginRepositoryError>;

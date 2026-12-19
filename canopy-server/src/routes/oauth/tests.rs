@@ -55,14 +55,17 @@ async fn build_app() -> Router {
     let user = canopy_server_repositories::users::UserRepository::create(
         &users_db,
         tenant.id,
-        canopy_server_repositories::users::NewUser::Human(
-            canopy_server_repositories::users::Profile {
-                display_name: "Alice".into(),
-                email: "alice@example.com".into(),
-                email_verified: true,
-                avatar_url: None,
-            },
-        ),
+        canopy_server_repositories::users::NewUser {
+            display_name: "Alice".into(),
+            role: canopy_server_repositories::users::UserRole::Member,
+            details: canopy_server_repositories::users::UserDetails::Human(
+                canopy_server_repositories::users::HumanDetails {
+                    email: "alice@example.com".into(),
+                    email_verified: true,
+                    avatar_url: None,
+                },
+            ),
+        },
     )
     .await
     .unwrap();
@@ -134,24 +137,24 @@ async fn build_app() -> Router {
     let mut tenants = MockTenantRepository::new();
 
     users.expect_get().returning(|_, id| {
-        use canopy_server_repositories::users::{Profile, User, UserKind, UserRole, UserStatus};
+        use canopy_server_repositories::users::{
+            HumanDetails, User, UserDetails, UserRole, UserStatus,
+        };
+
+        let now = chrono::Utc::now();
 
         Ok(Some(User {
             id,
-            kind: UserKind::Human,
+            display_name: "Alice".into(),
             status: UserStatus::Active,
             role: UserRole::Member,
             revision: 1,
-            profile: Profile {
-                display_name: "Alice".into(),
+            details: UserDetails::Human(HumanDetails {
                 email: "alice@example.com".into(),
                 email_verified: true,
                 avatar_url: None,
-            },
-            description: None,
-            created_by: None,
-            created_at: chrono::Utc::now(),
-            profile_synced_at: chrono::Utc::now(),
+            }),
+            created_at: now,
         }))
     });
 

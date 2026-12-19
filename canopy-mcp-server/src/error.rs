@@ -1,105 +1,161 @@
-use canopy_services::{bootstrap::BootstrapServiceError, rpc::PluginServiceError};
+use canopy_protocol::rpc::{PluginStatus, RpcCode};
+use canopy_services::{
+    acp::AcpServiceError, bootstrap::BootstrapServiceError, rpc::PluginServiceError,
+};
 use rmcp::{
     ErrorData as McpError,
     model::{CallToolResult, ContentBlock},
 };
 use serde::Serialize;
 
-fn tool_error_json(payload: serde_json::Value) -> CallToolResult {
-    CallToolResult::error(vec![ContentBlock::text(payload.to_string())])
+#[derive(Serialize)]
+pub(crate) struct ToolErrorBody {
+    code: RpcCode,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<serde_json::Value>,
 }
 
-pub(crate) struct McpToolResult(Result<CallToolResult, McpError>);
+/// MCP tool failure distinguishing model-visible tool errors from JSON-RPC protocol errors.
+pub(crate) enum McpToolError {
+    Tool(ToolErrorBody),
+    Protocol(McpError),
+}
 
-impl McpToolResult {
-    pub(crate) fn into_result(self) -> Result<CallToolResult, McpError> {
-        self.0
+impl McpToolError {
+    fn tool(code: RpcCode, message: impl Into<String>) -> Self {
+        Self::Tool(ToolErrorBody {
+            code,
+            message: message.into(),
+            details: None,
+        })
     }
-}
 
-impl<T: Serialize, E: Into<Self>> From<Result<T, E>> for McpToolResult {
-    fn from(result: Result<T, E>) -> Self {
-        match result {
-            Ok(value) => match serde_json::to_string(&value) {
-                Ok(payload) => Self(Ok(CallToolResult::success(vec![ContentBlock::text(
-                    payload,
-                )]))),
+    fn into_result(self) -> Result<CallToolResult, McpError> {
+        match self {
+            Self::Tool(body) => match serde_json::to_string(&body) {
+                Ok(payload) => Ok(CallToolResult::error(vec![ContentBlock::text(payload)])),
                 Err(error) => {
-                    tracing::error!(%error, "failed to serialize MCP tool response");
+                    tracing::error!(%error, "failed to serialize MCP tool error");
 
-                    Self(Err(McpError::internal_error(
-                        "response serialization failed",
-                        None,
-                    )))
+                    Err(McpError::internal_error("error serialization failed", None))
                 }
             },
-            Err(error) => error.into(),
+            Self::Protocol(error) => Err(error),
         }
     }
 }
 
-impl From<BootstrapServiceError> for McpToolResult {
+/// Converts a service result into an MCP [`CallToolResult`] or protocol [`McpError`].
+pub(crate) fn json_result<T, E>(result: Result<T, E>) -> Result<CallToolResult, McpError>
+where
+    T: Serialize,
+    E: Into<McpToolError>,
+{
+    match result {
+        Ok(value) => match serde_json::to_string(&value) {
+            Ok(payload) => Ok(CallToolResult::success(vec![ContentBlock::text(payload)])),
+            Err(error) => {
+                tracing::error!(%error, "failed to serialize MCP tool response");
+
+                Err(McpError::internal_error(
+                    "response serialization failed",
+                    None,
+                ))
+            }
+        },
+        Err(error) => error.into().into_result(),
+    }
+}
+
+impl From<PluginStatus> for McpToolError {
+    fn from(status: PluginStatus) -> Self {
+        Self::Tool(ToolErrorBody {
+            code: status.code,
+            message: status.message,
+            details: status.details,
+        })
+    }
+}
+
+impl From<BootstrapServiceError> for McpToolError {
     fn from(error: BootstrapServiceError) -> Self {
-        let error = match error {
-            BootstrapServiceError::UserNotFound | BootstrapServiceError::TenantNotFound => {
-                McpError::invalid_request("authenticated principal was not found", None)
+        match error {
+            BootstrapServiceError::UserNotFound
+            | BootstrapServiceError::TenantNotFound
+            | BootstrapServiceError::TenantMissingSetup => {
+                Self::Protocol(McpError::invalid_request(error.to_string(), None))
             }
             BootstrapServiceError::Internal(error) => {
                 tracing::error!(%error, "MCP discover failed");
 
-                McpError::internal_error("discovery is unavailable", None)
+                Self::Protocol(McpError::internal_error("discovery is unavailable", None))
             }
-            BootstrapServiceError::TenantMissingSetup => {
-                McpError::invalid_request("tenant has not been configured", None)
-            }
-        };
-
-        Self(Err(error))
+        }
     }
 }
 
-impl From<PluginServiceError> for McpToolResult {
+impl From<PluginServiceError> for McpToolError {
     fn from(error: PluginServiceError) -> Self {
-        let result = match error {
-            PluginServiceError::PluginInstanceNotFound => Ok(tool_error_json(serde_json::json!({
-                "code": "not_found",
-                "message": "plugin instance not found",
-            }))),
-            PluginServiceError::MissingServerModule => Ok(tool_error_json(serde_json::json!({
-                "code": "failed_precondition",
-                "message": "plugin does not contain a server module",
-            }))),
-            PluginServiceError::PayloadTooLarge => Err(McpError::invalid_params(
-                "RPC payload exceeds maximum allowed size",
-                None,
-            )),
-            PluginServiceError::PluginError(status) => Ok(tool_error_json(serde_json::json!({
-                "code": status.code,
-                "message": status.message,
-                "details": status.details,
-            }))),
-            PluginServiceError::Timeout => Ok(tool_error_json(serde_json::json!({
-                "code": "deadline_exceeded",
-                "message": "plugin execution timed out",
-            }))),
+        match error {
+            PluginServiceError::PluginInstanceNotFound => {
+                Self::tool(RpcCode::NotFound, error.to_string())
+            }
+            PluginServiceError::MissingServerModule => {
+                Self::tool(RpcCode::FailedPrecondition, error.to_string())
+            }
+            PluginServiceError::Timeout => Self::tool(RpcCode::DeadlineExceeded, error.to_string()),
+            PluginServiceError::PayloadTooLarge => {
+                Self::Protocol(McpError::invalid_params(error.to_string(), None))
+            }
+            PluginServiceError::PluginError(status) => Self::from(status),
             PluginServiceError::PluginFault(error) => {
                 tracing::error!(%error, "MCP plugin fault");
 
-                Ok(tool_error_json(serde_json::json!({
-                    "code": "internal",
-                    "message": "plugin failed or returned an invalid response",
-                })))
+                Self::tool(
+                    RpcCode::Internal,
+                    "plugin failed or returned an invalid response",
+                )
             }
             PluginServiceError::InternalEngineError(error) => {
                 tracing::error!(%error, "MCP plugin engine error");
 
-                Err(McpError::internal_error(
+                Self::Protocol(McpError::internal_error(
                     "plugin service is unavailable",
                     None,
                 ))
             }
-        };
+        }
+    }
+}
 
-        Self(result)
+impl From<AcpServiceError> for McpToolError {
+    fn from(error: AcpServiceError) -> Self {
+        match error {
+            AcpServiceError::NotFound => Self::tool(RpcCode::NotFound, error.to_string()),
+            AcpServiceError::Forbidden | AcpServiceError::InsufficientScope(_) => {
+                Self::tool(RpcCode::PermissionDenied, error.to_string())
+            }
+            AcpServiceError::InvalidAgentTransport(_) => {
+                Self::tool(RpcCode::InvalidArgument, error.to_string())
+            }
+            AcpServiceError::Conflict => Self::tool(RpcCode::FailedPrecondition, error.to_string()),
+            AcpServiceError::Transport(error) => {
+                tracing::warn!(%error, "MCP ACP transport error");
+
+                Self::Protocol(McpError::internal_error(
+                    "agent transport is unavailable",
+                    None,
+                ))
+            }
+            AcpServiceError::Internal(error) => {
+                tracing::error!(%error, "MCP ACP internal error");
+
+                Self::Protocol(McpError::internal_error(
+                    "agent service is unavailable",
+                    None,
+                ))
+            }
+        }
     }
 }
