@@ -4,6 +4,7 @@ mod acp_session;
 mod connection;
 pub mod entities;
 mod error;
+mod idempotency;
 mod migrations;
 #[cfg(feature = "oauth-as")]
 mod oauth;
@@ -17,6 +18,7 @@ mod webhook;
 
 pub use acp_session::SeaOrmAcpSessionRepository;
 pub use connection::connect;
+pub use idempotency::SeaOrmIdempotencyRepository;
 pub use migrations::{migrate, validate};
 #[cfg(feature = "oauth-as")]
 pub use oauth::SeaOrmOAuthRepository;

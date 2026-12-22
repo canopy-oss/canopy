@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     authn::{ActiveAccount, AuthenticatedPrincipal, oauth::PublicOrigin},
-    rpc::{DescribedPluginInstance, PluginServiceError},
+    rpc::{DescribedPluginInstance, IdempotencyKey, PluginServiceError},
     token::{MockTokenFactory, PublicToken, SecretToken},
     webhook::{
         CreateWebhook, MockWebhookAccountVerifier, MockWebhookAuthorizer, MockWebhookPluginInvoker,
@@ -357,11 +357,12 @@ async fn invoke_executes_rpc_and_touches_last_used() {
     plugins
         .expect_execute_rpc()
         .times(1)
-        .returning(|principal, id, req| {
+        .returning(|principal, id, req, key| {
             assert_eq!(principal.user_id, service_account_id());
             assert_eq!(id, instance_id());
             assert_eq!(req.function, "create");
             assert_eq!(req.data, json!({ "title": "hello" }));
+            assert_eq!(key.as_str(), "wh-key-1");
 
             Ok(json!({ "id": "task-1" }))
         });
@@ -391,7 +392,11 @@ async fn invoke_executes_rpc_and_touches_last_used() {
     );
 
     let response = service
-        .invoke(&WebhookToken::new(raw_token), json!({ "title": "hello" }))
+        .invoke(
+            &WebhookToken::new(raw_token),
+            json!({ "title": "hello" }),
+            IdempotencyKey::try_from("wh-key-1").unwrap(),
+        )
         .await
         .unwrap();
 
@@ -419,7 +424,11 @@ async fn invoke_returns_not_found_for_invalid_prefix_and_propagates_plugin_error
     );
 
     let err = service
-        .invoke(&WebhookToken::new("not-a-webhook"), json!({}))
+        .invoke(
+            &WebhookToken::new("not-a-webhook"),
+            json!({}),
+            IdempotencyKey::try_from("wh-key-2").unwrap(),
+        )
         .await
         .unwrap_err();
 
@@ -463,12 +472,15 @@ async fn invoke_returns_not_found_for_invalid_prefix_and_propagates_plugin_error
 
     let mut plugins = MockWebhookPluginInvoker::new();
 
-    plugins.expect_execute_rpc().times(1).returning(|_, _, _| {
-        Err(PluginServiceError::PluginError(PluginStatus::new(
-            RpcCode::InvalidArgument,
-            "missing title",
-        )))
-    });
+    plugins
+        .expect_execute_rpc()
+        .times(1)
+        .returning(|_, _, _, _| {
+            Err(PluginServiceError::PluginError(PluginStatus::new(
+                RpcCode::InvalidArgument,
+                "missing title",
+            )))
+        });
 
     let mut tokens = MockTokenFactory::new();
 
@@ -495,7 +507,11 @@ async fn invoke_returns_not_found_for_invalid_prefix_and_propagates_plugin_error
     );
 
     let err = service
-        .invoke(&WebhookToken::new(raw_token), json!({}))
+        .invoke(
+            &WebhookToken::new(raw_token),
+            json!({}),
+            IdempotencyKey::try_from("wh-key").unwrap(),
+        )
         .await
         .unwrap_err();
 
@@ -687,7 +703,11 @@ async fn invoke_rejects_expired_inactive_and_unauthorized_without_touching_last_
     );
 
     let err = service
-        .invoke(&WebhookToken::new(raw_token), json!({}))
+        .invoke(
+            &WebhookToken::new(raw_token),
+            json!({}),
+            IdempotencyKey::try_from("wh-key").unwrap(),
+        )
         .await
         .unwrap_err();
 
@@ -735,7 +755,11 @@ async fn invoke_rejects_expired_inactive_and_unauthorized_without_touching_last_
     );
 
     let err = service
-        .invoke(&WebhookToken::new(raw_token), json!({}))
+        .invoke(
+            &WebhookToken::new(raw_token),
+            json!({}),
+            IdempotencyKey::try_from("wh-key").unwrap(),
+        )
         .await
         .unwrap_err();
 
@@ -775,7 +799,7 @@ async fn invoke_rejects_expired_inactive_and_unauthorized_without_touching_last_
     plugins
         .expect_execute_rpc()
         .times(1)
-        .returning(|_, _, _| Err(PluginServiceError::PluginInstanceNotFound));
+        .returning(|_, _, _, _| Err(PluginServiceError::PluginInstanceNotFound));
 
     let mut tokens = MockTokenFactory::new();
 
@@ -793,7 +817,11 @@ async fn invoke_rejects_expired_inactive_and_unauthorized_without_touching_last_
     );
 
     let err = service
-        .invoke(&WebhookToken::new(raw_token), json!({}))
+        .invoke(
+            &WebhookToken::new(raw_token),
+            json!({}),
+            IdempotencyKey::try_from("wh-key").unwrap(),
+        )
         .await
         .unwrap_err();
 
@@ -839,7 +867,7 @@ async fn invoke_throttles_last_used_updates_within_one_minute() {
     plugins
         .expect_execute_rpc()
         .times(1)
-        .returning(|_, _, _| Ok(json!({ "ok": true })));
+        .returning(|_, _, _, _| Ok(json!({ "ok": true })));
 
     let mut tokens = MockTokenFactory::new();
 
@@ -858,7 +886,11 @@ async fn invoke_throttles_last_used_updates_within_one_minute() {
 
     assert_eq!(
         service
-            .invoke(&WebhookToken::new(raw_token), json!({}))
+            .invoke(
+                &WebhookToken::new(raw_token),
+                json!({}),
+                IdempotencyKey::try_from("wh-key").unwrap(),
+            )
             .await
             .unwrap(),
         json!({ "ok": true })
@@ -903,7 +935,7 @@ async fn invoke_throttles_last_used_updates_within_one_minute() {
     plugins
         .expect_execute_rpc()
         .times(1)
-        .returning(|_, _, _| Ok(json!({ "ok": true })));
+        .returning(|_, _, _, _| Ok(json!({ "ok": true })));
 
     let mut tokens = MockTokenFactory::new();
 
@@ -922,7 +954,11 @@ async fn invoke_throttles_last_used_updates_within_one_minute() {
 
     assert_eq!(
         service
-            .invoke(&WebhookToken::new(raw_token), json!({}))
+            .invoke(
+                &WebhookToken::new(raw_token),
+                json!({}),
+                IdempotencyKey::try_from("wh-key").unwrap(),
+            )
             .await
             .unwrap(),
         json!({ "ok": true })

@@ -107,8 +107,7 @@ impl QuickJsPluginExecutor {
         });
 
         match tokio::time::timeout(self.config.invocation_timeout, handle).await {
-            Ok(joined) => joined
-                .map_err(|error| QuickJsExecutorError::Internal(error.into()))?,
+            Ok(joined) => joined.map_err(|error| QuickJsExecutorError::Internal(error.into()))?,
             Err(_) => {
                 timed_out.store(true, Ordering::Relaxed);
                 Err(QuickJsExecutorError::Timeout)
@@ -134,12 +133,17 @@ impl QuickJsPluginExecutor {
 
             let local = tokio::task::LocalSet::new();
 
-            rt.block_on(local.run_until(run_invoke(source, invocation, plugin_runtime, config, flag)))
+            rt.block_on(local.run_until(run_invoke(
+                source,
+                invocation,
+                plugin_runtime,
+                config,
+                flag,
+            )))
         });
 
         match tokio::time::timeout(self.config.invocation_timeout, handle).await {
-            Ok(joined) => joined
-                .map_err(|error| QuickJsExecutorError::Internal(error.into()))?,
+            Ok(joined) => joined.map_err(|error| QuickJsExecutorError::Internal(error.into()))?,
             Err(_) => {
                 timed_out.store(true, Ordering::Relaxed);
                 Err(QuickJsExecutorError::Timeout)
@@ -416,9 +420,7 @@ fn map_caught_error<'js>(ctx: &Ctx<'js>, error: CaughtError<'js>) -> QuickJsExec
                 QuickJsExecutorError::PluginFault(anyhow::anyhow!("{message}\n{stack}"))
             }
         }
-        CaughtError::Error(err) => {
-            QuickJsExecutorError::PluginFault(anyhow::anyhow!("{err}"))
-        }
+        CaughtError::Error(err) => QuickJsExecutorError::PluginFault(anyhow::anyhow!("{err}")),
     }
 }
 
@@ -430,7 +432,7 @@ fn extract_plugin_status<'js>(
         return Err(format!("JS threw non-object value: {:?}", value.type_of()));
     };
 
-    let code: Option<u8> = obj.get("code").ok();
+    let code: Option<String> = obj.get("code").ok();
     let message: Option<String> = obj.get("message").ok();
 
     let (Some(code), Some(message)) = (code, message) else {
@@ -442,7 +444,7 @@ fn extract_plugin_status<'js>(
         ));
     };
 
-    let Ok(rpc_code) = RpcCode::try_from(code) else {
+    let Ok(rpc_code) = RpcCode::try_from(code.as_str()) else {
         return Err(format!("invalid RPC status code {code}: {message}"));
     };
 
@@ -572,10 +574,8 @@ mod tests {
             }
         "#;
 
-        let executor = QuickJsPluginExecutor::new(
-            cache_with_script(script),
-            QuickJsExecutorConfig::default(),
-        );
+        let executor =
+            QuickJsPluginExecutor::new(cache_with_script(script), QuickJsExecutorConfig::default());
 
         let described = executor.describe(&test_identity()).await.unwrap();
 
@@ -621,10 +621,8 @@ mod tests {
             })
         });
 
-        let executor = QuickJsPluginExecutor::new(
-            cache_with_script(script),
-            QuickJsExecutorConfig::default(),
-        );
+        let executor =
+            QuickJsPluginExecutor::new(cache_with_script(script), QuickJsExecutorConfig::default());
 
         let output = executor
             .invoke(
@@ -648,14 +646,12 @@ mod tests {
     async fn invoke_maps_structured_plugin_status_error() {
         let script = r#"
             export async function invoke(_ctx, _name, _args) {
-                throw { code: 5, message: "task not found", details: { id: "missing" } };
+                throw { code: "not_found", message: "task not found", details: { id: "missing" } };
             }
         "#;
 
-        let executor = QuickJsPluginExecutor::new(
-            cache_with_script(script),
-            QuickJsExecutorConfig::default(),
-        );
+        let executor =
+            QuickJsPluginExecutor::new(cache_with_script(script), QuickJsExecutorConfig::default());
 
         let error = executor
             .invoke(
@@ -731,10 +727,8 @@ mod tests {
             })
             .returning(move |_| Ok(expected_session));
 
-        let executor = QuickJsPluginExecutor::new(
-            cache_with_script(script),
-            QuickJsExecutorConfig::default(),
-        );
+        let executor =
+            QuickJsPluginExecutor::new(cache_with_script(script), QuickJsExecutorConfig::default());
 
         let output = executor
             .invoke(
@@ -883,27 +877,24 @@ mod tests {
                 move |_| Ok(Some(obj.clone()))
             });
 
-        runtime
-            .expect_query_objects()
-            .times(2)
-            .returning({
-                let obj = stored_object.clone();
-                move |query| {
-                    if query.after.is_none() {
-                        Ok(canopy_server_repositories::plugin::ObjectPage {
-                            objects: vec![obj.clone()],
-                            next: Some(canopy_server_repositories::plugin::ObjectCursor {
-                                range_key: None,
-                            }),
-                        })
-                    } else {
-                        Ok(canopy_server_repositories::plugin::ObjectPage {
-                            objects: vec![],
-                            next: None,
-                        })
-                    }
+        runtime.expect_query_objects().times(2).returning({
+            let obj = stored_object.clone();
+            move |query| {
+                if query.after.is_none() {
+                    Ok(canopy_server_repositories::plugin::ObjectPage {
+                        objects: vec![obj.clone()],
+                        next: Some(canopy_server_repositories::plugin::ObjectCursor {
+                            range_key: None,
+                        }),
+                    })
+                } else {
+                    Ok(canopy_server_repositories::plugin::ObjectPage {
+                        objects: vec![],
+                        next: None,
+                    })
                 }
-            });
+            }
+        });
 
         runtime.expect_delete_object().once().returning({
             let obj = stored_object.clone();
@@ -988,10 +979,8 @@ mod tests {
             .once()
             .returning(move |_| Ok(session_id));
 
-        let executor = QuickJsPluginExecutor::new(
-            cache_with_script(script),
-            QuickJsExecutorConfig::default(),
-        );
+        let executor =
+            QuickJsPluginExecutor::new(cache_with_script(script), QuickJsExecutorConfig::default());
 
         let invocation = test_invocation("conformance", json!({ "userId": user_id.to_string() }));
         let expected_tenant = invocation.tenant_id.to_string();
@@ -1069,10 +1058,8 @@ mod tests {
             }
         "#;
 
-        let executor = QuickJsPluginExecutor::new(
-            cache_with_script(script),
-            QuickJsExecutorConfig::default(),
-        );
+        let executor =
+            QuickJsPluginExecutor::new(cache_with_script(script), QuickJsExecutorConfig::default());
 
         let described = executor.describe(&test_identity()).await.unwrap();
 
@@ -1087,7 +1074,10 @@ mod tests {
         let expected_instance = positional_invocation.instance.id.to_string();
 
         let positional_output = executor
-            .invoke(positional_invocation, Arc::new(MockCanopyPluginRuntime::new()))
+            .invoke(
+                positional_invocation,
+                Arc::new(MockCanopyPluginRuntime::new()),
+            )
             .await
             .unwrap();
 

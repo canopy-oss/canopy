@@ -256,10 +256,10 @@ async fn execute_rpc_resolves_inherited_events_commits_and_publishes() {
             &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
             RpcRequest {
-                request_id: Uuid::new_v4(),
                 function: "create".into(),
                 data: serde_json::json!({ "title": "hello" }),
             },
+            IdempotencyKey::generate(),
         )
         .await
         .unwrap();
@@ -330,10 +330,10 @@ async fn execute_rpc_rolls_back_and_skips_events_on_plugin_error() {
             &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
             RpcRequest {
-                request_id: Uuid::new_v4(),
                 function: "create".into(),
                 data: serde_json::json!({}),
             },
+            IdempotencyKey::generate(),
         )
         .await
         .unwrap_err();
@@ -406,10 +406,10 @@ async fn execute_rpc_rejects_oversized_plugin_error_details_as_plugin_fault() {
             &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
             RpcRequest {
-                request_id: Uuid::new_v4(),
                 function: "create".into(),
                 data: serde_json::json!({}),
             },
+            IdempotencyKey::generate(),
         )
         .await
         .unwrap_err();
@@ -448,10 +448,10 @@ async fn execute_rpc_rejects_oversized_payload_before_authorization() {
             ),
             Uuid::from_u128(2).into(),
             RpcRequest {
-                request_id: Uuid::new_v4(),
                 function: "create".into(),
                 data: serde_json::json!({ "title": "too long payload" }),
             },
+            IdempotencyKey::generate(),
         )
         .await
         .unwrap_err();
@@ -531,10 +531,10 @@ async fn execute_rpc_does_not_publish_events_when_commit_fails() {
             &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
             RpcRequest {
-                request_id: Uuid::new_v4(),
                 function: "create".into(),
                 data: serde_json::json!({}),
             },
+            IdempotencyKey::generate(),
         )
         .await
         .unwrap_err();
@@ -600,10 +600,10 @@ async fn execute_rpc_rejects_oversized_executor_response_and_rolls_back() {
             &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
             RpcRequest {
-                request_id: Uuid::new_v4(),
                 function: "list".into(),
                 data: serde_json::json!({}),
             },
+            IdempotencyKey::generate(),
         )
         .await
         .unwrap_err();
@@ -691,10 +691,10 @@ async fn execute_rpc_dispatches_acp_events_only_after_commit() {
             &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
             RpcRequest {
-                request_id: Uuid::new_v4(),
                 function: "create_thread".into(),
                 data: serde_json::json!({}),
             },
+            IdempotencyKey::generate(),
         )
         .await
         .unwrap();

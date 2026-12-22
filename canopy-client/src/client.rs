@@ -2,16 +2,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use canopy_api_client::{AuthHeaderProvider, AuthHook, CanopyApi, types as api_types};
-use canopy_protocol::{PluginFilePath, PluginIdentity, PluginInstanceId, rpc::RpcError};
-use uuid::Uuid;
+use canopy_protocol::{PluginFilePath, PluginIdentity, PluginInstanceId};
 
-use crate::{
-    rpc::{RpcRequest, RpcResponse},
-    services::{
-        auth::{ServerOrigin, TenantBaseUrl, TokenError, TokenProvider},
-        events::{EventConnector, EventSubscription, PluginHostBridge},
-        plugin_files::{PluginFileClient, PluginFileError, http::HttpPluginFileClient},
-    },
+use crate::services::{
+    auth::{ServerOrigin, TenantBaseUrl, TokenError, TokenProvider},
+    events::{EventConnector, EventSubscription, PluginHostBridge},
+    plugin_files::{PluginFileClient, PluginFileError, http::HttpPluginFileClient},
 };
 
 /// Errors returned by [`CanopyClient`] operations.
@@ -163,24 +159,6 @@ impl CanopyClient {
         self.files.plugin_asset_base_url(identity)
     }
 
-    /// Invokes a plugin RPC request on `instance_id`.
-    pub async fn invoke_rpc(
-        &self,
-        instance_id: PluginInstanceId,
-        request: RpcRequest,
-    ) -> Result<RpcResponse, RpcError> {
-        let id = Uuid::from(instance_id);
-        let wire: api_types::RpcRequest = request.into();
-
-        let response = self
-            .api
-            .invoke_plugin(&id, &wire)
-            .await
-            .map_err(|err| RpcError::Other(ClientError::from(err).into()))?;
-
-        RpcResponse::try_from(response)
-    }
-
     /// Subscribes to live host bus events for `instance_id`, lazily starting the reconnect loop.
     pub fn subscribe(&self, instance_id: PluginInstanceId) -> EventSubscription {
         self.bridge.subscribe_handle(instance_id)
@@ -212,40 +190,6 @@ mod tests {
     use crate::services::{
         auth::MockTokenProvider, events::MockEventConnector, plugin_files::MockPluginFileClient,
     };
-
-    #[tokio::test]
-    async fn invoke_rpc_maps_non_200_api_errors_to_other() {
-        let instance_id = PluginInstanceId::from(Uuid::from_u128(10));
-        let mut api = MockCanopyApi::new();
-
-        api.expect_invoke_plugin().returning(|_, _| {
-            Err(canopy_api_client::Error::ErrorResponse(ResponseValue::new(
-                api_types::ErrorResponse {
-                    code: 502,
-                    message: "plugin crashed".to_owned(),
-                },
-                StatusCode::BAD_GATEWAY,
-                HeaderMap::new(),
-            )))
-        });
-
-        let client = CanopyClient::new(
-            Arc::new(api),
-            Arc::new(MockPluginFileClient::new()),
-            None,
-            Arc::new(MockEventConnector::new()),
-        );
-
-        let err = client
-            .invoke_rpc(
-                instance_id,
-                RpcRequest::new("boom", serde_json::Value::Null),
-            )
-            .await
-            .unwrap_err();
-
-        assert!(matches!(err, RpcError::Other(_)));
-    }
 
     #[tokio::test]
     async fn logout_calls_api_for_cookie_clients_and_revokes_tokens_for_bearer_clients() {

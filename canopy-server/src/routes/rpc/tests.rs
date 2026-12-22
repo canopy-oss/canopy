@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use crate::routes::extractors::session::tests::{cookie as token, verifier};
+use crate::routes::extractors::{
+    idempotency::IDEMPOTENCY_KEY_HEADER,
+    session::tests::{cookie as token, verifier},
+};
 use axum::{
     Extension, Router,
     body::Body,
@@ -60,14 +63,17 @@ async fn call(
     let mut request = Request::builder()
         .method("POST")
         .uri(format!("/api/rpc/{instance_id}"))
-        .header(header::CONTENT_TYPE, "application/json");
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            IDEMPOTENCY_KEY_HEADER,
+            canopy_services::rpc::IdempotencyKey::generate().as_str(),
+        );
 
     if let Some(auth) = auth {
         request = request.header(header::COOKIE, auth);
     }
 
     let body = serde_json::to_vec(&json!({
-        "request_id": Uuid::from_u128(3),
         "function": function,
         "data": data,
     }))
@@ -234,11 +240,14 @@ async fn authenticated_rpc_sets_status_headers_and_preserves_payloads() {
     .await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get(RPC_STATUS_HEADER).unwrap(), "0");
     assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
-    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), data);
 
-    let (status, headers, body) = call(
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({ "status": "ok", "data": data })
+    );
+
+    let (status, _, body) = call(
         app.clone(),
         Some(&token(USER_ID)),
         &instance_id,
@@ -248,15 +257,20 @@ async fn authenticated_rpc_sets_status_headers_and_preserves_payloads() {
     .await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get(RPC_STATUS_HEADER).unwrap(), "3");
-    assert_eq!(headers.get(RPC_MESSAGE_HEADER).unwrap(), "invalid state");
 
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap(),
-        json!({ "reason": "invalid_state" })
+        json!({
+            "status": "error",
+            "error": {
+                "code": "invalid_argument",
+                "message": "invalid state",
+                "details": { "reason": "invalid_state" },
+            }
+        })
     );
 
-    let (status, headers, body) = call(
+    let (status, _, body) = call(
         app.clone(),
         Some(&token(USER_ID)),
         &instance_id,
@@ -266,9 +280,17 @@ async fn authenticated_rpc_sets_status_headers_and_preserves_payloads() {
     .await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get(RPC_STATUS_HEADER).unwrap(), "5");
-    assert_eq!(headers.get(RPC_MESSAGE_HEADER).unwrap(), "missing item");
-    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), Value::Null);
+
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({
+            "status": "error",
+            "error": {
+                "code": "not_found",
+                "message": "missing item",
+            }
+        })
+    );
 
     let (status, _, _) = call(
         app.clone(),
@@ -282,7 +304,7 @@ async fn authenticated_rpc_sets_status_headers_and_preserves_payloads() {
     assert_eq!(status, StatusCode::BAD_GATEWAY);
 
     for user_id in [USER_ID, Uuid::from_u128(5)] {
-        let (status, headers, body) = call(
+        let (status, _, body) = call(
             app.clone(),
             Some(&token(user_id)),
             &instance_id,
@@ -296,14 +318,16 @@ async fn authenticated_rpc_sets_status_headers_and_preserves_payloads() {
         .await;
 
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers.get(RPC_STATUS_HEADER).unwrap(), "0");
 
         assert_eq!(
             serde_json::from_slice::<Value>(&body).unwrap(),
             json!({
-                "tenant_id": Uuid::from_u128(1),
-                "user_id": user_id,
-                "instance_id": instance_id,
+                "status": "ok",
+                "data": {
+                    "tenant_id": Uuid::from_u128(1),
+                    "user_id": user_id,
+                    "instance_id": instance_id,
+                }
             })
         );
     }
@@ -485,4 +509,112 @@ fn service_errors_map_to_http_statuses() {
 
         assert_eq!(response.status(), status);
     }
+}
+
+#[tokio::test]
+async fn rpc_accepts_valid_idempotency_key_header_and_rejects_invalid_headers() {
+    let instance_id = Uuid::from_u128(2);
+
+    let mut executor = MockPluginExecutor::new();
+
+    executor.expect_invoke().once().returning(|_, _| {
+        Ok(InvocationOutput {
+            data: PluginData::new(json!({ "ok": true }), 11),
+            events: PluginData::new(Vec::new(), 0),
+        })
+    });
+
+    let valid_key = canopy_services::rpc::IdempotencyKey::generate().to_string();
+
+    let response = app(instances(), executor)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/rpc/{instance_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, token(USER_ID))
+                .header(IDEMPOTENCY_KEY_HEADER, &valid_key)
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "function": "ping", "data": {} })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    for invalid in ["", "has space", &"a".repeat(256)] {
+        let mut plugins = MockPluginRepository::new();
+        plugins.expect_access_path().never();
+
+        let mut executor = MockPluginExecutor::new();
+        executor.expect_invoke().never();
+
+        let response = app(plugins, executor)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/rpc/{instance_id}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, token(USER_ID))
+                    .header(IDEMPOTENCY_KEY_HEADER, invalid)
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({ "function": "ping", "data": {} })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid:?}");
+    }
+
+    let mut plugins = MockPluginRepository::new();
+    plugins.expect_access_path().never();
+
+    let mut executor = MockPluginExecutor::new();
+    executor.expect_invoke().never();
+
+    let duplicate_headers = app(plugins, executor)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/rpc/{instance_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, token(USER_ID))
+                .header(IDEMPOTENCY_KEY_HEADER, "key-1")
+                .header(IDEMPOTENCY_KEY_HEADER, "key-2")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "function": "ping", "data": {} })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(duplicate_headers.status(), StatusCode::BAD_REQUEST);
+
+    let mut plugins = MockPluginRepository::new();
+    plugins.expect_access_path().never();
+
+    let mut executor = MockPluginExecutor::new();
+    executor.expect_invoke().never();
+
+    let missing_header = app(plugins, executor)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/rpc/{instance_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, token(USER_ID))
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "function": "ping", "data": {} })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(missing_header.status(), StatusCode::BAD_REQUEST);
 }

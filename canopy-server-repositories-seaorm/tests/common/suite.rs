@@ -2080,3 +2080,385 @@ pub async fn acp_sessions_atomic_claim_and_isolation(db: &Db) {
     assert!(users.delete(tenant.id, agent.id).await.unwrap().is_some());
     assert!(sessions.get(tenant.id, session_id).await.unwrap().is_none());
 }
+
+pub async fn rpc_idempotency_keys_lifecycle_and_isolation(db: &Db) {
+    use canopy_server_repositories::idempotency::{
+        ClaimIdempotencyKey, ClaimOutcome, IdempotencyKey, IdempotencyRepository,
+        IdempotencyResponse, IdempotencyScope, IdempotencyStatus, PluginStatus, RpcCode,
+    };
+    use canopy_server_repositories_seaorm::SeaOrmIdempotencyRepository;
+
+    let tenants = SeaOrmTenantRepository::new(db.clone());
+    let users = SeaOrmUserRepository::new(db.clone());
+    let plugins = SeaOrmPluginRepository::new(db.clone());
+    let idempotency = SeaOrmIdempotencyRepository::new(db.clone());
+
+    let tenant = tenants
+        .create(NewTenant {
+            slug: format!("idem-a-{}", Uuid::new_v4().simple())
+                .parse()
+                .unwrap(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    let other_tenant = tenants
+        .create(NewTenant {
+            slug: format!("idem-b-{}", Uuid::new_v4().simple())
+                .parse()
+                .unwrap(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    let user = users
+        .create(tenant.id, human_user("alice@idem.test"))
+        .await
+        .unwrap();
+
+    let other_user = users
+        .create(tenant.id, human_user("bob@idem.test"))
+        .await
+        .unwrap();
+
+    let other_tenant_user = users
+        .create(other_tenant.id, human_user("carol@idem.test"))
+        .await
+        .unwrap();
+
+    let plugin = PluginIdentity::new("acme/demo".parse().unwrap(), "1.0.0".parse().unwrap());
+
+    let instance = plugins
+        .create_instance(
+            tenant.id,
+            user.id,
+            NewPluginInstance {
+                plugin: plugin.clone(),
+                parent: None,
+                config: Default::default(),
+                metadata: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let other_instance = plugins
+        .create_instance(
+            other_tenant.id,
+            other_tenant_user.id,
+            NewPluginInstance {
+                plugin,
+                parent: None,
+                config: Default::default(),
+                metadata: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let key = IdempotencyKey::try_from("0196f8c0-0000-7000-8000-000000000001").unwrap();
+    let now = Utc::now();
+    let lease_one = Uuid::new_v4();
+    let lease_two = Uuid::new_v4();
+    let request_hash = vec![0xaa; 32];
+
+    let scope = IdempotencyScope {
+        tenant_id: tenant.id,
+        user_id: user.id,
+        plugin_instance_id: instance.id,
+        key: key.clone(),
+    };
+
+    let outcome = idempotency
+        .claim(ClaimIdempotencyKey {
+            scope: scope.clone(),
+            request_hash: request_hash.clone(),
+            lease_token: lease_one,
+            locked_until: now + Duration::seconds(30),
+            created_at: now,
+            expires_at: now + Duration::hours(24),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(outcome, ClaimOutcome::Acquired);
+
+    // Same key in a different user or tenant scope is isolated and acquires independently.
+    let other_user_scope = IdempotencyScope {
+        tenant_id: tenant.id,
+        user_id: other_user.id,
+        plugin_instance_id: instance.id,
+        key: key.clone(),
+    };
+
+    assert_eq!(
+        idempotency
+            .claim(ClaimIdempotencyKey {
+                scope: other_user_scope.clone(),
+                request_hash: request_hash.clone(),
+                lease_token: Uuid::new_v4(),
+                locked_until: now + Duration::seconds(30),
+                created_at: now,
+                expires_at: now + Duration::hours(24),
+            })
+            .await
+            .unwrap(),
+        ClaimOutcome::Acquired
+    );
+
+    let other_tenant_scope = IdempotencyScope {
+        tenant_id: other_tenant.id,
+        user_id: other_tenant_user.id,
+        plugin_instance_id: other_instance.id,
+        key: key.clone(),
+    };
+
+    assert_eq!(
+        idempotency
+            .claim(ClaimIdempotencyKey {
+                scope: other_tenant_scope,
+                request_hash: request_hash.clone(),
+                lease_token: Uuid::new_v4(),
+                locked_until: now + Duration::seconds(30),
+                created_at: now,
+                expires_at: now + Duration::hours(24),
+            })
+            .await
+            .unwrap(),
+        ClaimOutcome::Acquired
+    );
+
+    // Duplicate claim in the same scope returns the existing processing record.
+    let duplicate = idempotency
+        .claim(ClaimIdempotencyKey {
+            scope: scope.clone(),
+            request_hash: vec![0xbb; 32],
+            lease_token: lease_two,
+            locked_until: now + Duration::seconds(60),
+            created_at: now,
+            expires_at: now + Duration::hours(24),
+        })
+        .await
+        .unwrap();
+
+    match duplicate {
+        ClaimOutcome::Existing(record) => {
+            assert_eq!(record.scope, scope);
+            assert_eq!(record.request_hash, request_hash);
+            assert!(matches!(
+                record.status,
+                IdempotencyStatus::Processing { lease_token, .. } if lease_token == lease_one
+            ));
+        }
+        ClaimOutcome::Acquired => panic!("expected existing processing record"),
+    }
+
+    // Reclaim before lease expiry must fail.
+    assert!(
+        !idempotency
+            .reclaim(
+                &scope,
+                now + Duration::seconds(10),
+                lease_two,
+                now + Duration::seconds(90),
+                now + Duration::hours(24),
+            )
+            .await
+            .unwrap()
+    );
+
+    // Reclaim at/after lease expiry succeeds and replaces lease_token.
+    assert!(
+        idempotency
+            .reclaim(
+                &scope,
+                now + Duration::seconds(31),
+                lease_two,
+                now + Duration::seconds(90),
+                now + Duration::hours(24),
+            )
+            .await
+            .unwrap()
+    );
+
+    // Stale lease_one cannot complete or release the record.
+    assert!(
+        !idempotency
+            .complete(
+                &scope,
+                lease_one,
+                IdempotencyResponse::Ok(serde_json::json!({ "stale": true })),
+            )
+            .await
+            .unwrap()
+    );
+
+    assert!(!idempotency.release(&scope, lease_one).await.unwrap());
+
+    // Completing inside PluginRepositoryTransaction commits atomically when fenced by lease_two.
+    let mut tx = plugins.begin_transaction(tenant.id, user.id).await.unwrap();
+
+    assert!(
+        tx.complete_idempotency_key(
+            &scope,
+            lease_two,
+            IdempotencyResponse::Ok(serde_json::json!({ "created": 42 })),
+        )
+        .await
+        .unwrap()
+    );
+
+    tx.commit().await.unwrap();
+
+    let replayed = idempotency
+        .claim(ClaimIdempotencyKey {
+            scope: scope.clone(),
+            request_hash: request_hash.clone(),
+            lease_token: Uuid::new_v4(),
+            locked_until: now + Duration::seconds(30),
+            created_at: now,
+            expires_at: now + Duration::hours(24),
+        })
+        .await
+        .unwrap();
+
+    match replayed {
+        ClaimOutcome::Existing(record) => {
+            assert_eq!(
+                record.status,
+                IdempotencyStatus::Completed(IdempotencyResponse::Ok(
+                    serde_json::json!({ "created": 42 })
+                ))
+            );
+        }
+        ClaimOutcome::Acquired => panic!("expected completed record"),
+    }
+
+    // Completing with a PluginError round-trips code, message, and details.
+    let err_scope = IdempotencyScope {
+        tenant_id: tenant.id,
+        user_id: user.id,
+        plugin_instance_id: instance.id,
+        key: IdempotencyKey::try_from("0196f8c0-0000-7000-8000-000000000002").unwrap(),
+    };
+
+    let err_lease = Uuid::new_v4();
+
+    assert_eq!(
+        idempotency
+            .claim(ClaimIdempotencyKey {
+                scope: err_scope.clone(),
+                request_hash: request_hash.clone(),
+                lease_token: err_lease,
+                locked_until: now + Duration::seconds(30),
+                created_at: now,
+                expires_at: now + Duration::hours(1),
+            })
+            .await
+            .unwrap(),
+        ClaimOutcome::Acquired
+    );
+
+    let plugin_status = PluginStatus::with_details(
+        RpcCode::InvalidArgument,
+        "title required",
+        serde_json::json!({ "field": "title" }),
+    );
+
+    assert!(
+        idempotency
+            .complete(
+                &err_scope,
+                err_lease,
+                IdempotencyResponse::PluginError(plugin_status.clone()),
+            )
+            .await
+            .unwrap()
+    );
+
+    match idempotency
+        .claim(ClaimIdempotencyKey {
+            scope: err_scope.clone(),
+            request_hash: request_hash.clone(),
+            lease_token: Uuid::new_v4(),
+            locked_until: now + Duration::seconds(30),
+            created_at: now,
+            expires_at: now + Duration::hours(1),
+        })
+        .await
+        .unwrap()
+    {
+        ClaimOutcome::Existing(record) => {
+            assert_eq!(
+                record.status,
+                IdempotencyStatus::Completed(IdempotencyResponse::PluginError(plugin_status))
+            );
+        }
+        ClaimOutcome::Acquired => panic!("expected cached plugin error"),
+    }
+
+    // Release deletes an in-flight record when fenced by its active lease_token.
+    let release_scope = IdempotencyScope {
+        tenant_id: tenant.id,
+        user_id: user.id,
+        plugin_instance_id: instance.id,
+        key: IdempotencyKey::try_from("0196f8c0-0000-7000-8000-000000000003").unwrap(),
+    };
+
+    let release_lease = Uuid::new_v4();
+
+    assert_eq!(
+        idempotency
+            .claim(ClaimIdempotencyKey {
+                scope: release_scope.clone(),
+                request_hash: request_hash.clone(),
+                lease_token: release_lease,
+                locked_until: now + Duration::seconds(30),
+                created_at: now,
+                expires_at: now + Duration::hours(24),
+            })
+            .await
+            .unwrap(),
+        ClaimOutcome::Acquired
+    );
+
+    assert!(
+        idempotency
+            .release(&release_scope, release_lease)
+            .await
+            .unwrap()
+    );
+
+    // Released key can be claimed again.
+    assert_eq!(
+        idempotency
+            .claim(ClaimIdempotencyKey {
+                scope: release_scope,
+                request_hash,
+                lease_token: Uuid::new_v4(),
+                locked_until: now + Duration::seconds(30),
+                created_at: now,
+                expires_at: now + Duration::hours(24),
+            })
+            .await
+            .unwrap(),
+        ClaimOutcome::Acquired
+    );
+
+    // delete_expired removes only records whose expires_at <= before.
+    let deleted = idempotency
+        .delete_expired(now + Duration::hours(2))
+        .await
+        .unwrap();
+
+    assert_eq!(deleted, 1);
+
+    let deleted_rest = idempotency
+        .delete_expired(now + Duration::hours(25))
+        .await
+        .unwrap();
+
+    assert!(deleted_rest >= 3);
+}

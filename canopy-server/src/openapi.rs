@@ -1,9 +1,12 @@
-use utoipa::openapi::{
-    Info, OpenApi,
-    security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme},
+use utoipa::{
+    PartialSchema, ToSchema,
+    openapi::{
+        Info, OpenApi,
+        security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme},
+    },
 };
 
-use crate::routes::{self, auth::cookies::AuthCookies};
+use crate::routes::{self, auth::cookies::AuthCookies, rpc::IdempotencyKey};
 
 /// OpenAPI contract for the Canopy application API.
 pub fn document() -> OpenApi {
@@ -12,6 +15,11 @@ pub fn document() -> OpenApi {
     api.info = Info::new("Canopy API", env!("CARGO_PKG_VERSION"));
 
     let components = api.components.get_or_insert_default();
+
+    components.schemas.insert(
+        IdempotencyKey::name().into_owned(),
+        IdempotencyKey::schema(),
+    );
 
     components.add_security_scheme(
         "session",

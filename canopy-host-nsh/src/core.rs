@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use canopy_client::{
-    CanopyClient, HostBusEvent, HostLinkState, Profile, ProfileName, RpcRequest, ServerOrigin,
+    CanopyClient, HostBusEvent, HostLinkState, IdempotencyKey, Profile, ProfileName, ServerOrigin,
     api_types,
 };
 use canopy_plugin::host::{
@@ -461,14 +461,18 @@ pub async fn dispatch_rpc(
     payload: &Value,
 ) -> Result<Value, String> {
     let (function, data) = parse_rpc_payload(payload).map_err(ToOwned::to_owned)?;
-    let request = RpcRequest::new(function, data);
+    let id = Uuid::from(instance_id);
+    let idempotency_key = IdempotencyKey::generate().into();
+    let request = api_types::RpcRequest { function, data };
 
-    let response = client
-        .invoke_rpc(instance_id, request)
+    client
+        .api()
+        .invoke_plugin(&id, &idempotency_key, &request)
         .await
-        .map_err(|err| err.to_string())?;
-
-    Ok(response.into_inner())
+        .map_err(|err| canopy_client::ClientError::from(err).to_string())?
+        .into_inner()
+        .into_result()
+        .map_err(|err| err.to_string())
 }
 
 /// Builds the initial `host.params` map injected into a mounted plugin surface (`theme` and `linkState`).

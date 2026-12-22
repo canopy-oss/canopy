@@ -8,8 +8,8 @@ pub use canopy_protocol::{
     GroupId, JsonObject, PluginIdentity, PluginInstanceId, PluginName, PluginPolicy, PluginVersion,
 };
 pub use object::{
-    CollectionKey, CompositeKey, Direction, Object, ObjectCursor, ObjectPage,
-    ObjectQuery as Query, ObjectQuery, Put, RangeFilter, RangeKey, StorageKeyError, StoredObject,
+    CollectionKey, CompositeKey, Direction, Object, ObjectCursor, ObjectPage, ObjectQuery as Query,
+    ObjectQuery, Put, RangeFilter, RangeKey, StorageKeyError, StoredObject,
 };
 
 /// Exclusive position in a directory ordered by creation time and instance ID.
@@ -88,6 +88,7 @@ pub struct NewPluginInstance {
 
 use crate::{
     acp_session::{AcpSession, NewAcpSession, NewAcpSessionSubscription},
+    idempotency::{IdempotencyResponse, IdempotencyScope},
     tenant::TenantId,
     users::{User, UserId},
 };
@@ -312,6 +313,14 @@ pub trait PluginRepositoryTransaction: Send {
         session: NewAcpSession,
         subscriptions: Vec<NewAcpSessionSubscription>,
     ) -> Result<AcpSession, PluginRepositoryError>;
+
+    /// Marks an in-flight idempotency record matching `lease_token` as completed inside this transaction.
+    async fn complete_idempotency_key(
+        &mut self,
+        scope: &IdempotencyScope,
+        lease_token: uuid::Uuid,
+        response: IdempotencyResponse,
+    ) -> Result<bool, PluginRepositoryError>;
 
     /// Commit the transaction.
     async fn commit(self: Box<Self>) -> Result<(), PluginRepositoryError>;

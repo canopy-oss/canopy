@@ -1,190 +1,89 @@
-use canopy_api_client::{ResponseValue, types as api_types};
-use canopy_protocol::rpc::{
-    PluginStatus, RPC_MESSAGE_HEADER, RPC_STATUS_HEADER, RpcCode, RpcError,
-};
+use std::{fmt, str::FromStr};
+
+use canopy_api_client::types as api_types;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use uuid::Uuid;
 
-/// Plugin RPC invocation request sent via [`crate::CanopyClient::invoke_rpc`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RpcRequest {
-    pub request_id: Uuid,
-    pub function: String,
-    pub data: Value,
-}
-
-impl RpcRequest {
-    /// Creates an [`RpcRequest`] with a freshly generated `request_id`.
-    pub fn new(function: impl Into<String>, data: Value) -> Self {
-        Self {
-            request_id: Uuid::new_v4(),
-            function: function.into(),
-            data,
-        }
-    }
-}
-
-impl From<RpcRequest> for api_types::RpcRequest {
-    fn from(value: RpcRequest) -> Self {
-        Self {
-            request_id: value.request_id,
-            function: value.function,
-            data: value.data,
-        }
-    }
-}
-
-impl From<canopy_protocol::rpc::RpcRequest> for RpcRequest {
-    fn from(value: canopy_protocol::rpc::RpcRequest) -> Self {
-        Self {
-            request_id: value.request_id,
-            function: value.function,
-            data: value.data,
-        }
-    }
-}
-
-/// Decoded JSON payload returned by a successful plugin RPC invocation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Validated `Idempotency-Key` header value backed by the OpenAPI schema.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct RpcResponse(pub Value);
+pub struct IdempotencyKey(api_types::IdempotencyKey);
 
-impl RpcResponse {
-    /// Consumes the response and returns the underlying JSON payload.
-    pub fn into_inner(self) -> Value {
-        self.0
+impl IdempotencyKey {
+    /// Generates a new random UUIDv4 [`IdempotencyKey`].
+    pub fn generate() -> Self {
+        let key = api_types::IdempotencyKey::try_from(Uuid::new_v4().to_string())
+            .expect("UUIDv4 string satisfies IdempotencyKey schema");
+
+        Self(key)
+    }
+
+    /// Returns the raw header value slice.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
     }
 }
 
-impl TryFrom<ResponseValue<Value>> for RpcResponse {
-    type Error = RpcError;
+impl AsRef<str> for IdempotencyKey {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
 
-    fn try_from(response: ResponseValue<Value>) -> Result<Self, Self::Error> {
-        let raw_status = response
-            .headers()
-            .get(RPC_STATUS_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| {
-                RpcError::Other(anyhow::anyhow!(
-                    "missing {RPC_STATUS_HEADER} response header"
-                ))
-            })?;
+impl fmt::Display for IdempotencyKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
-        let code_u8 = raw_status.parse::<u8>().map_err(|_| {
-            RpcError::Other(anyhow::anyhow!(
-                "invalid {RPC_STATUS_HEADER} header: {raw_status}"
-            ))
-        })?;
+impl From<api_types::IdempotencyKey> for IdempotencyKey {
+    fn from(value: api_types::IdempotencyKey) -> Self {
+        Self(value)
+    }
+}
 
-        let code = RpcCode::try_from(code_u8).map_err(|_| {
-            RpcError::Other(anyhow::anyhow!(
-                "unknown {RPC_STATUS_HEADER} code: {code_u8}"
-            ))
-        })?;
+impl From<IdempotencyKey> for api_types::IdempotencyKey {
+    fn from(value: IdempotencyKey) -> Self {
+        value.0
+    }
+}
 
-        if code == RpcCode::Ok {
-            return Ok(Self(response.into_inner()));
-        }
+impl TryFrom<String> for IdempotencyKey {
+    type Error = canopy_api_client::types::error::ConversionError;
 
-        let message = response
-            .headers()
-            .get(RPC_MESSAGE_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        api_types::IdempotencyKey::try_from(value).map(Self)
+    }
+}
 
-        let details = match response.into_inner() {
-            Value::Null => None,
-            value => Some(value),
-        };
+impl TryFrom<&str> for IdempotencyKey {
+    type Error = canopy_api_client::types::error::ConversionError;
 
-        Err(RpcError::Plugin(PluginStatus {
-            code,
-            message,
-            details,
-        }))
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        api_types::IdempotencyKey::try_from(value).map(Self)
+    }
+}
+
+impl FromStr for IdempotencyKey {
+    type Err = canopy_api_client::types::error::ConversionError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s)
     }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use reqwest::{
-        StatusCode,
-        header::{HeaderMap, HeaderName, HeaderValue},
-    };
-    use serde_json::json;
-
     use super::*;
 
-    fn rpc_headers(status: &'static str, message: Option<&'static str>) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-
-        headers.insert(
-            HeaderName::from_static(RPC_STATUS_HEADER),
-            HeaderValue::from_static(status),
-        );
-
-        if let Some(message) = message {
-            headers.insert(
-                HeaderName::from_static(RPC_MESSAGE_HEADER),
-                HeaderValue::from_static(message),
-            );
-        }
-
-        headers
-    }
-
     #[test]
-    fn decodes_success_and_plugin_errors_from_response_value() {
-        let ok = RpcResponse::try_from(ResponseValue::new(
-            json!({ "ok": true }),
-            StatusCode::OK,
-            rpc_headers("0", None),
-        ))
-        .unwrap();
+    fn generates_uuid_v4_idempotency_key_and_validates_inputs() {
+        let generated = IdempotencyKey::generate();
+        let parsed = Uuid::parse_str(generated.as_str()).unwrap();
 
-        assert_eq!(ok, RpcResponse(json!({ "ok": true })));
-
-        let err = RpcResponse::try_from(ResponseValue::new(
-            Value::Null,
-            StatusCode::OK,
-            rpc_headers("3", Some("invalid input")),
-        ))
-        .unwrap_err();
-
-        assert!(matches!(
-            err,
-            RpcError::Plugin(PluginStatus {
-                code: RpcCode::InvalidArgument,
-                ref message,
-                details: None,
-            }) if message == "invalid input"
-        ));
-
-        let detailed = RpcResponse::try_from(ResponseValue::new(
-            json!({ "field": "title" }),
-            StatusCode::OK,
-            rpc_headers("3", Some("invalid title")),
-        ))
-        .unwrap_err();
-
-        assert!(matches!(
-            detailed,
-            RpcError::Plugin(PluginStatus {
-                code: RpcCode::InvalidArgument,
-                ref message,
-                details: Some(ref details),
-            }) if message == "invalid title" && details == &json!({ "field": "title" })
-        ));
-
-        let missing = RpcResponse::try_from(ResponseValue::new(
-            Value::Null,
-            StatusCode::OK,
-            HeaderMap::new(),
-        ))
-        .unwrap_err();
-
-        assert!(matches!(missing, RpcError::Other(_)));
+        assert_eq!(parsed.get_version(), Some(uuid::Version::Random));
+        assert!(IdempotencyKey::try_from("custom-key_123").is_ok());
+        assert!(IdempotencyKey::try_from("").is_err());
+        assert!(IdempotencyKey::try_from("has space").is_err());
     }
 }

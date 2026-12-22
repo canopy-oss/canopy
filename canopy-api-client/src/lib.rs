@@ -6,6 +6,30 @@ use async_trait::async_trait;
 
 include!(concat!(env!("OUT_DIR"), "/client.rs"));
 
+impl fmt::Display for types::PluginStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for types::PluginStatus {}
+
+impl From<types::RpcResponse> for Result<serde_json::Value, types::PluginStatus> {
+    fn from(value: types::RpcResponse) -> Self {
+        match value {
+            types::RpcResponse::Ok { data } => Ok(data),
+            types::RpcResponse::Error { error } => Err(error),
+        }
+    }
+}
+
+impl types::RpcResponse {
+    /// Converts this response envelope into a `Result` carrying either the JSON payload or a [`types::PluginStatus`].
+    pub fn into_result(self) -> Result<serde_json::Value, types::PluginStatus> {
+        self.into()
+    }
+}
+
 /// Outbound port providing an optional HTTP `Authorization` header value for API requests.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -91,5 +115,29 @@ mod tests {
         let response = api.health().await.unwrap();
 
         assert_eq!(response.status, "ok");
+    }
+
+    #[test]
+    fn converts_rpc_response_variants_into_result() {
+        let ok = types::RpcResponse::Ok {
+            data: serde_json::json!({ "id": 1 }),
+        };
+
+        assert_eq!(ok.into_result().unwrap(), serde_json::json!({ "id": 1 }));
+
+        let err = types::RpcResponse::Error {
+            error: types::PluginStatus {
+                code: types::RpcCode::Conflict,
+                message: "already exists".to_owned(),
+                details: Some(serde_json::json!({ "key": "k" })),
+            },
+        };
+
+        let error = err.into_result().unwrap_err();
+
+        assert_eq!(error.code, types::RpcCode::Conflict);
+        assert_eq!(error.message, "already exists");
+        assert_eq!(error.to_string(), "already exists");
+        assert_eq!(error.details, Some(serde_json::json!({ "key": "k" })));
     }
 }

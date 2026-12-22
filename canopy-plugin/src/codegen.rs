@@ -31,7 +31,7 @@ pub fn render_typescript() -> String {
         format!(
             "export const HOST_CHANNELS = {{\n  rpc: {HOST_CALL_RPC:?},\n  mountSurface: {HOST_CALL_MOUNT_SURFACE:?},\n  unmountSurface: {HOST_CALL_UNMOUNT_SURFACE:?},\n  theme: {HOST_EVENT_THEME:?},\n  event: {HOST_EVENT_PLUGIN:?},\n  linkState: {HOST_EVENT_LINK_STATE:?},\n}} as const;\n\nexport const PLUGIN_SURFACE_COMPONENT = {PLUGIN_SURFACE_COMPONENT:?} as const;"
         ),
-        "export const RpcCode = {\n  Ok: 0,\n  Cancelled: 1,\n  Unknown: 2,\n  InvalidArgument: 3,\n  DeadlineExceeded: 4,\n  NotFound: 5,\n  AlreadyExists: 6,\n  PermissionDenied: 7,\n  ResourceExhausted: 8,\n  FailedPrecondition: 9,\n  Aborted: 10,\n  OutOfRange: 11,\n  Unimplemented: 12,\n  Internal: 13,\n  Unavailable: 14,\n  DataLoss: 15,\n  Unauthenticated: 16,\n} as const;\n\nexport type RpcCodeValue = (typeof RpcCode)[keyof typeof RpcCode];".to_owned(),
+        "export const RpcCode = {\n  InvalidArgument: \"invalid_argument\",\n  NotFound: \"not_found\",\n  Conflict: \"conflict\",\n  PermissionDenied: \"permission_denied\",\n  Unimplemented: \"unimplemented\",\n  Internal: \"internal\",\n} as const;\n\nexport type RpcCodeValue = (typeof RpcCode)[keyof typeof RpcCode];".to_owned(),
     ];
 
     let decls = [

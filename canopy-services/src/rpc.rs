@@ -22,11 +22,16 @@ use crate::{
     authz::{AccessRequirement, AuthorizationError, AuthorizationService},
 };
 
-pub use canopy_server_repositories::plugin::{PluginDescription, PluginInstanceId};
+pub use canopy_server_repositories::{
+    idempotency::InvalidIdempotencyKey,
+    plugin::{PluginDescription, PluginInstanceId},
+};
 
+mod idempotency_key;
 mod runtime;
 mod validation;
 
+pub use idempotency_key::IdempotencyKey;
 use runtime::TransactionalPluginRuntime;
 use validation::ValidatePayload;
 
@@ -376,6 +381,7 @@ impl PluginService {
         principal: &crate::authn::AuthenticatedPrincipal,
         instance_id: PluginInstanceId,
         request: RpcRequest,
+        _idempotency_key: IdempotencyKey,
     ) -> Result<serde_json::Value, PluginServiceError> {
         let tenant_id = principal.tenant_id;
         let user_id = principal.user_id;

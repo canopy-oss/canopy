@@ -6,7 +6,7 @@ pub mod services;
 pub use canopy_api_client::{self as api, CanopyApi, types as api_types};
 pub use canopy_protocol::{CLI_CLIENT_ID, DESKTOP_CLIENT_ID, MOBILE_CLIENT_ID};
 pub use client::{CanopyClient, ClientError};
-pub use rpc::{RpcRequest, RpcResponse};
+pub use rpc::IdempotencyKey;
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::oauth::StandardOAuthClient;
 pub use services::{

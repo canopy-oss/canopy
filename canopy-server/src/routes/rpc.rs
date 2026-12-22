@@ -3,23 +3,26 @@ use std::{collections::BTreeMap, sync::Arc};
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderName, HeaderValue, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
 use canopy_protocol::{
     PluginInstanceId,
-    rpc::{RPC_MESSAGE_HEADER, RPC_STATUS_HEADER},
+    rpc::{PluginStatus, RpcRequest},
 };
 use canopy_services::rpc::{PluginService, PluginServiceError};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Number as SerdeNumber, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use super::{
     ApiError, ErrorResponse,
-    extractors::session::{ApiPrincipal, ApiRead, ApiWrite},
+    extractors::{
+        idempotency::RequiredIdempotencyKey,
+        session::{ApiPrincipal, ApiRead, ApiWrite},
+    },
 };
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -64,23 +67,10 @@ impl From<canopy_services::rpc::DescribedPluginInstance> for DescribedPluginInst
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-struct RpcRequest {
-    request_id: Uuid,
-    function: String,
-    data: Value,
-}
-
-impl From<RpcRequest> for canopy_protocol::rpc::RpcRequest {
-    fn from(value: RpcRequest) -> Self {
-        Self {
-            request_id: value.request_id,
-            function: value.function,
-            data: value.data,
-        }
-    }
-}
+#[allow(dead_code)]
+#[derive(Debug, utoipa::ToSchema)]
+#[schema(value_type = String, min_length = 1, max_length = 255, pattern = "^[!-~]+$")]
+pub(crate) struct IdempotencyKey(String);
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 struct MethodDescriptor {
@@ -250,20 +240,12 @@ impl From<canopy_protocol::rpc::EnumVariantSchema> for EnumVariantSchema {
     }
 }
 
-/// Successful RPC HTTP response wrapping a JSON payload with `x-rpc-status: 0`.
-pub struct RpcResponseBody<T>(pub T);
-
-impl<T: Serialize> IntoResponse for RpcResponseBody<T> {
-    fn into_response(self) -> Response {
-        (
-            [(
-                HeaderName::from_static(RPC_STATUS_HEADER),
-                HeaderValue::from_static("0"),
-            )],
-            Json(self.0),
-        )
-            .into_response()
-    }
+/// Envelope returned for every completed plugin RPC invocation.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum RpcResponse {
+    Ok { data: Value },
+    Error { error: PluginStatus },
 }
 
 /// Registers the authenticated plugin RPC endpoints.
@@ -310,19 +292,14 @@ async fn handle_describe(
     path = "/api/rpc/{instance_id}",
     tag = "plugins",
     operation_id = "invoke_plugin",
-    params(("instance_id" = Uuid, Path, description = "Plugin instance identifier")),
+    params(
+        ("instance_id" = Uuid, Path, description = "Plugin instance identifier"),
+        ("Idempotency-Key" = IdempotencyKey, Header, description = "Client-generated idempotency key for safe retries")
+    ),
     request_body = RpcRequest,
     security(("session" = []), ("bearer" = [])),
     responses(
-        (
-            status = 200,
-            description = "Plugin function response",
-            body = Value,
-            headers(
-                ("x-rpc-status" = u8, description = "Numeric RPC status code (0 for success, 1-16 for plugin errors)"),
-                ("x-rpc-message" = String, description = "Human-readable error message when x-rpc-status is non-zero")
-            )
-        ),
+        (status = 200, description = "Plugin invocation result or application error", body = RpcResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
         (status = 403, description = "Insufficient scope", body = ErrorResponse),
@@ -337,14 +314,18 @@ async fn handle_describe(
 async fn handle_rpc(
     principal: ApiPrincipal<ApiWrite>,
     State(service): State<Arc<PluginService>>,
+    RequiredIdempotencyKey(idempotency_key): RequiredIdempotencyKey,
     WithRejection(Path(instance_id), _): WithRejection<Path<PluginInstanceId>, ApiError>,
     WithRejection(Json(data), _): WithRejection<Json<RpcRequest>, ApiError>,
-) -> Result<RpcResponseBody<Value>, RpcHttpError> {
-    let data = service
-        .execute_rpc(&principal, instance_id, data.into())
-        .await?;
-
-    Ok(RpcResponseBody(data))
+) -> Result<Json<RpcResponse>, RpcHttpError> {
+    match service
+        .execute_rpc(&principal, instance_id, data, idempotency_key)
+        .await
+    {
+        Ok(data) => Ok(Json(RpcResponse::Ok { data })),
+        Err(PluginServiceError::PluginError(error)) => Ok(Json(RpcResponse::Error { error })),
+        Err(error) => Err(error.into()),
+    }
 }
 
 struct RpcHttpError(PluginServiceError);
@@ -358,22 +339,8 @@ impl From<PluginServiceError> for RpcHttpError {
 impl IntoResponse for RpcHttpError {
     fn into_response(self) -> Response {
         match self.0 {
-            PluginServiceError::PluginError(status) => {
-                let mut response =
-                    (StatusCode::OK, Json(status.details.unwrap_or(Value::Null))).into_response();
-
-                response.headers_mut().insert(
-                    HeaderName::from_static(RPC_STATUS_HEADER),
-                    HeaderValue::from(u16::from(status.code as u8)),
-                );
-
-                if let Ok(message) = HeaderValue::from_str(&status.message) {
-                    response
-                        .headers_mut()
-                        .insert(HeaderName::from_static(RPC_MESSAGE_HEADER), message);
-                }
-
-                response
+            PluginServiceError::PluginError(error) => {
+                (StatusCode::OK, Json(RpcResponse::Error { error })).into_response()
             }
             PluginServiceError::PluginInstanceNotFound => {
                 ApiError::new(StatusCode::BAD_REQUEST, "Plugin instance not found").into_response()

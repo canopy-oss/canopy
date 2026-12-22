@@ -102,9 +102,9 @@ impl From<PluginServiceError> for McpToolError {
                 Self::tool(RpcCode::NotFound, error.to_string())
             }
             PluginServiceError::MissingServerModule => {
-                Self::tool(RpcCode::FailedPrecondition, error.to_string())
+                Self::tool(RpcCode::Conflict, error.to_string())
             }
-            PluginServiceError::Timeout => Self::tool(RpcCode::DeadlineExceeded, error.to_string()),
+            PluginServiceError::Timeout => Self::tool(RpcCode::Internal, error.to_string()),
             PluginServiceError::PayloadTooLarge => {
                 Self::Protocol(McpError::invalid_params(error.to_string(), None))
             }
@@ -139,7 +139,7 @@ impl From<AcpServiceError> for McpToolError {
             AcpServiceError::InvalidAgentTransport(_) => {
                 Self::tool(RpcCode::InvalidArgument, error.to_string())
             }
-            AcpServiceError::Conflict => Self::tool(RpcCode::FailedPrecondition, error.to_string()),
+            AcpServiceError::Conflict => Self::tool(RpcCode::Conflict, error.to_string()),
             AcpServiceError::Transport(error) => {
                 tracing::warn!(%error, "MCP ACP transport error");
 

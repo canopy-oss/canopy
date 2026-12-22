@@ -419,7 +419,7 @@ pub enum CliError {
     #[error(transparent)]
     Client(#[from] ClientError),
     #[error(transparent)]
-    PluginRpc(#[from] canopy_protocol::rpc::RpcError),
+    PluginRpc(#[from] canopy_client::api_types::PluginStatus),
     #[error(transparent)]
     Build(#[from] PluginBuildError),
     #[error(transparent)]
@@ -862,12 +862,19 @@ pub async fn run(
                 },
         } => {
             let client = connect()?;
-            let request = canopy_client::RpcRequest::new(function, data);
-            let result = client.invoke_rpc(instance_id.into(), request).await?;
+            let idempotency_key = canopy_client::IdempotencyKey::generate().into();
+            let request = canopy_client::api_types::RpcRequest { function, data };
+
+            let data = client
+                .api()
+                .invoke_plugin(&instance_id, &idempotency_key, &request)
+                .await?
+                .into_inner()
+                .into_result()?;
 
             println!(
                 "{}",
-                serde_json::to_string_pretty(&result).expect("RPC response serializes to JSON")
+                serde_json::to_string_pretty(&data).expect("RPC response serializes to JSON")
             );
         }
         Command::Plugin {

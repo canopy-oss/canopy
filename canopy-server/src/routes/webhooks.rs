@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -13,8 +13,12 @@ use canopy_protocol::{
     chrono::{DateTime, Utc},
     rpc::RpcCode,
 };
-use canopy_services::webhook::{
-    CreateWebhook, IssuedWebhook, WebhookName, WebhookService, WebhookServiceError, WebhookSummary,
+use canopy_services::{
+    rpc::IdempotencyKey,
+    webhook::{
+        CreateWebhook, IssuedWebhook, WebhookName, WebhookService, WebhookServiceError,
+        WebhookSummary,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +28,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::{
     ApiError, ErrorResponse,
     extractors::{
+        idempotency::{WebhookIdempotencyKey, extract_slack_event_id},
         session::{ApiAdminRead, ApiAdminWrite, ApiPrincipal},
         webhook::WebhookRequest,
     },
@@ -316,9 +321,15 @@ async fn delete_service_account_webhook(
 
 async fn trigger_webhook(
     State(service): State<Arc<WebhookService>>,
+    headers: HeaderMap,
+    WebhookIdempotencyKey(idempotency_key): WebhookIdempotencyKey,
     request: WebhookRequest,
 ) -> Result<Json<Value>, TriggerHttpError> {
-    let response = service.invoke(&request.token, request.payload).await?;
+    let key = idempotency_key
+        .or_else(|| extract_slack_event_id(&headers, &request.payload))
+        .unwrap_or_else(IdempotencyKey::generate);
+
+    let response = service.invoke(&request.token, request.payload, key).await?;
 
     Ok(Json(response))
 }
@@ -333,21 +344,12 @@ impl From<WebhookServiceError> for TriggerHttpError {
 
 fn rpc_code_to_http_status(code: RpcCode) -> StatusCode {
     match code {
-        RpcCode::InvalidArgument | RpcCode::OutOfRange => StatusCode::BAD_REQUEST,
-        RpcCode::Unauthenticated => StatusCode::UNAUTHORIZED,
+        RpcCode::InvalidArgument => StatusCode::BAD_REQUEST,
         RpcCode::PermissionDenied => StatusCode::FORBIDDEN,
         RpcCode::NotFound => StatusCode::NOT_FOUND,
-        RpcCode::AlreadyExists | RpcCode::Aborted => StatusCode::CONFLICT,
-        RpcCode::FailedPrecondition => StatusCode::PRECONDITION_FAILED,
-        RpcCode::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
+        RpcCode::Conflict => StatusCode::CONFLICT,
         RpcCode::Unimplemented => StatusCode::NOT_IMPLEMENTED,
-        RpcCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-        RpcCode::DeadlineExceeded => StatusCode::GATEWAY_TIMEOUT,
-        RpcCode::Ok
-        | RpcCode::Cancelled
-        | RpcCode::Unknown
-        | RpcCode::Internal
-        | RpcCode::DataLoss => StatusCode::INTERNAL_SERVER_ERROR,
+        RpcCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 

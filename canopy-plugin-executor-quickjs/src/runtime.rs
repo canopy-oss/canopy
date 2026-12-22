@@ -93,8 +93,8 @@ fn wire_object_cursor(cursor: ObjectCursor) -> ObjectCursorWire {
 }
 
 fn parse_object_query(query: ObjectQueryRequest) -> Result<Query, String> {
-    let limit = NonZeroU16::new(query.limit)
-        .ok_or_else(|| "query limit must be positive".to_owned())?;
+    let limit =
+        NonZeroU16::new(query.limit).ok_or_else(|| "query limit must be positive".to_owned())?;
 
     let direction = match query.direction.unwrap_or_default() {
         QueryDirection::Asc => Direction::Asc,
@@ -632,8 +632,8 @@ pub(crate) fn build_runtime_object<'js>(
                     async move {
                         let js: NewAgentSessionRequest = parse_arg(&ctx, raw)?;
 
-                        let session = parse_new_agent_session(js)
-                            .map_err(|err| runtime_err(&ctx, err))?;
+                        let session =
+                            parse_new_agent_session(js).map_err(|err| runtime_err(&ctx, err))?;
 
                         let session_id = rt
                             .create_agent_session(session)

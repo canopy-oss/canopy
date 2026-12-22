@@ -5,6 +5,7 @@ use canopy_server_repositories::{
     acp_session::{
         AcpSession, AcpSessionRepositoryError, NewAcpSession, NewAcpSessionSubscription,
     },
+    idempotency::{IdempotencyResponse, IdempotencyScope},
     plugin::*,
     tenant::TenantId,
     users::{User, UserId, UserRepositoryError},
@@ -338,6 +339,17 @@ impl PluginRepositoryTransaction for SeaOrmPluginTransaction {
                     PluginRepositoryError::EngineError(error)
                 }
             })
+    }
+
+    async fn complete_idempotency_key(
+        &mut self,
+        scope: &IdempotencyScope,
+        lease_token: uuid::Uuid,
+        response: IdempotencyResponse,
+    ) -> Result<bool, PluginRepositoryError> {
+        crate::idempotency::queries::complete(&self.tx, scope, lease_token, response)
+            .await
+            .map_err(crate::idempotency::queries::map_to_plugin_error)
     }
 
     async fn commit(self: Box<Self>) -> Result<(), PluginRepositoryError> {

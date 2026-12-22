@@ -90,6 +90,11 @@ fn generate_canopy_api_trait(file: &syn::File) -> Result<Vec<syn::Item>, syn::Er
                             *pat_type.ty =
                                 syn::parse_quote!(::std::option::Option<::std::string::String>);
                             call_args.push(quote! { #ident.as_deref() });
+                        } else if let Some(inner) = option_ref_inner(&pat_type.ty) {
+                            let mut owned = inner.clone();
+                            strip_lifetimes(&mut owned);
+                            *pat_type.ty = syn::parse_quote!(::std::option::Option<#owned>);
+                            call_args.push(quote! { #ident.as_ref() });
                         } else {
                             strip_lifetimes(&mut pat_type.ty);
                             call_args.push(quote! { #ident });
@@ -145,32 +150,31 @@ fn is_client_type(ty: &syn::Type) -> bool {
 }
 
 fn is_option_str_ref(ty: &syn::Type) -> bool {
+    option_ref_inner(ty).is_some_and(
+        |inner| matches!(inner, syn::Type::Path(inner_path) if inner_path.path.is_ident("str")),
+    )
+}
+
+fn option_ref_inner(ty: &syn::Type) -> Option<&syn::Type> {
     let syn::Type::Path(type_path) = ty else {
-        return false;
+        return None;
     };
 
-    let Some(segment) = type_path.path.segments.last() else {
-        return false;
-    };
+    let segment = type_path.path.segments.last()?;
 
     if segment.ident != "Option" {
-        return false;
+        return None;
     }
 
     let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
-        return false;
+        return None;
     };
 
-    let Some(syn::GenericArgument::Type(syn::Type::Reference(reference))) = args.args.first()
-    else {
-        return false;
+    let syn::GenericArgument::Type(syn::Type::Reference(reference)) = args.args.first()? else {
+        return None;
     };
 
-    let syn::Type::Path(inner_path) = reference.elem.as_ref() else {
-        return false;
-    };
-
-    inner_path.path.is_ident("str")
+    Some(reference.elem.as_ref())
 }
 
 fn strip_lifetimes(ty: &mut syn::Type) {

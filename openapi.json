@@ -1996,6 +1996,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Client-generated idempotency key for safe retries",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/IdempotencyKey"
+            }
           }
         ],
         "requestBody": {
@@ -2010,26 +2019,12 @@
         },
         "responses": {
           "200": {
-            "description": "Plugin function response",
-            "headers": {
-              "x-rpc-message": {
-                "schema": {
-                  "type": "string"
-                },
-                "description": "Human-readable error message when x-rpc-status is non-zero"
-              },
-              "x-rpc-status": {
-                "schema": {
-                  "type": "integer",
-                  "format": "int32",
-                  "minimum": 0
-                },
-                "description": "Numeric RPC status code (0 for success, 1-16 for plugin errors)"
-              }
-            },
+            "description": "Plugin invocation result or application error",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/RpcResponse"
+                }
               }
             }
           },
@@ -4266,6 +4261,12 @@
           }
         }
       },
+      "IdempotencyKey": {
+        "type": "string",
+        "maxLength": 255,
+        "minLength": 1,
+        "pattern": "^[!-~]+$"
+      },
       "JsonNumber": {
         "type": "number"
       },
@@ -4380,10 +4381,39 @@
           }
         }
       },
+      "PluginStatus": {
+        "type": "object",
+        "description": "Application-level error returned by a plugin invocation.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/RpcCode"
+          },
+          "details": {},
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "RpcCode": {
+        "type": "string",
+        "description": "Canopy plugin application-level RPC error codes.",
+        "enum": [
+          "invalid_argument",
+          "not_found",
+          "conflict",
+          "permission_denied",
+          "unimplemented",
+          "internal"
+        ]
+      },
       "RpcRequest": {
         "type": "object",
+        "description": "Plugin RPC invocation payload carrying the target function name and JSON arguments.",
         "required": [
-          "request_id",
           "function",
           "data"
         ],
@@ -4391,13 +4421,48 @@
           "data": {},
           "function": {
             "type": "string"
-          },
-          "request_id": {
-            "type": "string",
-            "format": "uuid"
           }
         },
         "additionalProperties": false
+      },
+      "RpcResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "status"
+            ],
+            "properties": {
+              "data": {},
+              "status": {
+                "type": "string",
+                "enum": [
+                  "ok"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error",
+              "status"
+            ],
+            "properties": {
+              "error": {
+                "$ref": "#/components/schemas/PluginStatus"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "error"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Envelope returned for every completed plugin RPC invocation."
       },
       "SaveGroupRequest": {
         "type": "object",

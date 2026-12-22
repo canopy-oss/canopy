@@ -5,7 +5,7 @@ use canopy_services::{
     acp::{AcpEventSubscription, AcpService},
     authn::AuthenticatedPrincipal as CanopyPrincipal,
     bootstrap::BootstrapService,
-    rpc::{PluginInstanceId, PluginService},
+    rpc::{IdempotencyKey, PluginInstanceId, PluginService},
 };
 use rmcp::{
     ErrorData as McpError, ServerHandler,
@@ -22,7 +22,6 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
-use uuid::Uuid;
 
 use crate::{PrincipalExtractor, error::json_result};
 
@@ -211,14 +210,18 @@ impl CanopyMcpServer {
         Parameters(args): Parameters<InvokePluginArgs>,
     ) -> Result<CallToolResult, McpError> {
         let rpc_request = RpcRequest {
-            request_id: Uuid::new_v4(),
             function: args.method,
             data: serde_json::Value::Object(args.args.unwrap_or_default()),
         };
 
         let result = self
             .rpc
-            .execute_rpc(&principal, args.instance_id, rpc_request)
+            .execute_rpc(
+                &principal,
+                args.instance_id,
+                rpc_request,
+                IdempotencyKey::generate(),
+            )
             .await;
 
         json_result(result)

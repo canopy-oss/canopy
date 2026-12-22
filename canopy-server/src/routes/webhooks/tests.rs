@@ -350,7 +350,7 @@ async fn trigger_endpoint_accepts_json_and_empty_body_and_maps_errors() {
 
     let mut plugins = MockWebhookPluginInvoker::new();
 
-    plugins.expect_execute_rpc().returning(|_, _, request| {
+    plugins.expect_execute_rpc().returning(|_, _, request, _| {
         if request.data == json!({}) {
             return Err(PluginServiceError::PluginError(PluginStatus::new(
                 RpcCode::InvalidArgument,

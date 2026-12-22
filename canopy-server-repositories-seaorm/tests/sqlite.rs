@@ -396,3 +396,10 @@ async fn acp_sessions_atomic_claim_and_isolation() {
 
     common::suite::acp_sessions_atomic_claim_and_isolation(&db).await;
 }
+
+#[tokio::test]
+async fn rpc_idempotency_keys_lifecycle_and_isolation() {
+    let db = sqlite_db().await;
+
+    common::suite::rpc_idempotency_keys_lifecycle_and_isolation(&db).await;
+}

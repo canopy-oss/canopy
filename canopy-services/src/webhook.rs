@@ -20,7 +20,7 @@ use crate::{
         oauth::PublicOrigin,
     },
     authz::{AuthorizationError, AuthorizationService},
-    rpc::{DescribedPluginInstance, PluginService, PluginServiceError},
+    rpc::{DescribedPluginInstance, IdempotencyKey, PluginService, PluginServiceError},
     token::{SecretToken, TokenFactory},
 };
 
@@ -265,6 +265,7 @@ pub trait WebhookPluginInvoker: Send + Sync {
         principal: &AuthenticatedPrincipal,
         instance_id: PluginInstanceId,
         request: RpcRequest,
+        idempotency_key: IdempotencyKey,
     ) -> Result<Value, PluginServiceError>;
 }
 
@@ -283,8 +284,9 @@ impl WebhookPluginInvoker for PluginService {
         principal: &AuthenticatedPrincipal,
         instance_id: PluginInstanceId,
         request: RpcRequest,
+        idempotency_key: IdempotencyKey,
     ) -> Result<Value, PluginServiceError> {
-        PluginService::execute_rpc(self, principal, instance_id, request).await
+        PluginService::execute_rpc(self, principal, instance_id, request, idempotency_key).await
     }
 }
 
@@ -451,6 +453,7 @@ impl WebhookService {
         &self,
         token: &WebhookToken,
         payload: Value,
+        idempotency_key: IdempotencyKey,
     ) -> Result<Value, WebhookServiceError> {
         let raw_token = token.as_str();
 
@@ -486,14 +489,18 @@ impl WebhookService {
             AuthenticatedPrincipal::webhook(webhook.tenant_id, webhook.user_id, webhook.id);
 
         let request = RpcRequest {
-            request_id: Uuid::now_v7(),
             function: webhook.function,
             data: payload,
         };
 
         let result = self
             .plugins
-            .execute_rpc(&principal, webhook.plugin_instance_id, request)
+            .execute_rpc(
+                &principal,
+                webhook.plugin_instance_id,
+                request,
+                idempotency_key,
+            )
             .await;
 
         if matches!(result, Err(PluginServiceError::PluginInstanceNotFound)) {

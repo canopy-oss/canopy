@@ -7,74 +7,77 @@ pub use schema::{
     PluginApiManifest, SchemaType,
 };
 
+use std::{fmt, str::FromStr};
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use uuid::Uuid;
 
-/// HTTP header carrying the numeric gRPC-style RPC status code (`0..=16`).
-pub const RPC_STATUS_HEADER: &str = "x-rpc-status";
-
-/// HTTP header carrying the human-readable RPC status message on plugin errors.
-pub const RPC_MESSAGE_HEADER: &str = "x-rpc-message";
-
-/// Standard gRPC status codes (`0..=16`).
+/// Canopy plugin application-level RPC error codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
-#[repr(u8)]
 pub enum RpcCode {
-    Ok = 0,
-    Cancelled = 1,
-    Unknown = 2,
-    InvalidArgument = 3,
-    DeadlineExceeded = 4,
-    NotFound = 5,
-    AlreadyExists = 6,
-    PermissionDenied = 7,
-    ResourceExhausted = 8,
-    FailedPrecondition = 9,
-    Aborted = 10,
-    OutOfRange = 11,
-    Unimplemented = 12,
-    Internal = 13,
-    Unavailable = 14,
-    DataLoss = 15,
-    Unauthenticated = 16,
+    InvalidArgument,
+    NotFound,
+    Conflict,
+    PermissionDenied,
+    Unimplemented,
+    Internal,
 }
 
-impl TryFrom<u8> for RpcCode {
-    type Error = u8;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::Ok),
-            1 => Ok(Self::Cancelled),
-            2 => Ok(Self::Unknown),
-            3 => Ok(Self::InvalidArgument),
-            4 => Ok(Self::DeadlineExceeded),
-            5 => Ok(Self::NotFound),
-            6 => Ok(Self::AlreadyExists),
-            7 => Ok(Self::PermissionDenied),
-            8 => Ok(Self::ResourceExhausted),
-            9 => Ok(Self::FailedPrecondition),
-            10 => Ok(Self::Aborted),
-            11 => Ok(Self::OutOfRange),
-            12 => Ok(Self::Unimplemented),
-            13 => Ok(Self::Internal),
-            14 => Ok(Self::Unavailable),
-            15 => Ok(Self::DataLoss),
-            16 => Ok(Self::Unauthenticated),
-            other => Err(other),
+impl RpcCode {
+    /// Returns the canonical `snake_case` wire name for this error code.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidArgument => "invalid_argument",
+            Self::NotFound => "not_found",
+            Self::Conflict => "conflict",
+            Self::PermissionDenied => "permission_denied",
+            Self::Unimplemented => "unimplemented",
+            Self::Internal => "internal",
         }
+    }
+}
+
+impl fmt::Display for RpcCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl TryFrom<&str> for RpcCode {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "invalid_argument" => Ok(Self::InvalidArgument),
+            "not_found" => Ok(Self::NotFound),
+            "conflict" => Ok(Self::Conflict),
+            "permission_denied" => Ok(Self::PermissionDenied),
+            "unimplemented" => Ok(Self::Unimplemented),
+            "internal" => Ok(Self::Internal),
+            other => Err(other.to_owned()),
+        }
+    }
+}
+
+impl FromStr for RpcCode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s)
     }
 }
 
 /// Application-level error returned by a plugin invocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[error("{message}")]
 pub struct PluginStatus {
     pub code: RpcCode,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub details: Option<Value>,
 }
 
@@ -151,10 +154,11 @@ impl<E> From<serde_json::Error> for RpcError<E> {
     }
 }
 
-/// Envelope used by transports that multiplex requests over a message channel.
+/// Plugin RPC invocation payload carrying the target function name and JSON arguments.
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
 pub struct RpcRequest {
-    pub request_id: Uuid,
     pub function: String,
     pub data: Value,
 }
@@ -164,14 +168,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rpc_code_round_trips_valid_u8_values() {
-        for raw in 0u8..=16 {
-            let code = RpcCode::try_from(raw).unwrap();
+    fn rpc_code_round_trips_valid_string_values() {
+        for code in [
+            RpcCode::InvalidArgument,
+            RpcCode::NotFound,
+            RpcCode::Conflict,
+            RpcCode::PermissionDenied,
+            RpcCode::Unimplemented,
+            RpcCode::Internal,
+        ] {
+            let parsed: RpcCode = code.as_str().parse().unwrap();
 
-            assert_eq!(code as u8, raw);
+            assert_eq!(parsed, code);
         }
 
-        assert_eq!(RpcCode::try_from(17), Err(17));
+        assert_eq!(
+            RpcCode::try_from("unknown_code"),
+            Err("unknown_code".into())
+        );
     }
 
     #[test]

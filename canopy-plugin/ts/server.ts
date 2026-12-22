@@ -454,7 +454,7 @@ export interface RpcContext<Config = Record<string, unknown>> {
   emitEvent(name: string, payload: unknown, access?: AccessPolicyWire): void;
 }
 
-/** Application-level RPC error mapped to gRPC status codes by the QuickJS executor. */
+/** Application-level RPC error returned by plugin server handlers. */
 export class CanopyError {
   constructor(
     public readonly code: RpcCodeValue,
@@ -470,8 +470,8 @@ export class CanopyError {
     return new CanopyError(RpcCode.NotFound, message, details);
   }
 
-  static alreadyExists(message: string, details?: unknown) {
-    return new CanopyError(RpcCode.AlreadyExists, message, details);
+  static conflict(message: string, details?: unknown) {
+    return new CanopyError(RpcCode.Conflict, message, details);
   }
 
   static permissionDenied(message: string, details?: unknown) {
@@ -480,6 +480,10 @@ export class CanopyError {
 
   static unimplemented(message: string, details?: unknown) {
     return new CanopyError(RpcCode.Unimplemented, message, details);
+  }
+
+  static internal(message: string, details?: unknown) {
+    return new CanopyError(RpcCode.Internal, message, details);
   }
 }
 
