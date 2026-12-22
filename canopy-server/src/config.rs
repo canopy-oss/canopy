@@ -117,6 +117,7 @@ impl Default for Cache {
 pub struct Rpc {
     pub manifest_cache_capacity: NonZeroUsize,
     pub invocation_timeout_seconds: NonZeroU64,
+    pub idempotency_ttl_seconds: NonZeroU64,
     pub max_module_bytes: NonZeroU64,
     pub max_payload_bytes: NonZeroUsize,
     pub max_memory_bytes: NonZeroUsize,
@@ -132,6 +133,7 @@ impl Default for Rpc {
             manifest_cache_capacity: service.manifest_cache_capacity,
             invocation_timeout_seconds: NonZeroU64::new(executor.invocation_timeout.as_secs())
                 .unwrap(),
+            idempotency_ttl_seconds: NonZeroU64::new(service.idempotency.ttl.as_secs()).unwrap(),
             max_module_bytes: NonZeroU64::new(executor.max_module_bytes).unwrap(),
             max_payload_bytes: NonZeroUsize::new(service.max_payload_bytes).unwrap(),
             max_memory_bytes: NonZeroUsize::new(executor.max_memory_bytes).unwrap(),
@@ -145,6 +147,12 @@ impl From<&Rpc> for canopy_services::rpc::PluginServiceConfig {
         Self {
             manifest_cache_capacity: rpc.manifest_cache_capacity,
             max_payload_bytes: rpc.max_payload_bytes.get(),
+            idempotency: canopy_services::idempotency::IdempotencyConfig {
+                ttl: Duration::from_secs(rpc.idempotency_ttl_seconds.get()),
+                lease_duration: Duration::from_secs(
+                    rpc.invocation_timeout_seconds.get().saturating_add(30),
+                ),
+            },
         }
     }
 }
@@ -393,12 +401,17 @@ mod tests {
             canopy_plugin_executor_quickjs::QuickJsExecutorConfig::from(&default_config.rpc);
 
         assert_eq!(rpc_config.manifest_cache_capacity.get(), 256);
+        assert_eq!(rpc_config.idempotency.ttl, Duration::from_secs(86_400));
+        assert_eq!(
+            rpc_config.idempotency.lease_duration,
+            Duration::from_secs(35)
+        );
         assert_eq!(executor_config.invocation_timeout, Duration::from_secs(5));
 
         std::fs::write(
             &path,
             format!(
-                "{base}\n[rpc]\nmanifest_cache_capacity = 512\ninvocation_timeout_seconds = 10\n"
+                "{base}\n[rpc]\nmanifest_cache_capacity = 512\ninvocation_timeout_seconds = 10\nidempotency_ttl_seconds = 3600\n"
             ),
         )
         .unwrap();
@@ -409,6 +422,11 @@ mod tests {
             canopy_plugin_executor_quickjs::QuickJsExecutorConfig::from(&custom_config.rpc);
 
         assert_eq!(custom_rpc.manifest_cache_capacity.get(), 512);
+        assert_eq!(custom_rpc.idempotency.ttl, Duration::from_secs(3600));
+        assert_eq!(
+            custom_rpc.idempotency.lease_duration,
+            Duration::from_secs(40)
+        );
         assert_eq!(custom_executor.invocation_timeout, Duration::from_secs(10));
 
         std::fs::write(

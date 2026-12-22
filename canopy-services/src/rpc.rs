@@ -8,9 +8,11 @@ use canopy_protocol::{
 };
 use canopy_server_event_bus::{Event, EventBus, EventBusMessage, EventSource};
 use canopy_server_repositories::{
+    idempotency::{IdempotencyRepository, IdempotencyResponse, IdempotencyScope},
     plugin::{
         AccessScope, ChildPage, ChildQuery, CompositeKey, NewPluginInstance, Object, ObjectPage,
-        PluginInstance, PluginPolicy, PluginRepository, PluginRepositoryError, Put, Query,
+        PluginInstance, PluginPolicy, PluginRepository, PluginRepositoryError,
+        PluginRepositoryTransaction, Put, Query,
     },
     tenant::TenantId,
     users::{UserId, UserRepository, UserRepositoryError},
@@ -20,6 +22,10 @@ use moka::future::Cache as MokaCache;
 use crate::{
     acp::{AcpEventProcessor, NewAgentSession},
     authz::{AccessRequirement, AuthorizationError, AuthorizationService},
+    idempotency::{
+        ExecutedWork, IdempotencyConfig, IdempotentExecutionError, IdempotentOutcome,
+        IdempotentRequest, WorkError,
+    },
 };
 
 pub use canopy_server_repositories::{
@@ -32,7 +38,7 @@ mod runtime;
 mod validation;
 
 pub use idempotency_key::IdempotencyKey;
-use runtime::TransactionalPluginRuntime;
+use runtime::{PendingAgentSession, TransactionalPluginRuntime};
 use validation::ValidatePayload;
 
 const DEFAULT_MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
@@ -63,6 +69,7 @@ impl<T> PluginData<T> {
 pub struct PluginServiceConfig {
     pub manifest_cache_capacity: NonZeroUsize,
     pub max_payload_bytes: usize,
+    pub idempotency: IdempotencyConfig,
 }
 
 impl PluginServiceConfig {
@@ -81,6 +88,14 @@ impl PluginServiceConfig {
             ..self
         }
     }
+
+    #[must_use]
+    pub fn with_idempotency(self, idempotency: IdempotencyConfig) -> Self {
+        Self {
+            idempotency,
+            ..self
+        }
+    }
 }
 
 impl Default for PluginServiceConfig {
@@ -88,6 +103,7 @@ impl Default for PluginServiceConfig {
         Self {
             manifest_cache_capacity: DEFAULT_MANIFEST_CACHE_CAPACITY,
             max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            idempotency: IdempotencyConfig::default(),
         }
     }
 }
@@ -207,6 +223,10 @@ pub enum PluginServiceError {
     MissingServerModule,
     #[error("RPC payload exceeds maximum allowed size")]
     PayloadTooLarge,
+    #[error("a request with this idempotency key is already in progress")]
+    IdempotencyConflict,
+    #[error("idempotency key was already used with a different request payload")]
+    IdempotencyKeyMismatch,
     #[error(transparent)]
     PluginError(#[from] PluginStatus),
     #[error("internal engine error: {0}")]
@@ -223,12 +243,25 @@ impl PluginServiceError {
             Self::PluginInstanceNotFound => Self::PluginInstanceNotFound,
             Self::MissingServerModule => Self::MissingServerModule,
             Self::PayloadTooLarge => Self::PayloadTooLarge,
+            Self::IdempotencyConflict => Self::IdempotencyConflict,
+            Self::IdempotencyKeyMismatch => Self::IdempotencyKeyMismatch,
             Self::PluginError(status) => Self::PluginError(status.clone()),
             Self::InternalEngineError(error) => {
                 Self::InternalEngineError(anyhow::anyhow!("{error}"))
             }
             Self::PluginFault(error) => Self::PluginFault(anyhow::anyhow!("{error}")),
             Self::Timeout => Self::Timeout,
+        }
+    }
+}
+
+impl From<IdempotentExecutionError<PluginServiceError>> for PluginServiceError {
+    fn from(value: IdempotentExecutionError<PluginServiceError>) -> Self {
+        match value {
+            IdempotentExecutionError::Conflict => Self::IdempotencyConflict,
+            IdempotentExecutionError::PayloadMismatch => Self::IdempotencyKeyMismatch,
+            IdempotentExecutionError::Storage(error) => Self::InternalEngineError(error),
+            IdempotentExecutionError::Work(error) => error,
         }
     }
 }
@@ -303,8 +336,57 @@ pub trait PluginExecutor: Send + Sync {
     ) -> Result<InvocationOutput, PluginExecutorError>;
 }
 
+struct PostCommitWork {
+    pending_sessions: Vec<PendingAgentSession>,
+    emitted_events: Vec<EmittedPluginEvent>,
+    instance_policy: Option<PluginPolicy>,
+}
+
+struct TransactionalInvocation {
+    transaction: Box<dyn PluginRepositoryTransaction>,
+    response: serde_json::Value,
+    post_commit: PostCommitWork,
+}
+
+impl From<TransactionalInvocation>
+    for ExecutedWork<Box<dyn PluginRepositoryTransaction>, PostCommitWork>
+{
+    fn from(value: TransactionalInvocation) -> Self {
+        Self {
+            transaction: value.transaction,
+            response: value.response,
+            post_commit: value.post_commit,
+        }
+    }
+}
+
+impl From<PluginServiceError>
+    for WorkError<Box<dyn PluginRepositoryTransaction>, PluginServiceError>
+{
+    fn from(error: PluginServiceError) -> Self {
+        match error {
+            PluginServiceError::PluginError(status) => match serde_json::to_value(&status) {
+                Ok(response) => Self::Cached {
+                    transaction: None,
+                    response,
+                    error: PluginServiceError::PluginError(status),
+                },
+                Err(serialize_error) => Self::Retryable {
+                    transaction: None,
+                    error: PluginServiceError::InternalEngineError(serialize_error.into()),
+                },
+            },
+            other => Self::Retryable {
+                transaction: None,
+                error: other,
+            },
+        }
+    }
+}
+
 pub struct PluginService {
     plugins: Arc<dyn PluginRepository>,
+    idempotency: Arc<dyn IdempotencyRepository>,
     users: Arc<dyn UserRepository>,
     authorization: Arc<AuthorizationService>,
     events: Arc<dyn EventBus>,
@@ -315,8 +397,10 @@ pub struct PluginService {
 }
 
 impl PluginService {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         plugins: Arc<dyn PluginRepository>,
+        idempotency: Arc<dyn IdempotencyRepository>,
         users: Arc<dyn UserRepository>,
         authorization: Arc<AuthorizationService>,
         events: Arc<dyn EventBus>,
@@ -328,6 +412,7 @@ impl PluginService {
 
         Self {
             plugins,
+            idempotency,
             users,
             authorization,
             events,
@@ -381,7 +466,7 @@ impl PluginService {
         principal: &crate::authn::AuthenticatedPrincipal,
         instance_id: PluginInstanceId,
         request: RpcRequest,
-        _idempotency_key: IdempotencyKey,
+        idempotency_key: IdempotencyKey,
     ) -> Result<serde_json::Value, PluginServiceError> {
         let tenant_id = principal.tenant_id;
         let user_id = principal.user_id;
@@ -394,23 +479,19 @@ impl PluginService {
             .load_authorized_instance(principal, instance_id)
             .await?;
 
-        let mut transaction = self.plugins.begin_transaction(tenant_id, user_id).await?;
+        let scope = IdempotencyScope {
+            tenant_id,
+            user_id,
+            plugin_instance_id: instance_id,
+            key: idempotency_key.into(),
+        };
 
-        let path = transaction
-            .access(instance_id, AccessScope::Ancestors)
-            .await?;
-
-        if AuthorizationService::evaluate_access(&path, AccessScope::Ancestors).is_err() {
-            if let Err(rollback_error) = transaction.rollback().await {
-                tracing::warn!(%rollback_error, "failed to roll back unauthorized plugin transaction");
-            }
-
-            return Err(PluginServiceError::PluginInstanceNotFound);
-        }
-
-        let runtime = Arc::new(TransactionalPluginRuntime::new(instance.id, transaction));
-
-        let runtime_port: Arc<dyn CanopyPluginRuntime> = runtime.clone();
+        let idempotent = IdempotentRequest::new(
+            self.idempotency.as_ref(),
+            &scope,
+            &request,
+            self.config.idempotency,
+        );
 
         let invocation = PluginInvocation {
             tenant_id,
@@ -419,6 +500,66 @@ impl PluginService {
             function: request.function,
             args,
         };
+
+        match idempotent
+            .run(|| async {
+                self.invoke_transactional(invocation)
+                    .await
+                    .map(Into::into)
+                    .map_err(Into::into)
+            })
+            .await?
+        {
+            IdempotentOutcome::Replayed(IdempotencyResponse::Ok(data)) => Ok(data),
+            IdempotentOutcome::Replayed(IdempotencyResponse::Error(value)) => {
+                let status = serde_json::from_value(value)
+                    .map_err(|error| PluginServiceError::InternalEngineError(error.into()))?;
+
+                Err(PluginServiceError::PluginError(status))
+            }
+            IdempotentOutcome::Executed {
+                response,
+                post_commit,
+            } => {
+                self.dispatch_post_commit(tenant_id, user_id, instance_id, post_commit)
+                    .await;
+
+                Ok(response)
+            }
+        }
+    }
+
+    async fn invoke_transactional(
+        &self,
+        invocation: PluginInvocation,
+    ) -> Result<TransactionalInvocation, PluginServiceError> {
+        let tenant_id = invocation.tenant_id;
+        let user_id = invocation.user_id;
+        let instance_id = invocation.instance.id;
+
+        let mut transaction = self.plugins.begin_transaction(tenant_id, user_id).await?;
+
+        let path = match transaction
+            .access(instance_id, AccessScope::Ancestors)
+            .await
+        {
+            Ok(path) => path,
+            Err(error) => {
+                rollback_plugin_transaction(transaction).await;
+
+                return Err(error.into());
+            }
+        };
+
+        if AuthorizationService::evaluate_access(&path, AccessScope::Ancestors).is_err() {
+            rollback_plugin_transaction(transaction).await;
+
+            return Err(PluginServiceError::PluginInstanceNotFound);
+        }
+
+        let runtime = Arc::new(TransactionalPluginRuntime::new(instance_id, transaction));
+
+        let runtime_port: Arc<dyn CanopyPluginRuntime> = runtime.clone();
 
         let outcome = self.executor.invoke(invocation, runtime_port).await;
 
@@ -446,9 +587,7 @@ impl PluginService {
                     match transaction.effective_policy(instance_id).await {
                         Ok(policy) => Some(policy),
                         Err(error) => {
-                            if let Err(rollback_error) = transaction.rollback().await {
-                                tracing::warn!(%rollback_error, "failed to roll back plugin transaction");
-                            }
+                            rollback_plugin_transaction(transaction).await;
 
                             return Err(error.into());
                         }
@@ -457,69 +596,81 @@ impl PluginService {
                     None
                 };
 
-                transaction.commit().await?;
-
-                for pending in pending_sessions {
-                    if let Err(error) = self
-                        .acp
-                        .start_session(
-                            tenant_id,
-                            pending.session_id,
-                            user_id,
-                            pending.prompt,
-                            pending.context,
-                        )
-                        .await
-                    {
-                        tracing::warn!(tenant_id = %tenant_id, %instance_id, %error, "acp session start was not dispatched");
-                    }
-                }
-
-                let source = EventSource::PluginInstance { instance_id };
-
-                for emitted in emitted_events {
-                    let access = match (&emitted.access, &instance_policy) {
-                        (PluginPolicy::Inherited, Some(policy)) => policy.clone(),
-                        _ => emitted.access,
-                    };
-
-                    let published = EventBusMessage {
-                        event: Event {
-                            name: emitted.name.clone(),
-                            source,
-                            payload: emitted.payload.clone(),
-                        },
-                        access: access.clone(),
-                    };
-
-                    if let Err(error) = self.events.publish(tenant_id, published).await {
-                        tracing::warn!(tenant_id = %tenant_id, ?source, %error, "plugin event was not published");
-                    }
-
-                    if let Err(error) = self
-                        .acp
-                        .on_plugin_event(
-                            tenant_id,
-                            instance_id,
-                            user_id,
-                            emitted.name,
-                            emitted.payload,
-                            access,
-                        )
-                        .await
-                    {
-                        tracing::warn!(tenant_id = %tenant_id, %instance_id, %error, "acp event delivery was not dispatched");
-                    }
-                }
-
-                Ok(data)
+                Ok(TransactionalInvocation {
+                    transaction,
+                    response: data,
+                    post_commit: PostCommitWork {
+                        pending_sessions,
+                        emitted_events,
+                        instance_policy,
+                    },
+                })
             }
             Err(error) => {
-                if let Err(rollback_error) = transaction.rollback().await {
-                    tracing::warn!(%rollback_error, "failed to roll back plugin transaction");
-                }
+                rollback_plugin_transaction(transaction).await;
 
                 Err(error)
+            }
+        }
+    }
+
+    async fn dispatch_post_commit(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        instance_id: PluginInstanceId,
+        post_commit: PostCommitWork,
+    ) {
+        for pending in post_commit.pending_sessions {
+            if let Err(error) = self
+                .acp
+                .start_session(
+                    tenant_id,
+                    pending.session_id,
+                    user_id,
+                    pending.prompt,
+                    pending.context,
+                )
+                .await
+            {
+                tracing::warn!(tenant_id = %tenant_id, %instance_id, %error, "acp session start was not dispatched");
+            }
+        }
+
+        let source = EventSource::PluginInstance { instance_id };
+
+        for emitted in post_commit.emitted_events {
+            let access = match (&emitted.access, &post_commit.instance_policy) {
+                (PluginPolicy::Inherited, Some(policy)) => policy.clone(),
+                _ => emitted.access,
+            };
+
+            let published = EventBusMessage {
+                event: Event {
+                    name: emitted.name.clone(),
+                    source,
+                    payload: emitted.payload.clone(),
+                },
+                access: access.clone(),
+            };
+
+            if let Err(error) = self.events.publish(tenant_id, published).await {
+                tracing::warn!(tenant_id = %tenant_id, ?source, %error, "plugin event was not published");
+            }
+
+            if let Err(error) = self
+                .acp
+                .on_plugin_event(
+                    tenant_id,
+                    instance_id,
+                    user_id,
+                    emitted.name,
+                    emitted.payload,
+                    access,
+                )
+                .await
+            {
+                tracing::warn!(tenant_id = %tenant_id, %instance_id, %error, "acp event delivery was not dispatched");
             }
         }
     }
@@ -537,6 +688,12 @@ impl PluginService {
             .get_instance(principal.tenant_id, instance_id)
             .await?
             .ok_or(PluginServiceError::PluginInstanceNotFound)
+    }
+}
+
+async fn rollback_plugin_transaction(transaction: Box<dyn PluginRepositoryTransaction>) {
+    if let Err(rollback_error) = transaction.rollback().await {
+        tracing::warn!(%rollback_error, "failed to roll back plugin transaction");
     }
 }
 

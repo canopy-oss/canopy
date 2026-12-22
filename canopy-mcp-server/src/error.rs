@@ -108,6 +108,12 @@ impl From<PluginServiceError> for McpToolError {
             PluginServiceError::PayloadTooLarge => {
                 Self::Protocol(McpError::invalid_params(error.to_string(), None))
             }
+            PluginServiceError::IdempotencyConflict => {
+                Self::tool(RpcCode::Conflict, error.to_string())
+            }
+            PluginServiceError::IdempotencyKeyMismatch => {
+                Self::tool(RpcCode::InvalidArgument, error.to_string())
+            }
             PluginServiceError::PluginError(status) => Self::from(status),
             PluginServiceError::PluginFault(error) => {
                 tracing::error!(%error, "MCP plugin fault");

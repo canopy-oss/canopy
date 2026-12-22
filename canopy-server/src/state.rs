@@ -11,9 +11,9 @@ use canopy_server_event_bus::{
     EventBus, InMemoryEventBusConfig, LocalEventBus, RedisEventBus, RedisEventBusConfig,
 };
 use canopy_server_repositories_seaorm::{
-    SeaOrmAcpSessionRepository, SeaOrmOAuthRepository, SeaOrmPendingLoginRepository,
-    SeaOrmPendingOAuthAuthorizationRepository, SeaOrmPluginRepository, SeaOrmTenantRepository,
-    SeaOrmUserRepository, SeaOrmWebhookRepository,
+    SeaOrmAcpSessionRepository, SeaOrmIdempotencyRepository, SeaOrmOAuthRepository,
+    SeaOrmPendingLoginRepository, SeaOrmPendingOAuthAuthorizationRepository,
+    SeaOrmPluginRepository, SeaOrmTenantRepository, SeaOrmUserRepository, SeaOrmWebhookRepository,
 };
 use canopy_services::{
     acp::{AcpDispatcher, AcpService, AcpServiceConfig, AgentTransportPolicy},
@@ -311,8 +311,11 @@ impl AppState {
             (&config.rpc).into(),
         ));
 
+        let idempotency_repository = Arc::new(SeaOrmIdempotencyRepository::new(db.clone()));
+
         let rpc = Arc::new(PluginRpcService::new(
             plugin_repository.clone(),
+            idempotency_repository,
             user_repository.clone(),
             authorization.clone(),
             events_bus.clone(),

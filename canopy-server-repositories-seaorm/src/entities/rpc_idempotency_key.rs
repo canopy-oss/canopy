@@ -14,8 +14,8 @@ pub enum Status {
 pub enum ResponseKind {
     #[sea_orm(string_value = "ok")]
     Ok,
-    #[sea_orm(string_value = "plugin_error")]
-    PluginError,
+    #[sea_orm(string_value = "error")]
+    Error,
 }
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
@@ -35,8 +35,6 @@ pub struct Model {
     pub locked_until: Option<DateTimeUtc>,
     pub response_kind: Option<ResponseKind>,
     pub response_body: Option<String>,
-    pub error_code: Option<String>,
-    pub error_message: Option<String>,
     pub created_at: DateTimeUtc,
     pub expires_at: DateTimeUtc,
 }

@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-pub use canopy_protocol::rpc::{PluginStatus, RpcCode};
 use canopy_protocol::{PluginInstanceId, TenantId, UserId};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -18,11 +17,11 @@ pub struct IdempotencyScope {
     pub key: IdempotencyKey,
 }
 
-/// Cached terminal RPC outcome stored on a completed idempotency record.
+/// Cached terminal outcome stored on a completed idempotency record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdempotencyResponse {
     Ok(Value),
-    PluginError(PluginStatus),
+    Error(Value),
 }
 
 /// Lifecycle state of a stored RPC idempotency record.

@@ -4,6 +4,7 @@ pub mod authz;
 pub mod bootstrap;
 pub mod events;
 pub mod health;
+pub mod idempotency;
 pub mod plugin_assets;
 pub mod rpc;
 pub mod tenant;

@@ -270,6 +270,7 @@ where
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
         (status = 403, description = "Insufficient scope", body = ErrorResponse),
+        (status = 409, description = "A request with this idempotency key is already in progress", body = ErrorResponse),
         (status = 413, description = "RPC payload is too large", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
         (status = 502, description = "Plugin execution failed", body = ErrorResponse),
@@ -303,6 +304,7 @@ async fn handle_describe(
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
         (status = 403, description = "Insufficient scope", body = ErrorResponse),
+        (status = 409, description = "A request with this idempotency key is already in progress", body = ErrorResponse),
         (status = 413, description = "RPC payload is too large", body = ErrorResponse),
         (status = 415, description = "Expected JSON", body = ErrorResponse),
         (status = 422, description = "Invalid request fields", body = ErrorResponse),
@@ -353,6 +355,16 @@ impl IntoResponse for RpcHttpError {
                 ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "RPC payload is too large")
                     .into_response()
             }
+            PluginServiceError::IdempotencyConflict => ApiError::new(
+                StatusCode::CONFLICT,
+                "A request with this idempotency key is already in progress",
+            )
+            .into_response(),
+            PluginServiceError::IdempotencyKeyMismatch => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Idempotency key was already used with a different request payload",
+            )
+            .into_response(),
             PluginServiceError::Timeout => {
                 ApiError::new(StatusCode::GATEWAY_TIMEOUT, "Plugin execution timed out")
                     .into_response()

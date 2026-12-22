@@ -2,7 +2,7 @@ use canopy_server_repositories::{
     idempotency::{
         ClaimIdempotencyKey, ClaimOutcome, IdempotencyKey, IdempotencyRecord,
         IdempotencyRepositoryError as Error, IdempotencyResponse, IdempotencyScope,
-        IdempotencyStatus, PluginStatus, RpcCode,
+        IdempotencyStatus,
     },
     plugin::PluginRepositoryError,
 };
@@ -44,38 +44,15 @@ impl TryFrom<Model> for IdempotencyRecord {
                     anyhow::anyhow!("completed idempotency key missing response_kind")
                 })?;
 
+                let raw = model.response_body.ok_or_else(|| {
+                    anyhow::anyhow!("completed idempotency key missing response_body")
+                })?;
+
+                let value = serde_json::from_str(&raw)?;
+
                 let response = match kind {
-                    ResponseKind::Ok => {
-                        let raw = model.response_body.ok_or_else(|| {
-                            anyhow::anyhow!("completed ok idempotency key missing response_body")
-                        })?;
-
-                        let value = serde_json::from_str(&raw)?;
-
-                        IdempotencyResponse::Ok(value)
-                    }
-                    ResponseKind::PluginError => {
-                        let raw_code = model.error_code.ok_or_else(|| {
-                            anyhow::anyhow!("completed plugin error missing error_code")
-                        })?;
-
-                        let code = RpcCode::try_from(raw_code.as_str()).map_err(|_| {
-                            anyhow::anyhow!("unknown stored rpc error code: {raw_code}")
-                        })?;
-
-                        let message = model.error_message.unwrap_or_default();
-
-                        let details = model
-                            .response_body
-                            .map(|raw| serde_json::from_str(&raw))
-                            .transpose()?;
-
-                        IdempotencyResponse::PluginError(PluginStatus {
-                            code,
-                            message,
-                            details,
-                        })
-                    }
+                    ResponseKind::Ok => IdempotencyResponse::Ok(value),
+                    ResponseKind::Error => IdempotencyResponse::Error(value),
                 };
 
                 IdempotencyStatus::Completed(response)
@@ -120,8 +97,6 @@ pub(crate) async fn claim(
         locked_until: Some(claim.locked_until),
         response_kind: None,
         response_body: None,
-        error_code: None,
-        error_message: None,
         created_at: claim.created_at,
         expires_at: claim.expires_at,
     };
@@ -177,28 +152,13 @@ pub(crate) async fn complete(
     lease_token: Uuid,
     response: IdempotencyResponse,
 ) -> Result<bool, Error> {
-    let (response_kind, response_body, error_code, error_message) = match response {
-        IdempotencyResponse::Ok(value) => {
-            let body =
-                serde_json::to_string(&value).map_err(|error| Error::Storage(error.into()))?;
-
-            (ResponseKind::Ok, Some(body), None, None)
-        }
-        IdempotencyResponse::PluginError(status) => {
-            let body = status
-                .details
-                .map(|details| serde_json::to_string(&details))
-                .transpose()
-                .map_err(|error| Error::Storage(error.into()))?;
-
-            (
-                ResponseKind::PluginError,
-                body,
-                Some(status.code.as_str().to_owned()),
-                Some(status.message),
-            )
-        }
+    let (response_kind, value) = match response {
+        IdempotencyResponse::Ok(value) => (ResponseKind::Ok, value),
+        IdempotencyResponse::Error(value) => (ResponseKind::Error, value),
     };
+
+    let response_body =
+        serde_json::to_string(&value).map_err(|error| Error::Storage(error.into()))?;
 
     let result = Entity::update_many()
         .col_expr(Column::Status, Expr::value(Status::Completed))
@@ -208,9 +168,7 @@ pub(crate) async fn complete(
             Expr::value(Option::<DateTime<Utc>>::None),
         )
         .col_expr(Column::ResponseKind, Expr::value(Some(response_kind)))
-        .col_expr(Column::ResponseBody, Expr::value(response_body))
-        .col_expr(Column::ErrorCode, Expr::value(error_code))
-        .col_expr(Column::ErrorMessage, Expr::value(error_message))
+        .col_expr(Column::ResponseBody, Expr::value(Some(response_body)))
         .filter(scope_condition(scope))
         .filter(Column::Status.eq(Status::Processing))
         .filter(Column::LeaseToken.eq(lease_token))

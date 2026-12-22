@@ -1930,6 +1930,16 @@
               }
             }
           },
+          "409": {
+            "description": "A request with this idempotency key is already in progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "413": {
             "description": "RPC payload is too large",
             "content": {
@@ -2050,6 +2060,16 @@
           },
           "403": {
             "description": "Insufficient scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this idempotency key is already in progress",
             "content": {
               "application/json": {
                 "schema": {

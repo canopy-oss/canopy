@@ -172,6 +172,14 @@ impl From<WebhookServiceError> for ApiError {
             WebhookServiceError::PayloadTooLarge => {
                 ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "RPC payload is too large")
             }
+            WebhookServiceError::IdempotencyConflict => ApiError::new(
+                StatusCode::CONFLICT,
+                "A request with this idempotency key is already in progress",
+            ),
+            WebhookServiceError::IdempotencyKeyMismatch => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Idempotency key was already used with a different request payload",
+            ),
             WebhookServiceError::Timeout => {
                 ApiError::new(StatusCode::GATEWAY_TIMEOUT, "Plugin execution timed out")
             }
@@ -367,6 +375,16 @@ impl IntoResponse for TriggerHttpError {
                 ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "RPC payload is too large")
                     .into_response()
             }
+            WebhookServiceError::IdempotencyConflict => ApiError::new(
+                StatusCode::CONFLICT,
+                "A request with this idempotency key is already in progress",
+            )
+            .into_response(),
+            WebhookServiceError::IdempotencyKeyMismatch => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Idempotency key was already used with a different request payload",
+            )
+            .into_response(),
             WebhookServiceError::Timeout => {
                 ApiError::new(StatusCode::GATEWAY_TIMEOUT, "Plugin execution timed out")
                     .into_response()

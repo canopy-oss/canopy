@@ -151,6 +151,10 @@ pub enum WebhookServiceError {
     WebhookNotFound,
     #[error("RPC payload exceeds maximum allowed size")]
     PayloadTooLarge,
+    #[error("a request with this idempotency key is already in progress")]
+    IdempotencyConflict,
+    #[error("idempotency key was already used with a different request payload")]
+    IdempotencyKeyMismatch,
     #[error(transparent)]
     PluginError(#[from] PluginStatus),
     #[error("plugin execution timed out")]
@@ -198,6 +202,8 @@ impl From<PluginServiceError> for WebhookServiceError {
             PluginServiceError::PluginInstanceNotFound => Self::PluginInstanceNotFound,
             PluginServiceError::MissingServerModule => Self::MissingServerModule,
             PluginServiceError::PayloadTooLarge => Self::PayloadTooLarge,
+            PluginServiceError::IdempotencyConflict => Self::IdempotencyConflict,
+            PluginServiceError::IdempotencyKeyMismatch => Self::IdempotencyKeyMismatch,
             PluginServiceError::PluginError(status) => Self::PluginError(status),
             PluginServiceError::Timeout => Self::Timeout,
             PluginServiceError::PluginFault(error) => Self::PluginFault(error),

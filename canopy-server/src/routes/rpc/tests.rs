@@ -14,9 +14,15 @@ use canopy_protocol::{
     rpc::{PluginStatus, RpcCode},
 };
 use canopy_server_event_bus::MockEventBus;
-use canopy_server_repositories::plugin::{
-    AccessMode, InstanceAccess, MockPluginRepository, MockPluginRepositoryTransaction,
-    PluginRepositoryTransaction,
+use canopy_server_repositories::{
+    idempotency::{
+        ClaimOutcome, IdempotencyRecord, IdempotencyResponse, IdempotencyScope, IdempotencyStatus,
+        MockIdempotencyRepository,
+    },
+    plugin::{
+        AccessMode, InstanceAccess, MockPluginRepository, MockPluginRepositoryTransaction,
+        PluginRepositoryTransaction,
+    },
 };
 use canopy_services::rpc::{
     InvocationOutput, MockPluginExecutor, PluginData, PluginExecutorError, PluginServiceConfig,
@@ -31,6 +37,23 @@ use super::*;
 const USER_ID: Uuid = Uuid::from_u128(4);
 
 fn app(plugins: MockPluginRepository, executor: MockPluginExecutor) -> Router {
+    let mut idempotency = MockIdempotencyRepository::new();
+
+    idempotency
+        .expect_claim()
+        .returning(|_| Ok(ClaimOutcome::Acquired));
+
+    idempotency.expect_complete().returning(|_, _, _| Ok(true));
+    idempotency.expect_release().returning(|_, _| Ok(true));
+
+    app_with_idempotency(plugins, idempotency, executor)
+}
+
+fn app_with_idempotency(
+    plugins: MockPluginRepository,
+    idempotency: MockIdempotencyRepository,
+    executor: MockPluginExecutor,
+) -> Router {
     let plugins = Arc::new(plugins);
     let users = Arc::new(canopy_server_repositories::users::MockUserRepository::new());
 
@@ -42,6 +65,7 @@ fn app(plugins: MockPluginRepository, executor: MockPluginExecutor) -> Router {
 
     let rpc = PluginService::new(
         plugins,
+        Arc::new(idempotency),
         users,
         authz,
         Arc::new(MockEventBus::new()),
@@ -140,6 +164,8 @@ fn instances() -> MockPluginRepository {
             }])
         });
 
+        tx.expect_complete_idempotency_key()
+            .returning(|_, _, _| Ok(true));
         tx.expect_commit().returning(|| Ok(()));
         tx.expect_rollback().returning(|| Ok(()));
 
@@ -617,4 +643,71 @@ async fn rpc_accepts_valid_idempotency_key_header_and_rejects_invalid_headers() 
         .unwrap();
 
     assert_eq!(missing_header.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn rpc_maps_idempotency_conflict_and_payload_mismatch() {
+    let instance_id = Uuid::from_u128(10);
+    let now = chrono::Utc::now();
+    let payload = json!({ "title": "hello" });
+
+    let mut conflict_repo = MockIdempotencyRepository::new();
+
+    conflict_repo.expect_claim().once().returning(move |claim| {
+        Ok(ClaimOutcome::Existing(IdempotencyRecord {
+            scope: IdempotencyScope {
+                tenant_id: claim.scope.tenant_id,
+                user_id: claim.scope.user_id,
+                plugin_instance_id: claim.scope.plugin_instance_id,
+                key: claim.scope.key,
+            },
+            request_hash: claim.request_hash,
+            status: IdempotencyStatus::Processing {
+                lease_token: Uuid::new_v4(),
+                locked_until: now + chrono::Duration::seconds(30),
+            },
+            created_at: now,
+            expires_at: now + chrono::Duration::hours(24),
+        }))
+    });
+
+    let mut conflict_executor = MockPluginExecutor::new();
+    conflict_executor.expect_invoke().never();
+
+    let (status, _, _) = call(
+        app_with_idempotency(instances(), conflict_repo, conflict_executor),
+        Some(&token(USER_ID)),
+        &instance_id.to_string(),
+        "create",
+        payload.clone(),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let mut mismatch_repo = MockIdempotencyRepository::new();
+
+    mismatch_repo.expect_claim().once().returning(move |claim| {
+        Ok(ClaimOutcome::Existing(IdempotencyRecord {
+            scope: claim.scope,
+            request_hash: vec![0; 32],
+            status: IdempotencyStatus::Completed(IdempotencyResponse::Ok(json!({}))),
+            created_at: now,
+            expires_at: now + chrono::Duration::hours(24),
+        }))
+    });
+
+    let mut mismatch_executor = MockPluginExecutor::new();
+    mismatch_executor.expect_invoke().never();
+
+    let (status, _, _) = call(
+        app_with_idempotency(instances(), mismatch_repo, mismatch_executor),
+        Some(&token(USER_ID)),
+        &instance_id.to_string(),
+        "create",
+        payload,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }

@@ -2084,7 +2084,7 @@ pub async fn acp_sessions_atomic_claim_and_isolation(db: &Db) {
 pub async fn rpc_idempotency_keys_lifecycle_and_isolation(db: &Db) {
     use canopy_server_repositories::idempotency::{
         ClaimIdempotencyKey, ClaimOutcome, IdempotencyKey, IdempotencyRepository,
-        IdempotencyResponse, IdempotencyScope, IdempotencyStatus, PluginStatus, RpcCode,
+        IdempotencyResponse, IdempotencyScope, IdempotencyStatus,
     };
     use canopy_server_repositories_seaorm::SeaOrmIdempotencyRepository;
 
@@ -2336,7 +2336,7 @@ pub async fn rpc_idempotency_keys_lifecycle_and_isolation(db: &Db) {
         ClaimOutcome::Acquired => panic!("expected completed record"),
     }
 
-    // Completing with a PluginError round-trips code, message, and details.
+    // Completing with an Error response round-trips its structured JSON payload.
     let err_scope = IdempotencyScope {
         tenant_id: tenant.id,
         user_id: user.id,
@@ -2361,18 +2361,18 @@ pub async fn rpc_idempotency_keys_lifecycle_and_isolation(db: &Db) {
         ClaimOutcome::Acquired
     );
 
-    let plugin_status = PluginStatus::with_details(
-        RpcCode::InvalidArgument,
-        "title required",
-        serde_json::json!({ "field": "title" }),
-    );
+    let error_payload = serde_json::json!({
+        "code": "invalid_argument",
+        "message": "title required",
+        "details": { "field": "title" },
+    });
 
     assert!(
         idempotency
             .complete(
                 &err_scope,
                 err_lease,
-                IdempotencyResponse::PluginError(plugin_status.clone()),
+                IdempotencyResponse::Error(error_payload.clone()),
             )
             .await
             .unwrap()
@@ -2393,10 +2393,10 @@ pub async fn rpc_idempotency_keys_lifecycle_and_isolation(db: &Db) {
         ClaimOutcome::Existing(record) => {
             assert_eq!(
                 record.status,
-                IdempotencyStatus::Completed(IdempotencyResponse::PluginError(plugin_status))
+                IdempotencyStatus::Completed(IdempotencyResponse::Error(error_payload))
             );
         }
-        ClaimOutcome::Acquired => panic!("expected cached plugin error"),
+        ClaimOutcome::Acquired => panic!("expected cached error response"),
     }
 
     // Release deletes an in-flight record when fenced by its active lease_token.
