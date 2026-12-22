@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use canopy_protocol::{AcpSessionId, ApiTokenId, Scope};
+use canopy_protocol::{AcpSessionId, ApiTokenId, Scope, WebhookId};
 use canopy_server_repositories::pending_login::{
     PendingLoginRepository, PendingLoginRepositoryError,
 };
@@ -23,9 +23,7 @@ mod test_support;
 mod tests;
 
 pub use account::{AccountVerifier, AccountVerifierError, ActiveAccount};
-pub use bearer::{
-    API_TOKEN_PREFIX, BearerAuthError, BearerAuthService, api_token_hash, is_api_token,
-};
+pub use bearer::{API_TOKEN_PREFIX, BearerAuthError, BearerAuthService};
 pub use callback::{LoginCallback, LoginSession, valid_login_secret, valid_return_path};
 pub use login::TenantLogin;
 pub use session::{SessionConfig, SessionService, session_hash};
@@ -53,6 +51,9 @@ pub enum AuthenticationContext {
         scopes: BTreeSet<Scope>,
         acp_session_id: Option<AcpSessionId>,
     },
+    Webhook {
+        webhook_id: WebhookId,
+    },
 }
 
 impl AuthenticatedPrincipal {
@@ -68,12 +69,25 @@ impl AuthenticatedPrincipal {
         }
     }
 
+    pub fn webhook(
+        tenant_id: TenantId,
+        user_id: canopy_server_repositories::users::UserId,
+        webhook_id: WebhookId,
+    ) -> Self {
+        Self {
+            tenant_id,
+            user_id,
+            authentication: AuthenticationContext::Webhook { webhook_id },
+        }
+    }
+
     /// Returns whether the credential used by this principal grants `scope`.
     pub fn has_scope(&self, scope: Scope) -> bool {
         match &self.authentication {
             AuthenticationContext::Session { .. } => true,
             AuthenticationContext::OAuth { scopes, .. } => scopes.contains(scope.as_str()),
             AuthenticationContext::ApiToken { scopes, .. } => scopes.contains(&scope),
+            AuthenticationContext::Webhook { .. } => false,
         }
     }
 
@@ -81,7 +95,9 @@ impl AuthenticatedPrincipal {
     pub fn acp_session_id(&self) -> Option<AcpSessionId> {
         match &self.authentication {
             AuthenticationContext::ApiToken { acp_session_id, .. } => *acp_session_id,
-            AuthenticationContext::Session { .. } | AuthenticationContext::OAuth { .. } => None,
+            AuthenticationContext::Session { .. }
+            | AuthenticationContext::OAuth { .. }
+            | AuthenticationContext::Webhook { .. } => None,
         }
     }
 }

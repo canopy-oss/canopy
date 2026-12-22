@@ -60,7 +60,11 @@ fn app(mut users: MockUserRepository, role: UserRole) -> axum::Router {
 
     let users = Arc::new(users);
     let accounts = AccountVerifier::new(users.clone(), Arc::new(tenants));
-    let service = Arc::new(UserService::new(users, accounts));
+    let service = Arc::new(UserService::new(
+        users,
+        accounts,
+        Arc::new(canopy_services::token::TokenGenerator),
+    ));
 
     axum::Router::from(super::router().with_state(service)).layer(Extension(session::verifier()))
 }

@@ -11,6 +11,7 @@ pub use api_scope::{ApiScope, McpScope, Scope};
 pub use chrono::{self, DateTime, Utc};
 pub use ids::{
     AcpSessionId, AcpSubscriptionId, ApiTokenId, GroupId, PluginInstanceId, TenantId, UserId,
+    WebhookId,
 };
 pub use plugin::{
     InvalidName, InvalidVersion, JsonObject, PluginIdentity, PluginName, PluginPolicy,

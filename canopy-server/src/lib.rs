@@ -54,6 +54,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
         users: state.users,
         health: state.health_check,
         rpc: state.rpc.clone(),
+        webhooks: state.webhooks.clone(),
         acp: state.acp.clone(),
     };
 
@@ -107,6 +108,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
                     }
                 }),
             )
+            .merge(routes::webhooks::trigger_router(state.webhooks))
             .merge(routes::plugin::router(state.plugins))
             .merge(events)
             .merge(agent_streams)
@@ -126,16 +128,26 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
                 axum::routing::get(routes::oauth::api_metadata),
             ),
     )
-    .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(
-        |request: &axum::http::Request<_>| {
-            // Callback query strings contain authorization codes and state.
-            tracing::info_span!(
-                "request",
-                method = %request.method(),
-                path = request.uri().path()
-            )
-        },
-    ))
+    .layer(
+        tower_http::trace::TraceLayer::new_for_http().make_span_with(
+            |request: &axum::http::Request<_>| {
+                // Callback query strings and webhook paths contain secrets.
+                tracing::info_span!(
+                    "request",
+                    method = %request.method(),
+                    path = redacted_trace_path(request.uri().path()),
+                )
+            },
+        ),
+    )
+}
+
+fn redacted_trace_path(path: &str) -> &str {
+    if path.starts_with("/webhooks/") {
+        "/webhooks/[redacted]"
+    } else {
+        path
+    }
 }
 
 fn extract_scoped_tenant(request: &mut axum::extract::Request) -> Option<String> {
@@ -149,4 +161,21 @@ fn extract_scoped_tenant(request: &mut axum::extract::Request) -> Option<String>
     let (tenant, _) = rest.split_once('/').unwrap_or((rest, ""));
 
     (!tenant.is_empty()).then(|| tenant.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redacted_trace_path;
+
+    #[test]
+    fn redacts_webhook_secret_paths_only() {
+        assert_eq!(
+            redacted_trace_path("/webhooks/cwh_secret_token"),
+            "/webhooks/[redacted]"
+        );
+        assert_eq!(
+            redacted_trace_path("/api/service-accounts/1/webhooks"),
+            "/api/service-accounts/1/webhooks"
+        );
+    }
 }

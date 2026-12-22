@@ -50,6 +50,8 @@ pub enum Relation {
     UserGrants,
     #[sea_orm(has_many = "super::plugin_group::Entity")]
     GroupGrants,
+    #[sea_orm(has_many = "super::webhook::Entity")]
+    Webhooks,
 }
 
 impl Related<super::tenant::Entity> for Entity {
@@ -73,6 +75,12 @@ impl Related<super::plugin_user::Entity> for Entity {
 impl Related<super::plugin_group::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::GroupGrants.def()
+    }
+}
+
+impl Related<super::webhook::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Webhooks.def()
     }
 }
 

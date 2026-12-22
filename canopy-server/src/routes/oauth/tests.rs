@@ -197,6 +197,7 @@ async fn build_app() -> Router {
         resources.clone(),
         users.clone(),
         accounts.clone(),
+        Arc::new(canopy_services::token::TokenGenerator),
     ));
 
     let oauth_consent = Arc::new(OAuthConsentService::new(
@@ -207,7 +208,11 @@ async fn build_app() -> Router {
         Arc::new(resolver),
     ));
 
-    let user_service = Arc::new(canopy_services::user::UserService::new(users, accounts));
+    let user_service = Arc::new(canopy_services::user::UserService::new(
+        users,
+        accounts,
+        Arc::new(canopy_services::token::TokenGenerator),
+    ));
     let origins = RequestOrigins::new(Some(ORIGIN.parse().unwrap()));
 
     router(server, oauth_consent.clone())

@@ -5,3 +5,4 @@ pub mod plugin;
 pub mod session;
 pub mod tenant;
 pub mod users;
+pub mod webhook;

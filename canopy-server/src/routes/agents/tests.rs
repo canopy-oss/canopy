@@ -81,7 +81,11 @@ fn build_app(
     let tenants_repo = Arc::new(MockTenantRepository::new());
     let plugins = Arc::new(plugins);
     let accounts = AccountVerifier::new(users.clone(), tenants_repo.clone());
-    let user_service = Arc::new(UserService::new(users.clone(), accounts));
+    let user_service = Arc::new(UserService::new(
+        users.clone(),
+        accounts,
+        Arc::new(canopy_services::token::TokenGenerator),
+    ));
 
     let authz = Arc::new(AuthorizationService::new(
         users.clone(),

@@ -90,7 +90,11 @@ fn enabled_tenants() -> Arc<MockTenantRepository> {
 fn tenant_service(users: Arc<MockUserRepository>) -> TenantService {
     let tenants = enabled_tenants();
     let accounts = AccountVerifier::new(users.clone(), tenants.clone());
-    let user_service = Arc::new(UserService::new(users.clone(), accounts));
+    let user_service = Arc::new(UserService::new(
+        users.clone(),
+        accounts,
+        Arc::new(crate::token::TokenGenerator),
+    ));
 
     let authz = Arc::new(AuthorizationService::new(
         users.clone(),

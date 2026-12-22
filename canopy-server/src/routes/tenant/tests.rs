@@ -52,7 +52,11 @@ fn app(users: MockUserRepository, tenants: MockTenantRepository) -> axum::Router
     let tenants = Arc::new(tenants);
     let plugins = Arc::new(MockPluginRepository::new());
     let accounts = AccountVerifier::new(users.clone(), tenants.clone());
-    let user_service = Arc::new(UserService::new(users.clone(), accounts));
+    let user_service = Arc::new(UserService::new(
+        users.clone(),
+        accounts,
+        Arc::new(canopy_services::token::TokenGenerator),
+    ));
 
     let authz = Arc::new(AuthorizationService::new(
         users.clone(),
@@ -429,6 +433,7 @@ async fn group_routes_require_admin_scopes_for_bearer_tokens() {
         resource_service,
         auth_users,
         accounts,
+        Arc::new(canopy_services::token::TokenGenerator),
     ));
 
     let mut users = MockUserRepository::new();
@@ -664,9 +669,14 @@ async fn service_account_routes_enforce_admin_scopes_and_reject_conflicting_patc
         oauth_resource,
         users.clone(),
         accounts.clone(),
+        Arc::new(canopy_services::token::TokenGenerator),
     ));
 
-    let user_service = Arc::new(UserService::new(users.clone(), accounts));
+    let user_service = Arc::new(UserService::new(
+        users.clone(),
+        accounts,
+        Arc::new(canopy_services::token::TokenGenerator),
+    ));
 
     let authz = Arc::new(AuthorizationService::new(
         users.clone(),

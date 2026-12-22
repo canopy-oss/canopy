@@ -13,6 +13,7 @@ mod plugin;
 mod session;
 mod tenant;
 mod user;
+mod webhook;
 
 pub use acp_session::SeaOrmAcpSessionRepository;
 pub use connection::connect;
@@ -25,3 +26,4 @@ pub use plugin::SeaOrmPluginRepository;
 pub use session::SeaOrmSessionRepository;
 pub use tenant::SeaOrmTenantRepository;
 pub use user::SeaOrmUserRepository;
+pub use webhook::SeaOrmWebhookRepository;

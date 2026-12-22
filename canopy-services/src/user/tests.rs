@@ -10,7 +10,10 @@ use mockall::predicate::eq;
 use oauth_as::{ClientId, ScopeSet};
 use uuid::Uuid;
 
-use crate::authn::{AccountVerifier, AuthenticatedPrincipal, AuthenticationContext, is_api_token};
+use crate::{
+    authn::{AccountVerifier, AuthenticatedPrincipal, AuthenticationContext},
+    token::{MockTokenFactory, PublicToken, SecretToken},
+};
 
 use super::*;
 
@@ -54,10 +57,17 @@ fn enabled_tenants() -> Arc<MockTenantRepository> {
 }
 
 fn user_service(repository: MockUserRepository) -> UserService {
+    user_service_with_tokens(repository, MockTokenFactory::new())
+}
+
+fn user_service_with_tokens(
+    repository: MockUserRepository,
+    tokens: MockTokenFactory,
+) -> UserService {
     let repository = Arc::new(repository);
     let accounts = AccountVerifier::new(repository.clone(), enabled_tenants());
 
-    UserService::new(repository, accounts)
+    UserService::new(repository, accounts, Arc::new(tokens))
 }
 
 #[tokio::test]
@@ -156,7 +166,12 @@ async fn personal_token_operations_require_active_human_session_and_role_scopes(
     let mut repository = MockUserRepository::new();
 
     repository.expect_get().returning(|_, _| Ok(Some(user())));
-    repository.expect_create_api_token().returning(Ok);
+    repository.expect_create_api_token().returning(|token| {
+        assert_eq!(token.token_prefix, "cnp_mock_tok");
+        assert_eq!(token.token_hash, vec![9, 8, 7]);
+
+        Ok(token)
+    });
     repository
         .expect_list_api_tokens()
         .returning(|_, _| Ok(vec![]));
@@ -164,7 +179,23 @@ async fn personal_token_operations_require_active_human_session_and_role_scopes(
         .expect_revoke_api_token()
         .returning(|_, _, _, _| Ok(true));
 
-    let service = user_service(repository);
+    let mut tokens = MockTokenFactory::new();
+
+    tokens
+        .expect_generate()
+        .withf(|prefix| prefix == "cnp_")
+        .times(1)
+        .returning(|_| {
+            (
+                SecretToken::new("cnp_mock_token_secret"),
+                PublicToken {
+                    prefix: "cnp_mock_tok".into(),
+                    hash: vec![9, 8, 7],
+                },
+            )
+        });
+
+    let service = user_service_with_tokens(repository, tokens);
 
     let oauth_principal = AuthenticatedPrincipal {
         tenant_id,
@@ -231,7 +262,8 @@ async fn personal_token_operations_require_active_human_session_and_role_scopes(
         .await
         .unwrap();
 
-    assert!(is_api_token(&issued.token));
+    assert_eq!(issued.token.as_str(), "cnp_mock_token_secret");
+    assert_eq!(issued.summary.token_prefix, "cnp_mock_tok");
     assert_eq!(issued.summary.name, "cli");
     assert_eq!(issued.summary.scopes, vec![Scope::Api(ApiScope::Read)]);
 

@@ -21,3 +21,4 @@ pub mod user;
 pub mod user_group;
 pub mod user_group_member;
 pub mod user_identity;
+pub mod webhook;

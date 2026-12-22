@@ -5,16 +5,19 @@ use canopy_server_repositories::users::UserRepository;
 use chrono::Utc;
 use oauth_as::ProtectedResourceMetadata;
 
-use crate::authn::{
-    AccountVerifier, AuthenticatedPrincipal, AuthenticationContext,
-    oauth::{OAuthResourceError, OAuthResourceService},
+use crate::{
+    authn::{
+        AccountVerifier, AuthenticatedPrincipal, AuthenticationContext,
+        oauth::{OAuthResourceError, OAuthResourceService},
+    },
+    token::TokenFactory,
 };
 
-pub(crate) mod secret;
 #[cfg(test)]
 mod tests;
 
-pub use secret::{API_TOKEN_PREFIX, hash as api_token_hash, is_api_token};
+/// Recognizable prefix for Canopy API tokens.
+pub const API_TOKEN_PREFIX: &str = "cnp_";
 
 #[derive(Debug, thiserror::Error)]
 pub enum BearerAuthError {
@@ -41,6 +44,7 @@ pub struct BearerAuthService {
     oauth: Arc<OAuthResourceService>,
     users: Arc<dyn UserRepository>,
     accounts: AccountVerifier,
+    tokens: Arc<dyn TokenFactory>,
 }
 
 impl BearerAuthService {
@@ -48,11 +52,13 @@ impl BearerAuthService {
         oauth: Arc<OAuthResourceService>,
         users: Arc<dyn UserRepository>,
         accounts: AccountVerifier,
+        tokens: Arc<dyn TokenFactory>,
     ) -> Self {
         Self {
             oauth,
             users,
             accounts,
+            tokens,
         }
     }
 
@@ -82,7 +88,7 @@ impl BearerAuthService {
         token: &str,
         scope: ApiScope,
     ) -> Result<AuthenticatedPrincipal, BearerAuthError> {
-        if is_api_token(token) {
+        if self.tokens.matches(API_TOKEN_PREFIX, token) {
             return self.authenticate_api_token(token, scope.into()).await;
         }
 
@@ -94,7 +100,7 @@ impl BearerAuthService {
         &self,
         token: &str,
     ) -> Result<AuthenticatedPrincipal, BearerAuthError> {
-        if is_api_token(token) {
+        if self.tokens.matches(API_TOKEN_PREFIX, token) {
             return self
                 .authenticate_api_token(token, McpScope::Access.into())
                 .await;
@@ -109,11 +115,11 @@ impl BearerAuthService {
         raw_token: &str,
         required_scope: Scope,
     ) -> Result<AuthenticatedPrincipal, BearerAuthError> {
-        if !is_api_token(raw_token) {
+        if !self.tokens.matches(API_TOKEN_PREFIX, raw_token) {
             return Err(BearerAuthError::InvalidToken);
         }
 
-        let hash = api_token_hash(raw_token);
+        let hash = self.tokens.hash(raw_token);
 
         let token = self
             .users

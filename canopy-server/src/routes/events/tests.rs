@@ -17,11 +17,12 @@ use canopy_server_repositories::{
 };
 use canopy_services::{
     authn::{
-        API_TOKEN_PREFIX, AccountVerifier, BearerAuthService, api_token_hash,
+        API_TOKEN_PREFIX, AccountVerifier, BearerAuthService,
         oauth::{MockOAuthServer, OAuthConfig, OAuthResourceService},
     },
     authz::AuthorizationService,
     events::{EventService, EventServiceConfig},
+    token::{TokenFactory, TokenGenerator},
 };
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -55,7 +56,7 @@ fn token(secret: &str, scopes: Vec<Scope>) -> ApiToken {
         user_id: Uuid::from_u128(2).into(),
         name: "bot".into(),
         token_prefix: secret.chars().take(12).collect(),
-        token_hash: api_token_hash(secret),
+        token_hash: TokenGenerator::new().hash(secret),
         scopes,
         expires_at: None,
         revoked_at: None,
@@ -113,7 +114,12 @@ fn app(tokens: Vec<ApiToken>) -> axum::Router {
         accounts.clone(),
     ));
 
-    let bearer = Arc::new(BearerAuthService::new(oauth, users.clone(), accounts));
+    let bearer = Arc::new(BearerAuthService::new(
+        oauth,
+        users.clone(),
+        accounts,
+        Arc::new(canopy_services::token::TokenGenerator),
+    ));
 
     let authorization = Arc::new(AuthorizationService::new(
         users,

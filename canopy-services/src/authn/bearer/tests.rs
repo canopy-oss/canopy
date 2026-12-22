@@ -11,9 +11,12 @@ use canopy_server_repositories::{
 use chrono::{Duration, Utc};
 use uuid::Uuid;
 
-use crate::authn::{
-    AccountVerifier,
-    oauth::{MockOAuthServer, OAuthConfig, OAuthResourceService},
+use crate::{
+    authn::{
+        AccountVerifier,
+        oauth::{MockOAuthServer, OAuthConfig, OAuthResourceService},
+    },
+    token::MockTokenFactory,
 };
 
 use super::*;
@@ -85,6 +88,16 @@ fn enabled_tenants() -> Arc<MockTenantRepository> {
 }
 
 fn bearer_service(users: Arc<MockUserRepository>) -> BearerAuthService {
+    let mut tokens = MockTokenFactory::new();
+
+    tokens
+        .expect_matches()
+        .returning(|prefix, raw| raw.starts_with(prefix));
+
+    tokens
+        .expect_hash()
+        .returning(|raw| raw.as_bytes().to_vec());
+
     let accounts = AccountVerifier::new(users.clone(), enabled_tenants());
     let config = OAuthConfig::builder("https://canopy.example.com").build();
     let oauth_server = MockOAuthServer::new();
@@ -95,13 +108,13 @@ fn bearer_service(users: Arc<MockUserRepository>) -> BearerAuthService {
         accounts.clone(),
     ));
 
-    BearerAuthService::new(oauth, users, accounts)
+    BearerAuthService::new(oauth, users, accounts, Arc::new(tokens))
 }
 
 #[tokio::test]
 async fn authenticate_validates_hash_expiry_revocation_account_and_scopes() {
     let raw = format!("{API_TOKEN_PREFIX}test-secret-value-0123456789");
-    let hash = api_token_hash(&raw);
+    let hash = raw.as_bytes().to_vec();
     let now = Utc::now();
 
     let base = ApiToken {
@@ -227,7 +240,7 @@ async fn authenticate_validates_hash_expiry_revocation_account_and_scopes() {
 #[tokio::test]
 async fn bearer_auth_service_routes_api_tokens_without_calling_oauth_introspect() {
     let raw = format!("{API_TOKEN_PREFIX}routed-secret-0123456789");
-    let hash = api_token_hash(&raw);
+    let hash = raw.as_bytes().to_vec();
     let now = Utc::now();
 
     let mut users = MockUserRepository::new();

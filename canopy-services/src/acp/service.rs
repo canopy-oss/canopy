@@ -23,9 +23,8 @@ use crate::{
 };
 
 use super::{
-    AcpEventSubscription,
     AcpAuthorizer, AcpClient, AcpDispatch, AcpDispatchKind, AcpDispatcher, AcpEndpoint,
-    AcpEventProcessor, AcpServiceConfig, AcpServiceError, AcpSessionSummary,
+    AcpEventProcessor, AcpEventSubscription, AcpServiceConfig, AcpServiceError, AcpSessionSummary,
     AcpSubscriptionSummary, AcpTokenIssuer, Agent, AgentEventStream, AgentTransport, ContentBlock,
     CreateAgent, HttpHeader, McpServer, McpServerHttp, SessionId, SessionUpdate, UpdateAgent,
 };
@@ -136,7 +135,7 @@ impl AcpService {
 
         Ok(McpServer::Http(
             McpServerHttp::new("canopy", self.config.mcp_endpoint_url()).headers(vec![
-                HttpHeader::new("Authorization", format!("Bearer {}", issued.token)),
+                HttpHeader::new("Authorization", format!("Bearer {}", issued.token.as_str())),
             ]),
         ))
     }

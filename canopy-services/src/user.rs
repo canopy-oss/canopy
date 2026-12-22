@@ -6,12 +6,16 @@ use canopy_server_repositories::users::{
 };
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use canopy_server_repositories::users::{UserKind, UserRole};
 
-use crate::authn::{
-    AccountVerifier, AccountVerifierError, AuthenticatedPrincipal, AuthenticationContext,
-    bearer::secret,
+use crate::{
+    authn::{
+        API_TOKEN_PREFIX, AccountVerifier, AccountVerifierError, AuthenticatedPrincipal,
+        AuthenticationContext,
+    },
+    token::{SecretToken, TokenFactory},
 };
 
 mod api_token_name;
@@ -95,10 +99,11 @@ impl From<ApiToken> for ApiTokenSummary {
 }
 
 /// Newly created API token including its one-time plaintext secret.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct IssuedApiToken {
+    #[zeroize(skip)]
     pub summary: ApiTokenSummary,
-    pub token: String,
+    pub token: SecretToken,
 }
 
 impl std::fmt::Debug for IssuedApiToken {
@@ -144,13 +149,19 @@ impl From<AccountVerifierError> for UserServiceError {
 pub struct UserService {
     user_repository: Arc<dyn UserRepository>,
     accounts: AccountVerifier,
+    tokens: Arc<dyn TokenFactory>,
 }
 
 impl UserService {
-    pub fn new(user_repository: Arc<dyn UserRepository>, accounts: AccountVerifier) -> Self {
+    pub fn new(
+        user_repository: Arc<dyn UserRepository>,
+        accounts: AccountVerifier,
+        tokens: Arc<dyn TokenFactory>,
+    ) -> Self {
         Self {
             user_repository,
             accounts,
+            tokens,
         }
     }
 
@@ -251,15 +262,15 @@ impl UserService {
             return Err(UserServiceError::InvalidExpiration);
         }
 
-        let generated = secret::generate();
+        let (token, public_token) = self.tokens.generate(API_TOKEN_PREFIX);
 
         let record = ApiToken {
             id: Uuid::new_v4().into(),
             tenant_id,
             user_id: target_user.id,
             name: request.name.into(),
-            token_prefix: generated.prefix,
-            token_hash: generated.hash,
+            token_prefix: public_token.prefix,
+            token_hash: public_token.hash,
             scopes: request.scopes.into_iter().collect(),
             expires_at: request.expires_at,
             revoked_at: None,
@@ -273,7 +284,7 @@ impl UserService {
 
         Ok(IssuedApiToken {
             summary: created.into(),
-            token: generated.plaintext,
+            token,
         })
     }
 

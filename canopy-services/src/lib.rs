@@ -7,5 +7,7 @@ pub mod health;
 pub mod plugin_assets;
 pub mod rpc;
 pub mod tenant;
+pub mod token;
 pub mod user;
 pub mod utils;
+pub mod webhook;

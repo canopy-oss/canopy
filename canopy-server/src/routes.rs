@@ -11,7 +11,7 @@ use axum::{
 };
 use canopy_services::{
     acp::AcpService, health::HealthCheckService, rpc::PluginService, tenant::TenantService,
-    user::UserService,
+    user::UserService, webhook::WebhookService,
 };
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa_axum::router::OpenApiRouter;
@@ -27,6 +27,7 @@ pub mod plugin;
 pub mod rpc;
 pub mod tenant;
 pub mod user;
+pub mod webhooks;
 
 #[derive(Clone, FromRef)]
 pub(crate) struct ApiState {
@@ -35,6 +36,7 @@ pub(crate) struct ApiState {
     pub users: Arc<UserService>,
     pub health: Arc<HealthCheckService>,
     pub rpc: Arc<PluginService>,
+    pub webhooks: Arc<WebhookService>,
     pub acp: Arc<AcpService>,
 }
 
@@ -44,6 +46,7 @@ pub(crate) fn api() -> OpenApiRouter<ApiState> {
         .merge(user::router())
         .merge(health::router())
         .merge(tenant::router())
+        .merge(webhooks::router())
         .merge(agents::router())
         .merge(auth::router())
         .merge(oauth::consent_router())

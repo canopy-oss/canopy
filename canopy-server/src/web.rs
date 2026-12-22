@@ -58,10 +58,17 @@ mod tests {
     async fn serves_static_web_shell_and_assets_with_framing_headers() {
         let dir = tempfile::tempdir().unwrap();
 
-        std::fs::write(dir.path().join("index.html"), "<!doctype html><title>Canopy</title>")
-            .unwrap();
+        std::fs::write(
+            dir.path().join("index.html"),
+            "<!doctype html><title>Canopy</title>",
+        )
+        .unwrap();
         std::fs::write(dir.path().join("shell.js"), "export default () => null;").unwrap();
-        std::fs::write(dir.path().join("nsh.js"), "export function createPlayer() {}").unwrap();
+        std::fs::write(
+            dir.path().join("nsh.js"),
+            "export function createPlayer() {}",
+        )
+        .unwrap();
 
         let app = router(dir.path());
 
@@ -72,12 +79,21 @@ mod tests {
             .unwrap();
 
         assert_eq!(index_res.status(), StatusCode::OK);
-        assert_eq!(index_res.headers().get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
         assert_eq!(
-            index_res.headers().get(header::CONTENT_SECURITY_POLICY).unwrap(),
+            index_res.headers().get(header::X_FRAME_OPTIONS).unwrap(),
+            "DENY"
+        );
+        assert_eq!(
+            index_res
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .unwrap(),
             "frame-ancestors 'none'",
         );
-        assert_eq!(index_res.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+        assert_eq!(
+            index_res.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
 
         let body = index_res.into_body().collect().await.unwrap().to_bytes();
         assert!(String::from_utf8(body.to_vec()).unwrap().contains("Canopy"));
@@ -92,12 +108,19 @@ mod tests {
 
         let shell_res = app
             .clone()
-            .oneshot(Request::get("/nsh-web/shell.js").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::get("/nsh-web/shell.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
 
         assert_eq!(shell_res.status(), StatusCode::OK);
-        assert_eq!(shell_res.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+        assert_eq!(
+            shell_res.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
 
         let nsh_res = app
             .oneshot(Request::get("/nsh-web/nsh.js").body(Body::empty()).unwrap())

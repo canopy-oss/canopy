@@ -13,7 +13,7 @@ use canopy_server_event_bus::{
 use canopy_server_repositories_seaorm::{
     SeaOrmAcpSessionRepository, SeaOrmOAuthRepository, SeaOrmPendingLoginRepository,
     SeaOrmPendingOAuthAuthorizationRepository, SeaOrmPluginRepository, SeaOrmTenantRepository,
-    SeaOrmUserRepository,
+    SeaOrmUserRepository, SeaOrmWebhookRepository,
 };
 use canopy_services::{
     acp::{AcpDispatcher, AcpService, AcpServiceConfig, AgentTransportPolicy},
@@ -31,8 +31,10 @@ use canopy_services::{
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
     tenant::TenantService,
+    token::{TokenFactory, TokenGenerator},
     user::UserService,
     utils::http::{CanopyHttpClient, HttpConfig},
+    webhook::WebhookService,
 };
 use oci_client::secrets::RegistryAuth;
 use std::{
@@ -56,6 +58,7 @@ pub struct AppState {
     pub health_check: Arc<HealthCheckService>,
     pub bootstrap: Arc<BootstrapService>,
     pub rpc: Arc<PluginRpcService>,
+    pub webhooks: Arc<WebhookService>,
     pub acp: Arc<AcpService>,
     pub public_origin: Option<PublicOrigin>,
 }
@@ -148,7 +151,13 @@ impl AppState {
             }
         };
 
-        let users = Arc::new(UserService::new(user_repository.clone(), accounts.clone()));
+        let tokens: Arc<dyn TokenFactory> = Arc::new(TokenGenerator::new());
+
+        let users = Arc::new(UserService::new(
+            user_repository.clone(),
+            accounts.clone(),
+            tokens.clone(),
+        ));
 
         let mut auth = AuthenticationService::new(
             user_repository.clone(),
@@ -259,7 +268,8 @@ impl AppState {
         let bearer_auth = Arc::new(BearerAuthService::new(
             oauth_resource.clone(),
             user_repository.clone(),
-            accounts,
+            accounts.clone(),
+            tokens.clone(),
         ));
 
         let authorization = Arc::new(AuthorizationService::new(
@@ -296,12 +306,10 @@ impl AppState {
             acp_config,
         ));
 
-        let plugin_executor = Arc::new(
-            canopy_plugin_executor_quickjs::QuickJsPluginExecutor::new(
-                plugins.clone(),
-                (&config.rpc).into(),
-            ),
-        );
+        let plugin_executor = Arc::new(canopy_plugin_executor_quickjs::QuickJsPluginExecutor::new(
+            plugins.clone(),
+            (&config.rpc).into(),
+        ));
 
         let rpc = Arc::new(PluginRpcService::new(
             plugin_repository.clone(),
@@ -311,6 +319,18 @@ impl AppState {
             acp.clone(),
             plugin_executor,
             (&config.rpc).into(),
+        ));
+
+        let webhook_repository = Arc::new(SeaOrmWebhookRepository::new(db));
+
+        let webhooks = Arc::new(WebhookService::new(
+            webhook_repository,
+            user_repository.clone(),
+            authorization.clone(),
+            rpc.clone(),
+            Arc::new(accounts),
+            tokens,
+            config.public_origin.clone(),
         ));
 
         let tenants = Arc::new(TenantService::new(
@@ -342,6 +362,7 @@ impl AppState {
             users,
             tenants,
             rpc,
+            webhooks,
             acp,
             plugins: Arc::new(PluginAssetService::new(plugins)),
             events: Arc::new(EventService::new(

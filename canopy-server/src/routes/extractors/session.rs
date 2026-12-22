@@ -78,7 +78,9 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
                     .get(policy.tenant_session_name())
                     .ok_or_else(unauthorized)?;
 
-                Ok(Self(service.verify_for_tenant(cookie.value(), &slug).await?))
+                Ok(Self(
+                    service.verify_for_tenant(cookie.value(), &slug).await?,
+                ))
             }
             None => {
                 let cookie = cookies
@@ -436,7 +438,12 @@ pub(in crate::routes) mod tests {
             accounts.clone(),
         ));
 
-        let bearer_service = Arc::new(BearerAuthService::new(resource_service, users, accounts));
+        let bearer_service = Arc::new(BearerAuthService::new(
+            resource_service,
+            users,
+            accounts,
+            Arc::new(canopy_services::token::TokenGenerator),
+        ));
 
         let (mut parts, _) = axum::http::Request::builder()
             .method("GET")

@@ -1,6 +1,6 @@
 use canopy_server_repositories::{
     acp_session::AcpSessionRepositoryError, plugin::PluginRepositoryError,
-    tenant::TenantRepositoryError, users::UserRepositoryError,
+    tenant::TenantRepositoryError, users::UserRepositoryError, webhook::WebhookRepositoryError,
 };
 use sea_orm::{DbErr, RuntimeErr, sqlx::error::DatabaseError};
 
@@ -107,4 +107,16 @@ pub(crate) fn acp_session_error(error: DbErr) -> AcpSessionRepositoryError {
     }
 
     AcpSessionRepositoryError::Storage(error.into())
+}
+
+pub(crate) fn webhook_error(error: DbErr) -> WebhookRepositoryError {
+    if is_transaction_conflict(&error) {
+        return WebhookRepositoryError::TransactionConflict;
+    }
+
+    if database_error(&error).is_some_and(|error| error.is_foreign_key_violation()) {
+        return WebhookRepositoryError::NotFound;
+    }
+
+    WebhookRepositoryError::EngineError(error.into())
 }

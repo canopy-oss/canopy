@@ -44,5 +44,6 @@ uuid_id!(UserId);
 uuid_id!(GroupId);
 uuid_id!(PluginInstanceId);
 uuid_id!(ApiTokenId);
+uuid_id!(WebhookId);
 uuid_id!(AcpSessionId);
 uuid_id!(AcpSubscriptionId);

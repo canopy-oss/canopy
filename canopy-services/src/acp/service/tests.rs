@@ -55,7 +55,7 @@ fn sample_agent(id: UserId) -> User {
 
 fn sample_issued_token(session_id: AcpSessionId) -> IssuedApiToken {
     IssuedApiToken {
-        token: format!("canopy_tok_{session_id}"),
+        token: crate::token::SecretToken::new(format!("canopy_tok_{session_id}")),
         summary: ApiTokenSummary {
             id: ApiTokenId::from(Uuid::from_u128(99)),
             name: format!("acp-{session_id}"),

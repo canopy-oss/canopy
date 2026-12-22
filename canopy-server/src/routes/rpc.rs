@@ -359,8 +359,8 @@ impl IntoResponse for RpcHttpError {
     fn into_response(self) -> Response {
         match self.0 {
             PluginServiceError::PluginError(status) => {
-                let mut response = (StatusCode::OK, Json(status.details.unwrap_or(Value::Null)))
-                    .into_response();
+                let mut response =
+                    (StatusCode::OK, Json(status.details.unwrap_or(Value::Null))).into_response();
 
                 response.headers_mut().insert(
                     HeaderName::from_static(RPC_STATUS_HEADER),

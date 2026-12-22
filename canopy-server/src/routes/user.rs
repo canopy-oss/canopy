@@ -181,8 +181,8 @@ pub(super) struct CreatedApiTokenResponse {
 impl From<IssuedApiToken> for CreatedApiTokenResponse {
     fn from(value: IssuedApiToken) -> Self {
         Self {
-            token_info: value.summary.into(),
-            token: value.token,
+            token_info: value.summary.clone().into(),
+            token: value.token.as_str().to_owned(),
         }
     }
 }
