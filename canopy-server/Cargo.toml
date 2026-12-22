@@ -21,7 +21,7 @@ canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-plugin-executor-quickjs = { path = "../canopy-plugin-executor-quickjs" }
 canopy-plugin-registry = { path = "../canopy-plugin-registry" }
 canopy-protocol = { path = "../canopy-protocol" }
-canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["in-memory"] }
+canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["in-memory", "redis"] }
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 canopy-server-repositories-seaorm = { path = "../canopy-server-repositories-seaorm", features = ["oauth-as"] }
 canopy-services = { path = "../canopy-services" }

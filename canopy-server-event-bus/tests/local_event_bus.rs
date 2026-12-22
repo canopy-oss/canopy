@@ -2,7 +2,7 @@ mod common;
 
 use std::time::Duration;
 
-use canopy_server_event_bus::LocalEventBus;
+use canopy_server_event_bus::{InMemoryEventBusConfig, LocalEventBus};
 use tokio::time::timeout;
 
 macro_rules! contract_tests {
@@ -24,4 +24,20 @@ contract_tests!(
     isolates_tenants_and_sources,
     publishing_without_subscribers_succeeds,
     dropping_one_subscriber_does_not_affect_other_subscribers,
+    preserves_access_policies_and_payloads,
+    resubscribing_after_dropping_last_subscriber_delivers_events,
 );
+
+#[tokio::test]
+async fn lagging_subscriber_reports_transport_failure() {
+    let bus = LocalEventBus::new(InMemoryEventBusConfig {
+        channel_capacity: 2,
+    });
+
+    timeout(
+        Duration::from_secs(5),
+        common::lagging_subscriber_reports_transport_failure(&bus),
+    )
+    .await
+    .expect("lagging_subscriber_reports_transport_failure timed out");
+}

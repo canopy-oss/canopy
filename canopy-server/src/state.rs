@@ -1,12 +1,15 @@
 use crate::{
     acp_dispatcher::InMemoryAcpDispatcher, config::Config, routes::auth::cookies::AuthCookies,
 };
+use anyhow::Context;
 use canopy_acp::AcpSdkClient;
 use canopy_plugin_cache::{
     PluginCache, ReadThroughCache, storage::disk_lru::DiskBackedPluginStorage,
 };
 use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
-use canopy_server_event_bus::{InMemoryEventBusConfig, LocalEventBus};
+use canopy_server_event_bus::{
+    EventBus, InMemoryEventBusConfig, LocalEventBus, RedisEventBus, RedisEventBusConfig,
+};
 use canopy_server_repositories_seaorm::{
     SeaOrmAcpSessionRepository, SeaOrmOAuthRepository, SeaOrmPendingLoginRepository,
     SeaOrmPendingOAuthAuthorizationRepository, SeaOrmPluginRepository, SeaOrmTenantRepository,
@@ -112,7 +115,38 @@ impl AppState {
             },
         )?);
 
-        let events_bus = Arc::new(LocalEventBus::new(InMemoryEventBusConfig::default()));
+        let events_bus: Arc<dyn EventBus> = match &config.event_bus {
+            crate::config::EventBus::Local { channel_capacity } => {
+                Arc::new(LocalEventBus::new(InMemoryEventBusConfig {
+                    channel_capacity: channel_capacity.get(),
+                }))
+            }
+
+            crate::config::EventBus::Redis {
+                url,
+                channel_prefix,
+                channel_capacity,
+            } => {
+                let url = match std::env::var("CANOPY_SERVER_EVENT_BUS_REDIS_URL") {
+                    Ok(value) => value
+                        .parse()
+                        .context("parse CANOPY_SERVER_EVENT_BUS_REDIS_URL")?,
+                    Err(_) => url.clone(),
+                };
+
+                let bus = RedisEventBus::connect(RedisEventBusConfig {
+                    url,
+                    channel_prefix: channel_prefix.clone(),
+                    channel_capacity: *channel_capacity,
+                })
+                .await
+                .context("connect to redis event bus")?;
+
+                tracing::info!("connected to redis event bus");
+
+                Arc::new(bus)
+            }
+        };
 
         let users = Arc::new(UserService::new(user_repository.clone(), accounts.clone()));
 

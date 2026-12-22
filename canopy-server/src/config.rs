@@ -25,6 +25,37 @@ pub struct Config {
     pub rpc: Rpc,
     #[serde(default)]
     pub agents: Agents,
+    #[serde(default)]
+    pub event_bus: EventBus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "backend", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EventBus {
+    Local {
+        #[serde(default = "default_event_bus_channel_capacity")]
+        channel_capacity: NonZeroUsize,
+    },
+    Redis {
+        url: canopy_server_event_bus::RedisUrl,
+        #[serde(default)]
+        channel_prefix: canopy_server_event_bus::ChannelPrefix,
+        #[serde(default = "default_event_bus_channel_capacity")]
+        channel_capacity: NonZeroUsize,
+    },
+}
+
+fn default_event_bus_channel_capacity() -> NonZeroUsize {
+    NonZeroUsize::new(canopy_server_event_bus::InMemoryEventBusConfig::default().channel_capacity)
+        .unwrap()
+}
+
+impl Default for EventBus {
+    fn default() -> Self {
+        Self::Local {
+            channel_capacity: default_event_bus_channel_capacity(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -413,5 +444,86 @@ mod tests {
         let custom_config = Config::load(&path).unwrap();
 
         assert!(custom_config.agents.allow_stdio_transport);
+    }
+
+    #[test]
+    fn event_bus_config_defaults_to_local_and_validates_redis() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("canopy.toml");
+
+        let base = format!(
+            "[[registries]]\nhost = 'localhost:5000'\n{}",
+            session_settings()
+        );
+
+        std::fs::write(&path, &base).unwrap();
+
+        let default_config = Config::load(&path).unwrap();
+
+        assert_eq!(
+            default_config.event_bus,
+            EventBus::Local {
+                channel_capacity: NonZeroUsize::new(256).unwrap(),
+            }
+        );
+
+        std::fs::write(
+            &path,
+            format!("{base}\n[event_bus]\nbackend = 'local'\nchannel_capacity = 512\n"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            Config::load(&path).unwrap().event_bus,
+            EventBus::Local {
+                channel_capacity: NonZeroUsize::new(512).unwrap(),
+            }
+        );
+
+        std::fs::write(
+            &path,
+            format!("{base}\n[event_bus]\nbackend = 'redis'\nurl = 'redis://127.0.0.1:6379/0'\n"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            Config::load(&path).unwrap().event_bus,
+            EventBus::Redis {
+                url: "redis://127.0.0.1:6379/0".parse().unwrap(),
+                channel_prefix: canopy_server_event_bus::ChannelPrefix::default(),
+                channel_capacity: NonZeroUsize::new(256).unwrap(),
+            }
+        );
+
+        std::fs::write(
+            &path,
+            format!(
+                "{base}\n[event_bus]\nbackend = 'redis'\nurl = 'rediss://user:pass@redis.example:6380'\nchannel_prefix = 'prod:events'\nchannel_capacity = 1024\n"
+            ),
+        )
+        .unwrap();
+
+        assert_eq!(
+            Config::load(&path).unwrap().event_bus,
+            EventBus::Redis {
+                url: "rediss://user:pass@redis.example:6380".parse().unwrap(),
+                channel_prefix: "prod:events".parse().unwrap(),
+                channel_capacity: NonZeroUsize::new(1024).unwrap(),
+            }
+        );
+
+        for invalid in [
+            "[event_bus]\nbackend = 'redis'\n",
+            "[event_bus]\nbackend = 'redis'\nurl = 'http://127.0.0.1:6379'\n",
+            "[event_bus]\nbackend = 'redis'\nurl = 'redis://'\nchannel_prefix = ''\n",
+            "[event_bus]\nbackend = 'redis'\nurl = 'redis://127.0.0.1:6379'\nchannel_prefix = 'has space'\n",
+            "[event_bus]\nbackend = 'redis'\nurl = 'redis://127.0.0.1:6379'\nchannel_capacity = 0\n",
+            "[event_bus]\nbackend = 'local'\nurl = 'redis://127.0.0.1:6379'\n",
+            "[event_bus]\nbackend = 'unknown'\n",
+        ] {
+            std::fs::write(&path, format!("{base}\n{invalid}")).unwrap();
+
+            assert!(Config::load(&path).is_err(), "{invalid}");
+        }
     }
 }

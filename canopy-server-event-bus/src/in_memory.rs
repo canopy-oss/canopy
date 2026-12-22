@@ -11,11 +11,11 @@ use async_trait::async_trait;
 use canopy_protocol::TenantId;
 use futures::Stream;
 use tokio::sync::broadcast;
-use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
+use tokio_stream::wrappers::BroadcastStream;
 
 use crate::{EventBus, EventBusError, EventBusMessage, EventSource, EventStream, EventStreamError};
 
-/// Events buffered per channel before lagging subscribers receive [`EventStreamError::Lagged`].
+/// Events buffered per channel before lagging subscribers receive [`EventStreamError::TransportFailure`].
 const DEFAULT_CHANNEL_CAPACITY: usize = 256;
 
 /// Configuration for [`LocalEventBus`].
@@ -68,14 +68,6 @@ struct LocalEventStream {
     stream: Option<BroadcastStream<EventBusMessage>>,
     channels: ChannelMap,
     key: ChannelKey,
-}
-
-impl From<BroadcastStreamRecvError> for EventStreamError {
-    fn from(value: BroadcastStreamRecvError) -> Self {
-        match value {
-            BroadcastStreamRecvError::Lagged(value) => Self::Lagged(value),
-        }
-    }
 }
 
 impl Stream for LocalEventStream {
@@ -230,6 +222,9 @@ mod tests {
             bus.publish(tenant_id(), event(index)).await.unwrap();
         }
 
-        assert_eq!(stream.next().await, Some(Err(EventStreamError::Lagged(1))));
+        assert!(matches!(
+            stream.next().await,
+            Some(Err(EventStreamError::TransportFailure(_)))
+        ));
     }
 }

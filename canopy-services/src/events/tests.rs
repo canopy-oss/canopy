@@ -242,7 +242,7 @@ async fn send_error_ends_session() {
 }
 
 #[tokio::test]
-async fn failed_bus_subscription_returns_error_and_keeps_session_open() {
+async fn failed_bus_subscription_closes_session() {
     let mut bus = MockEventBus::new();
 
     bus.expect_subscribe()
@@ -270,19 +270,10 @@ async fn failed_bus_subscription_returns_error_and_keeps_session_open() {
         });
 
     transport
-        .expect_send()
-        .with(eq(ServerMessage::Error {
-            message: "subscription failed".into(),
-        }))
+        .expect_close()
         .once()
         .in_sequence(&mut sequence)
-        .returning(|_| Box::pin(async { Ok(()) }));
-
-    transport
-        .expect_recv()
-        .once()
-        .in_sequence(&mut sequence)
-        .returning(|| Box::pin(async { None }));
+        .returning(|| Box::pin(async {}));
 
     EventService::new(
         authorization(),
@@ -378,11 +369,80 @@ async fn bus_stream_error_closes_session() {
     bus.expect_subscribe()
         .with(eq(tenant_id()), eq(source(instance_id())))
         .once()
-        .returning(|_, _| {
+        .return_once(|_, _| {
             Ok(Box::pin(futures::stream::once(async {
-                Err(EventStreamError::Lagged(3))
+                Err(EventStreamError::TransportFailure(anyhow::anyhow!(
+                    "connection lost"
+                )))
             })))
         });
+
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    let in_rx = Arc::new(Mutex::new(in_rx));
+
+    let mut transport = MockTransport::new();
+
+    transport.expect_send().returning(move |message| {
+        let result = out_tx.send(message).map_err(|_| TransportError::Closed);
+
+        Box::pin(async move { result })
+    });
+
+    transport.expect_recv().returning(move || {
+        let in_rx = in_rx.clone();
+
+        Box::pin(async move { in_rx.lock().await.recv().await })
+    });
+
+    transport
+        .expect_close()
+        .once()
+        .returning(|| Box::pin(async {}));
+
+    let service = Arc::new(EventService::new(
+        authorization(),
+        Arc::new(bus),
+        EventServiceConfig::default(),
+    ));
+
+    let session = tokio::spawn(async move {
+        service
+            .serve(
+                &crate::authn::AuthenticatedPrincipal::session(
+                    tenant_id(),
+                    user_id(),
+                    uuid::Uuid::nil(),
+                ),
+                transport,
+            )
+            .await;
+    });
+
+    in_tx
+        .send(Ok(ClientMessage::Subscribe {
+            instance_id: instance_id(),
+        }))
+        .unwrap();
+
+    assert_eq!(
+        out_rx.recv().await,
+        Some(ServerMessage::Subscribed {
+            instance_id: instance_id(),
+        })
+    );
+
+    session.await.unwrap();
+}
+
+#[tokio::test]
+async fn bus_stream_disconnect_closes_session() {
+    let mut bus = MockEventBus::new();
+
+    bus.expect_subscribe()
+        .with(eq(tenant_id()), eq(source(instance_id())))
+        .once()
+        .return_once(|_, _| Ok(Box::pin(futures::stream::empty())));
 
     let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();

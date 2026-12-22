@@ -16,6 +16,15 @@ pub mod in_memory;
 #[cfg(feature = "in-memory")]
 pub use in_memory::{InMemoryEventBusConfig, LocalEventBus};
 
+#[cfg(feature = "redis")]
+pub mod redis;
+
+#[cfg(feature = "redis")]
+pub use redis::{
+    ChannelPrefix, InvalidChannelPrefix, InvalidRedisUrl, RedisBusChannel, RedisEventBus,
+    RedisEventBusConfig, RedisUrl,
+};
+
 /// An event bus message pairing an [`Event`] with its server-side access policy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EventBusMessage {
@@ -24,10 +33,17 @@ pub struct EventBusMessage {
 }
 
 /// Error reported by an active [`EventStream`].
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum EventStreamError {
-    #[error("subscriber lagged by {0} events")]
-    Lagged(u64),
+    #[error("event bus transport failure: {0}")]
+    TransportFailure(#[source] anyhow::Error),
+}
+
+#[cfg(any(feature = "in-memory", feature = "redis"))]
+impl From<tokio_stream::wrappers::errors::BroadcastStreamRecvError> for EventStreamError {
+    fn from(value: tokio_stream::wrappers::errors::BroadcastStreamRecvError) -> Self {
+        Self::TransportFailure(value.into())
+    }
 }
 
 /// Event stream of a subscription.

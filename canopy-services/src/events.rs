@@ -67,20 +67,12 @@ impl SubscriptionSet {
         self.streams.remove(instance_id);
     }
 
-    async fn next(&mut self) -> Result<EventBusMessage, EventStreamError> {
+    async fn next(&mut self) -> Option<Result<EventBusMessage, EventStreamError>> {
         poll_fn(|cx| {
-            let mut closed = Vec::new();
-
-            for (&instance_id, stream) in &mut self.streams {
-                match stream.as_mut().poll_next(cx) {
-                    Poll::Ready(Some(item)) => return Poll::Ready(item),
-                    Poll::Ready(None) => closed.push(instance_id),
-                    Poll::Pending => {}
+            for stream in self.streams.values_mut() {
+                if let Poll::Ready(item) = stream.as_mut().poll_next(cx) {
+                    return Poll::Ready(item);
                 }
-            }
-
-            for instance_id in closed {
-                self.streams.remove(&instance_id);
             }
 
             Poll::Pending
@@ -130,7 +122,7 @@ impl EventService {
         loop {
             tokio::select! {
                 event = subscriptions.next() => match event {
-                    Ok(published) => {
+                    Some(Ok(published)) => {
                         let EventSource::PluginInstance { instance_id } = published.event.source;
 
                         if !self.visible(principal, instance_id).await {
@@ -160,8 +152,16 @@ impl EventService {
                         }
                     }
 
-                    Err(error) => {
+                    Some(Err(error)) => {
                         tracing::warn!(tenant_id = %tenant_id, %error, "closing event session after bus error");
+
+                        transport.close().await;
+
+                        return;
+                    }
+
+                    None => {
+                        tracing::warn!(tenant_id = %tenant_id, "closing event session because the event bus disconnected");
 
                         transport.close().await;
 
@@ -170,15 +170,28 @@ impl EventService {
                 },
 
                 received = transport.recv() => match received {
-                    Some(Ok(command)) => {
-                        let response = self
-                            .handle_command(principal, &mut subscriptions, command)
-                            .await;
+                    Some(Ok(command)) => match self
+                        .handle_command(principal, &mut subscriptions, command)
+                        .await
+                    {
+                        Ok(response) => {
+                            if transport.send(response).await.is_err() {
+                                return;
+                            }
+                        }
 
-                        if transport.send(response).await.is_err() {
+                        Err(error) => {
+                            tracing::warn!(
+                                tenant_id = %tenant_id,
+                                %error,
+                                "closing event session after bus subscription error"
+                            );
+
+                            transport.close().await;
+
                             return;
                         }
-                    }
+                    },
 
                     Some(Err(_)) | None => return,
                 }
@@ -223,50 +236,40 @@ impl EventService {
         principal: &AuthenticatedPrincipal,
         subscriptions: &mut SubscriptionSet,
         command: ClientMessage,
-    ) -> ServerMessage {
+    ) -> Result<ServerMessage, EventBusError> {
         match command {
             ClientMessage::Subscribe { instance_id } => {
                 if !self.visible(principal, instance_id).await {
                     subscriptions.remove(&instance_id);
 
-                    return ServerMessage::Error {
+                    return Ok(ServerMessage::Error {
                         message: "subscription failed".into(),
-                    };
+                    });
                 }
 
                 if subscriptions.contains(&instance_id) {
-                    return ServerMessage::Subscribed { instance_id };
+                    return Ok(ServerMessage::Subscribed { instance_id });
                 }
 
                 if subscriptions.len() >= self.config.max_subscriptions {
-                    return ServerMessage::Error {
+                    return Ok(ServerMessage::Error {
                         message: "subscription limit reached".into(),
-                    };
+                    });
                 }
 
                 let source = EventSource::PluginInstance { instance_id };
 
-                match self.bus.subscribe(principal.tenant_id, source).await {
-                    Ok(stream) => {
-                        subscriptions.insert(instance_id, stream);
+                let stream = self.bus.subscribe(principal.tenant_id, source).await?;
 
-                        ServerMessage::Subscribed { instance_id }
-                    }
+                subscriptions.insert(instance_id, stream);
 
-                    Err(error) => {
-                        tracing::warn!(tenant_id = %principal.tenant_id, %instance_id, %error, "event subscription failed");
-
-                        ServerMessage::Error {
-                            message: "subscription failed".into(),
-                        }
-                    }
-                }
+                Ok(ServerMessage::Subscribed { instance_id })
             }
 
             ClientMessage::Unsubscribe { instance_id } => {
                 subscriptions.remove(&instance_id);
 
-                ServerMessage::Unsubscribed { instance_id }
+                Ok(ServerMessage::Unsubscribed { instance_id })
             }
         }
     }
