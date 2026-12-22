@@ -5,8 +5,9 @@ use canopy_client::{
     ServerOrigin,
     api_types::{
         AgentTransportKeyValueWire, AgentTransportRequest, CreateAgentRequest,
-        CreateApiTokenRequest, CreateServiceAccountRequest, ServiceAccountRoleWire,
-        ServiceAccountStatusWire, UpdateAgentRequest, UpdateServiceAccountRequest,
+        CreateApiTokenRequest, CreateServiceAccountRequest, CreateWebhookRequest,
+        ServiceAccountRoleWire, ServiceAccountStatusWire, UpdateAgentRequest,
+        UpdateServiceAccountRequest,
     },
 };
 use canopy_plugin_registry::PluginName;
@@ -58,7 +59,7 @@ pub enum Command {
         #[command(subcommand)]
         command: GroupCommand,
     },
-    /// Manage tenant service accounts and their API tokens.
+    /// Manage tenant service accounts, API tokens, and inbound webhooks.
     ServiceAccount {
         #[command(subcommand)]
         command: ServiceAccountCommand,
@@ -191,6 +192,11 @@ pub enum ServiceAccountCommand {
         #[command(subcommand)]
         command: ServiceAccountTokenCommand,
     },
+    /// Manage inbound webhooks for a service account.
+    Webhook {
+        #[command(subcommand)]
+        command: ServiceAccountWebhookCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -290,6 +296,30 @@ pub enum ServiceAccountTokenCommand {
     Revoke {
         service_account_id: uuid::Uuid,
         token_id: uuid::Uuid,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServiceAccountWebhookCommand {
+    /// Create a new inbound webhook for a service account.
+    Create {
+        service_account_id: uuid::Uuid,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        plugin_instance_id: uuid::Uuid,
+        #[arg(long)]
+        function: String,
+        /// Optional RFC 3339 expiration timestamp (e.g. 2027-01-01T00:00:00Z).
+        #[arg(long)]
+        expires_at: Option<canopy_protocol::DateTime<canopy_protocol::Utc>>,
+    },
+    /// List inbound webhooks owned by a service account.
+    List { service_account_id: uuid::Uuid },
+    /// Permanently delete an inbound webhook owned by a service account.
+    Delete {
+        service_account_id: uuid::Uuid,
+        webhook_id: uuid::Uuid,
     },
 }
 
@@ -480,7 +510,11 @@ pub async fn run(
                         role: role.into(),
                     };
 
-                    let created = client.api().create_service_account(&body).await?.into_inner();
+                    let created = client
+                        .api()
+                        .create_service_account(&body)
+                        .await?
+                        .into_inner();
 
                     println!(
                         "{}",
@@ -600,6 +634,65 @@ pub async fn run(
                         .await?;
 
                     println!("Revoked token {token_id}");
+                }
+                ServiceAccountCommand::Webhook {
+                    command:
+                        ServiceAccountWebhookCommand::Create {
+                            service_account_id,
+                            name,
+                            plugin_instance_id,
+                            function,
+                            expires_at,
+                        },
+                } => {
+                    let body = CreateWebhookRequest {
+                        name,
+                        plugin_instance_id,
+                        function,
+                        expires_at,
+                    };
+
+                    let created = client
+                        .api()
+                        .create_service_account_webhook(&service_account_id, &body)
+                        .await?
+                        .into_inner();
+
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&created)
+                            .expect("created webhook serializes to JSON")
+                    );
+                }
+                ServiceAccountCommand::Webhook {
+                    command: ServiceAccountWebhookCommand::List { service_account_id },
+                } => {
+                    let webhooks = client
+                        .api()
+                        .list_service_account_webhooks(&service_account_id)
+                        .await?
+                        .into_inner()
+                        .webhooks;
+
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&webhooks)
+                            .expect("webhook list serializes to JSON")
+                    );
+                }
+                ServiceAccountCommand::Webhook {
+                    command:
+                        ServiceAccountWebhookCommand::Delete {
+                            service_account_id,
+                            webhook_id,
+                        },
+                } => {
+                    client
+                        .api()
+                        .delete_service_account_webhook(&service_account_id, &webhook_id)
+                        .await?;
+
+                    println!("Deleted webhook {webhook_id}");
                 }
             }
         }
@@ -735,7 +828,12 @@ pub async fn run(
             command: PluginCommand::Discover,
         } => {
             let client = connect()?;
-            let root = client.api().client_bootstrap().await?.into_inner().root_plugin;
+            let root = client
+                .api()
+                .client_bootstrap()
+                .await?
+                .into_inner()
+                .root_plugin;
 
             println!("{}  {} {}", root.instance_id, root.name, root.version);
         }
@@ -743,7 +841,11 @@ pub async fn run(
             command: PluginCommand::Describe { instance_id },
         } => {
             let client = connect()?;
-            let description = client.api().describe_plugin(&instance_id).await?.into_inner();
+            let description = client
+                .api()
+                .describe_plugin(&instance_id)
+                .await?
+                .into_inner();
 
             println!(
                 "{}",

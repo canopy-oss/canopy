@@ -56,10 +56,7 @@ fn cli_contract() {
             command: PluginCommand::Build(args),
         } => {
             assert_eq!(args.manifest_path, Some(PathBuf::from("plugins/todo")));
-            assert_eq!(
-                args.name.as_ref().map(|n| n.as_str()),
-                Some("test/demo")
-            );
+            assert_eq!(args.name.as_ref().map(|n| n.as_str()), Some("test/demo"));
             assert_eq!(args.output, Some(PathBuf::from("demo.plugin")));
         }
         _ => panic!("expected build command"),
@@ -166,6 +163,93 @@ fn service_account_and_admin_login_commands_parse_arguments() {
         }
         _ => panic!("expected service-account token create command"),
     }
+}
+
+#[test]
+fn service_account_webhook_commands_parse_arguments() {
+    let sa_id = uuid::Uuid::from_u128(77);
+    let instance_id = uuid::Uuid::from_u128(88);
+    let webhook_id = uuid::Uuid::from_u128(99);
+
+    let create = Cli::try_parse_from([
+        "canopy",
+        "service-account",
+        "webhook",
+        "create",
+        &sa_id.to_string(),
+        "--name",
+        "GitHub Hook",
+        "--plugin-instance-id",
+        &instance_id.to_string(),
+        "--function",
+        "create",
+    ])
+    .unwrap();
+
+    match create.command {
+        Command::ServiceAccount {
+            command:
+                ServiceAccountCommand::Webhook {
+                    command:
+                        ServiceAccountWebhookCommand::Create {
+                            service_account_id,
+                            name,
+                            plugin_instance_id,
+                            function,
+                            expires_at,
+                        },
+                },
+        } => {
+            assert_eq!(service_account_id, sa_id);
+            assert_eq!(name, "GitHub Hook");
+            assert_eq!(plugin_instance_id, instance_id);
+            assert_eq!(function, "create");
+            assert!(expires_at.is_none());
+        }
+        _ => panic!("expected service-account webhook create command"),
+    }
+
+    let list = Cli::try_parse_from([
+        "canopy",
+        "service-account",
+        "webhook",
+        "list",
+        &sa_id.to_string(),
+    ])
+    .unwrap();
+
+    assert!(matches!(
+        list.command,
+        Command::ServiceAccount {
+            command: ServiceAccountCommand::Webhook {
+                command: ServiceAccountWebhookCommand::List {
+                    service_account_id,
+                },
+            },
+        } if service_account_id == sa_id
+    ));
+
+    let delete = Cli::try_parse_from([
+        "canopy",
+        "service-account",
+        "webhook",
+        "delete",
+        &sa_id.to_string(),
+        &webhook_id.to_string(),
+    ])
+    .unwrap();
+
+    assert!(matches!(
+        delete.command,
+        Command::ServiceAccount {
+            command: ServiceAccountCommand::Webhook {
+                command: ServiceAccountWebhookCommand::Delete {
+                    service_account_id,
+                    webhook_id: parsed_webhook_id,
+                },
+            },
+        } if service_account_id == sa_id && parsed_webhook_id == webhook_id
+    ));
 }
 
 #[test]
