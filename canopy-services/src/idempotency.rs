@@ -12,6 +12,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 mod plugin_transaction;
+pub mod tasks;
 
 const DEFAULT_IDEMPOTENCY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DEFAULT_IDEMPOTENCY_LEASE_DURATION: Duration = Duration::from_secs(35);

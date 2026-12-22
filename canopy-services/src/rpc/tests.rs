@@ -5,7 +5,6 @@ use canopy_protocol::{
     MethodDescriptor, ParameterSchema, PluginApiManifest,
     rpc::{PluginStatus, RpcCode, RpcRequest},
 };
-use canopy_server_event_bus::{EventSource, MockEventBus};
 use canopy_server_repositories::{
     idempotency::{
         ClaimOutcome, IdempotencyRecord, IdempotencyResponse, IdempotencyScope, IdempotencyStatus,
@@ -15,6 +14,7 @@ use canopy_server_repositories::{
         AccessMode, InstanceAccess, MockPluginRepository, MockPluginRepositoryTransaction,
         PluginInstance, PluginPolicy, PluginRepository, PluginRepositoryTransaction,
     },
+    task::TaskId,
     tenant::{MockTenantRepository, TenantId},
     users::{MockUserRepository, UserId},
 };
@@ -97,11 +97,9 @@ async fn describe_instance_caches_manifest_from_executor() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(MockIdempotencyRepository::new()),
-        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(MockEventBus::new()),
-        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     );
 
@@ -149,11 +147,9 @@ async fn describe_instance_rejects_unauthorized_caller() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(MockIdempotencyRepository::new()),
-        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(MockEventBus::new()),
-        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     );
 
@@ -188,26 +184,42 @@ async fn execute_rpc_resolves_inherited_events_commits_and_publishes() {
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
 
-    plugins.expect_begin_transaction().once().returning(|_, _| {
-        let mut tx = MockPluginRepositoryTransaction::new();
+    plugins
+        .expect_begin_transaction()
+        .once()
+        .returning(move |_, _| {
+            let mut tx = MockPluginRepositoryTransaction::new();
 
-        tx.expect_access()
-            .once()
-            .returning(|id, _| Ok(public_access(id)));
+            tx.expect_access()
+                .once()
+                .returning(|id, _| Ok(public_access(id)));
 
-        tx.expect_effective_policy()
-            .once()
-            .returning(|_| Ok(PluginPolicy::Public));
+            tx.expect_effective_policy()
+                .once()
+                .returning(|_| Ok(PluginPolicy::Public));
 
-        tx.expect_complete_idempotency_key()
-            .once()
-            .returning(|_, _, _| Ok(true));
+            tx.expect_enqueue_tasks()
+                .once()
+                .withf(move |tasks| {
+                    tasks.len() == 1
+                        && tasks[0].tenant_id == tenant_id
+                        && tasks[0].kind == "plugin_event"
+                        && tasks[0].ordering_key.is_none()
+                        && tasks[0].payload["name"] == "item.created"
+                        && tasks[0].payload["access"]
+                            == serde_json::to_value(PluginPolicy::Public).unwrap()
+                })
+                .returning(|_| Ok(vec![TaskId::new()]));
 
-        tx.expect_commit().once().returning(|| Ok(()));
-        tx.expect_rollback().never();
+            tx.expect_complete_idempotency_key()
+                .once()
+                .returning(|_, _, _| Ok(true));
 
-        Ok(Box::new(tx) as Box<dyn PluginRepositoryTransaction>)
-    });
+            tx.expect_commit().once().returning(|| Ok(()));
+            tx.expect_rollback().never();
+
+            Ok(Box::new(tx) as Box<dyn PluginRepositoryTransaction>)
+        });
 
     let mut executor = MockPluginExecutor::new();
 
@@ -230,26 +242,7 @@ async fn execute_rpc_resolves_inherited_events_commits_and_publishes() {
             })
         });
 
-    let mut events = MockEventBus::new();
-
-    events
-        .expect_publish()
-        .once()
-        .withf(move |tid, msg| {
-            *tid == tenant_id
-                && msg.event.name == "item.created"
-                && msg.event.source == EventSource::PluginInstance { instance_id }
-                && msg.access == PluginPolicy::Public
-        })
-        .returning(|_, _| Ok(()));
-
     let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
-
-    let mut acp = crate::acp::MockAcpEventProcessor::new();
-
-    acp.expect_on_plugin_event()
-        .once()
-        .returning(|_, _, _, _, _, _| Ok(()));
 
     let mut idempotency = MockIdempotencyRepository::new();
 
@@ -261,11 +254,9 @@ async fn execute_rpc_resolves_inherited_events_commits_and_publishes() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
-        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(events),
-        Arc::new(acp),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     );
 
@@ -324,14 +315,7 @@ async fn execute_rpc_rolls_back_and_skips_events_on_plugin_error() {
         )))
     });
 
-    let mut events = MockEventBus::new();
-    events.expect_publish().never();
-
     let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
-
-    let mut acp = crate::acp::MockAcpEventProcessor::new();
-
-    acp.expect_on_plugin_event().never();
 
     let mut idempotency = MockIdempotencyRepository::new();
 
@@ -355,11 +339,9 @@ async fn execute_rpc_rolls_back_and_skips_events_on_plugin_error() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
-        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(events),
-        Arc::new(acp),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     );
 
@@ -441,11 +423,9 @@ async fn execute_rpc_rejects_oversized_plugin_error_details_as_plugin_fault() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
-        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(MockEventBus::new()),
-        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
+        None,
         PluginServiceConfig {
             max_payload_bytes: 64,
             ..PluginServiceConfig::default()
@@ -483,11 +463,9 @@ async fn execute_rpc_rejects_oversized_payload_before_authorization() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(MockIdempotencyRepository::new()),
-        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(MockEventBus::new()),
-        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
+        None,
         config,
     );
 
@@ -536,6 +514,10 @@ async fn execute_rpc_does_not_publish_events_when_commit_fails() {
             .once()
             .returning(|id, _| Ok(public_access(id)));
 
+        tx.expect_enqueue_tasks()
+            .once()
+            .returning(|_| Ok(vec![TaskId::new()]));
+
         tx.expect_complete_idempotency_key()
             .once()
             .returning(|_, _, _| Ok(true));
@@ -563,14 +545,7 @@ async fn execute_rpc_does_not_publish_events_when_commit_fails() {
         })
     });
 
-    let mut events = MockEventBus::new();
-    events.expect_publish().never();
-
     let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
-
-    let mut acp = crate::acp::MockAcpEventProcessor::new();
-
-    acp.expect_on_plugin_event().never();
 
     let mut idempotency = MockIdempotencyRepository::new();
 
@@ -587,11 +562,9 @@ async fn execute_rpc_does_not_publish_events_when_commit_fails() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
-        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(events),
-        Arc::new(acp),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     );
 
@@ -669,11 +642,9 @@ async fn execute_rpc_rejects_oversized_executor_response_and_rolls_back() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
-        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(MockEventBus::new()),
-        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
+        None,
         config,
     );
 
@@ -694,9 +665,7 @@ async fn execute_rpc_rejects_oversized_executor_response_and_rolls_back() {
 }
 
 #[tokio::test]
-async fn execute_rpc_dispatches_acp_events_only_after_commit() {
-    use crate::acp::MockAcpEventProcessor;
-
+async fn execute_rpc_enqueues_event_tasks_inside_transaction_before_commit() {
     let tenant_id = TenantId::from(Uuid::new_v4());
     let user_id = UserId::from(Uuid::new_v4());
     let instance_id = PluginInstanceId::from(Uuid::new_v4());
@@ -712,17 +681,31 @@ async fn execute_rpc_dispatches_acp_events_only_after_commit() {
         .expect_get_instance()
         .returning(move |_, _| Ok(Some(inst.clone())));
 
-    plugins.expect_begin_transaction().once().returning(|_, _| {
-        let mut tx = MockPluginRepositoryTransaction::new();
+    plugins
+        .expect_begin_transaction()
+        .once()
+        .returning(move |_, _| {
+            let mut tx = MockPluginRepositoryTransaction::new();
 
-        tx.expect_access().returning(|id, _| Ok(public_access(id)));
-        tx.expect_complete_idempotency_key()
-            .once()
-            .returning(|_, _, _| Ok(true));
-        tx.expect_commit().once().returning(|| Ok(()));
+            tx.expect_access().returning(|id, _| Ok(public_access(id)));
+            tx.expect_enqueue_tasks()
+                .once()
+                .withf(move |tasks| {
+                    tasks.len() == 1
+                        && tasks[0].tenant_id == tenant_id
+                        && tasks[0].kind == "plugin_event"
+                        && tasks[0].payload["name"] == "thread.created"
+                        && tasks[0].payload["instance_id"] == serde_json::json!(instance_id)
+                        && tasks[0].payload["triggered_by"] == serde_json::json!(user_id)
+                })
+                .returning(|_| Ok(vec![TaskId::new()]));
+            tx.expect_complete_idempotency_key()
+                .once()
+                .returning(|_, _, _| Ok(true));
+            tx.expect_commit().once().returning(|| Ok(()));
 
-        Ok(Box::new(tx) as Box<dyn PluginRepositoryTransaction>)
-    });
+            Ok(Box::new(tx) as Box<dyn PluginRepositoryTransaction>)
+        });
 
     let mut executor = MockPluginExecutor::new();
 
@@ -740,25 +723,6 @@ async fn execute_rpc_dispatches_acp_events_only_after_commit() {
         })
     });
 
-    let mut events = MockEventBus::new();
-
-    events.expect_publish().once().returning(|_, _| Ok(()));
-
-    let mut acp = MockAcpEventProcessor::new();
-
-    acp.expect_on_plugin_event()
-        .once()
-        .returning(move |t, inst, trig, name, payload, access| {
-            assert_eq!(t, tenant_id);
-            assert_eq!(inst, instance_id);
-            assert_eq!(trig, user_id);
-            assert_eq!(name, "thread.created");
-            assert_eq!(payload, serde_json::json!({ "id": "1" }));
-            assert_eq!(access, PluginPolicy::Public);
-
-            Ok(())
-        });
-
     let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
 
     let mut idempotency = MockIdempotencyRepository::new();
@@ -771,11 +735,9 @@ async fn execute_rpc_dispatches_acp_events_only_after_commit() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
-        Arc::new(canopy_server_repositories::users::MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(events),
-        Arc::new(acp),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     );
 
@@ -820,13 +782,6 @@ async fn execute_rpc_replays_cached_ok_without_executing_or_emitting_events() {
     let mut executor = MockPluginExecutor::new();
     executor.expect_invoke().never();
 
-    let mut events = MockEventBus::new();
-    events.expect_publish().never();
-
-    let mut acp = crate::acp::MockAcpEventProcessor::new();
-    acp.expect_on_plugin_event().never();
-    acp.expect_start_session().never();
-
     let now = Utc::now();
 
     let request = RpcRequest {
@@ -862,11 +817,9 @@ async fn execute_rpc_replays_cached_ok_without_executing_or_emitting_events() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
-        Arc::new(MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(events),
-        Arc::new(acp),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     );
 
@@ -944,11 +897,9 @@ async fn execute_rpc_replays_cached_plugin_error_without_executing() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
-        Arc::new(MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(MockEventBus::new()),
-        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     );
 
@@ -1032,11 +983,9 @@ async fn execute_rpc_returns_conflict_when_idempotency_key_is_in_flight() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
-        Arc::new(MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(MockEventBus::new()),
-        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     );
 
@@ -1109,11 +1058,9 @@ async fn execute_rpc_returns_key_mismatch_for_different_payload() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
-        Arc::new(MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(MockEventBus::new()),
-        Arc::new(crate::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     );
 

@@ -322,6 +322,12 @@ pub trait PluginRepositoryTransaction: Send {
         response: IdempotencyResponse,
     ) -> Result<bool, PluginRepositoryError>;
 
+    /// Enqueues durable background tasks inside this transaction.
+    async fn enqueue_tasks(
+        &mut self,
+        tasks: Vec<crate::task::NewTask>,
+    ) -> Result<Vec<crate::task::TaskId>, PluginRepositoryError>;
+
     /// Commit the transaction.
     async fn commit(self: Box<Self>) -> Result<(), PluginRepositoryError>;
 

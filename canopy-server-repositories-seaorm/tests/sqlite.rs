@@ -403,3 +403,10 @@ async fn rpc_idempotency_keys_lifecycle_and_isolation() {
 
     common::suite::rpc_idempotency_keys_lifecycle_and_isolation(&db).await;
 }
+
+#[tokio::test]
+async fn tasks_queue_fifo_leasing_and_cleanup() {
+    let db = sqlite_db().await;
+
+    common::suite::tasks_queue_fifo_leasing_and_cleanup(&db).await;
+}

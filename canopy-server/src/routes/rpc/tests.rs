@@ -13,7 +13,6 @@ use canopy_protocol::{
     MethodDescriptor, ParameterSchema, PluginApiManifest,
     rpc::{PluginStatus, RpcCode},
 };
-use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::{
     idempotency::{
         ClaimOutcome, IdempotencyRecord, IdempotencyResponse, IdempotencyScope, IdempotencyStatus,
@@ -66,11 +65,9 @@ fn app_with_idempotency(
     let rpc = PluginService::new(
         plugins,
         Arc::new(idempotency),
-        users,
         authz,
-        Arc::new(MockEventBus::new()),
-        Arc::new(canopy_services::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     );
 

@@ -1600,6 +1600,7 @@ dependencies = [
  "canopy-server-repositories",
  "canopy-server-repositories-seaorm",
  "canopy-services",
+ "canopy-task-worker",
  "chrono",
  "dirs",
  "futures-util",
@@ -1710,6 +1711,32 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "canopy-task-worker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "backon",
+ "canopy-acp",
+ "canopy-protocol",
+ "canopy-server-event-bus",
+ "canopy-server-repositories",
+ "canopy-server-repositories-seaorm",
+ "canopy-services",
+ "chrono",
+ "oauth-as",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

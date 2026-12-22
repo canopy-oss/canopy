@@ -107,9 +107,10 @@ pub trait IdempotencyRepository: Send + Sync {
         lease_token: Uuid,
     ) -> Result<bool, IdempotencyRepositoryError>;
 
-    /// Deletes records whose `expires_at` is at or before `before`, returning the deleted row count.
+    /// Deletes up to `limit` records whose `expires_at` is at or before `before`, returning the deleted row count.
     async fn delete_expired(
         &self,
         before: DateTime<Utc>,
+        limit: u64,
     ) -> Result<u64, IdempotencyRepositoryError>;
 }

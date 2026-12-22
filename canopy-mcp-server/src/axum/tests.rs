@@ -12,8 +12,8 @@ use canopy_protocol::{
     MethodDescriptor, ParameterSchema, PluginApiManifest, PluginIdentity, PluginInstanceId,
     PluginName, PluginVersion,
 };
-use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::{
+    idempotency::{ClaimOutcome, MockIdempotencyRepository},
     plugin::{
         AccessMode, InstanceAccess, MockPluginRepository, MockPluginRepositoryTransaction,
         PluginInstance, PluginRepositoryTransaction,
@@ -176,6 +176,8 @@ fn build_app() -> Router {
                 member: false,
             }])
         });
+        tx.expect_complete_idempotency_key()
+            .returning(|_, _, _| Ok(true));
         tx.expect_commit().returning(|| Ok(()));
         tx.expect_rollback().returning(|| Ok(()));
 
@@ -230,10 +232,14 @@ fn build_app() -> Router {
             .with_protected_resource(mcp_protected_resource),
     );
 
+    let tokens: Arc<dyn canopy_services::token::TokenFactory> =
+        Arc::new(canopy_services::token::TokenGenerator::new());
+
     let bearer = Arc::new(BearerAuthService::new(
         oauth_resource,
         users.clone(),
         accounts.clone(),
+        tokens.clone(),
     ));
 
     let bootstrap = Arc::new(BootstrapService::new(
@@ -255,24 +261,29 @@ fn build_app() -> Router {
 
     let acp = Arc::new(canopy_services::acp::AcpService::new(
         Arc::new(canopy_acp::MockAcpClient::new()),
-        Arc::new(canopy_services::acp::MockAcpDispatcher::new()),
         Arc::new(canopy_server_repositories::acp_session::MockAcpSessionRepository::new()),
         users.clone(),
         Arc::new(canopy_services::user::UserService::new(
             users.clone(),
             accounts,
+            tokens,
         )),
         authorization.clone(),
         acp_config,
     ));
 
+    let mut idempotency = MockIdempotencyRepository::new();
+    idempotency
+        .expect_claim()
+        .returning(|_| Ok(ClaimOutcome::Acquired));
+    idempotency.expect_release().returning(|_, _| Ok(true));
+
     let rpc = Arc::new(PluginService::new(
         plugins,
-        users,
+        Arc::new(idempotency),
         authorization,
-        Arc::new(MockEventBus::new()),
-        Arc::new(canopy_services::acp::MockAcpEventProcessor::new()),
         Arc::new(executor),
+        None,
         PluginServiceConfig::default(),
     ));
 
@@ -643,12 +654,16 @@ async fn protected_resource_metadata_and_authenticated_tools_work_with_mocks() {
 async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
     use canopy_protocol::{ApiScope, McpScope, Scope};
     use canopy_server_repositories::users::ApiToken;
-    use canopy_services::authn::{API_TOKEN_PREFIX, api_token_hash};
+    use canopy_services::{
+        authn::API_TOKEN_PREFIX,
+        token::{TokenFactory, TokenGenerator},
+    };
 
+    let tokens: Arc<dyn TokenFactory> = Arc::new(TokenGenerator::new());
     let mcp_secret = format!("{API_TOKEN_PREFIX}mcp-agent-secret-0123456789");
     let api_only_secret = format!("{API_TOKEN_PREFIX}api-only-secret-0123456789");
-    let mcp_hash = api_token_hash(&mcp_secret);
-    let api_only_hash = api_token_hash(&api_only_secret);
+    let mcp_hash = tokens.hash(&mcp_secret);
+    let api_only_hash = tokens.hash(&api_only_secret);
     let now = Utc::now();
 
     let mut tenants = MockTenantRepository::new();
@@ -734,6 +749,7 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
         oauth_resource,
         users.clone(),
         accounts.clone(),
+        tokens.clone(),
     ));
 
     let bootstrap = Arc::new(BootstrapService::new(
@@ -755,12 +771,12 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
 
     let acp = Arc::new(canopy_services::acp::AcpService::new(
         Arc::new(canopy_acp::MockAcpClient::new()),
-        Arc::new(canopy_services::acp::MockAcpDispatcher::new()),
         Arc::new(canopy_server_repositories::acp_session::MockAcpSessionRepository::new()),
         users.clone(),
         Arc::new(canopy_services::user::UserService::new(
             users.clone(),
             accounts,
+            tokens,
         )),
         authorization.clone(),
         acp_config,
@@ -768,11 +784,10 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
 
     let rpc = Arc::new(PluginService::new(
         plugins,
-        users,
+        Arc::new(MockIdempotencyRepository::new()),
         authorization,
-        Arc::new(MockEventBus::new()),
-        Arc::new(canopy_services::acp::MockAcpEventProcessor::new()),
         Arc::new(MockPluginExecutor::new()),
+        None,
         PluginServiceConfig::default(),
     ));
 
@@ -844,14 +859,16 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
     };
     use canopy_services::{
         acp::AcpService,
-        authn::{API_TOKEN_PREFIX, BearerAuthService, api_token_hash},
+        authn::{API_TOKEN_PREFIX, BearerAuthService},
+        token::{TokenFactory, TokenGenerator},
         user::UserService,
     };
 
+    let tokens: Arc<dyn TokenFactory> = Arc::new(TokenGenerator::new());
     let human_secret = format!("{API_TOKEN_PREFIX}human-token-0123456789abcdef");
     let agent_secret = format!("{API_TOKEN_PREFIX}agent-token-0123456789abcdef");
-    let human_hash = api_token_hash(&human_secret);
-    let agent_hash = api_token_hash(&agent_secret);
+    let human_hash = tokens.hash(&human_secret);
+    let agent_hash = tokens.hash(&agent_secret);
     let session_id = AcpSessionId::from(Uuid::from_u128(555));
     let now = Utc::now();
 
@@ -913,7 +930,11 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
     let plugins = Arc::new(MockPluginRepository::new());
 
     let accounts = AccountVerifier::new(users.clone(), tenants.clone());
-    let user_service = Arc::new(UserService::new(users.clone(), accounts.clone()));
+    let user_service = Arc::new(UserService::new(
+        users.clone(),
+        accounts.clone(),
+        tokens.clone(),
+    ));
 
     let authorization = Arc::new(AuthorizationService::new(
         users.clone(),
@@ -928,7 +949,6 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
 
     let acp = Arc::new(AcpService::new(
         Arc::new(MockAcpClient::new()),
-        Arc::new(canopy_services::acp::MockAcpDispatcher::new()),
         Arc::new(MockAcpSessionRepository::new()),
         users.clone(),
         user_service,
@@ -948,7 +968,12 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
         accounts.clone(),
     ));
 
-    let bearer = Arc::new(BearerAuthService::new(oauth, users.clone(), accounts));
+    let bearer = Arc::new(BearerAuthService::new(
+        oauth,
+        users.clone(),
+        accounts,
+        tokens,
+    ));
 
     let bootstrap = Arc::new(BootstrapService::new(
         users.clone(),
@@ -958,11 +983,10 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
 
     let rpc = Arc::new(PluginService::new(
         plugins,
-        users,
+        Arc::new(MockIdempotencyRepository::new()),
         authorization,
-        Arc::new(MockEventBus::new()),
-        Arc::new(canopy_services::acp::MockAcpEventProcessor::new()),
         Arc::new(MockPluginExecutor::new()),
+        None,
         PluginServiceConfig::default(),
     ));
 

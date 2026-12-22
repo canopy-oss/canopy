@@ -27,6 +27,7 @@ mod agent_system_prompt;
 mod agent_transport;
 mod config;
 mod service;
+pub mod tasks;
 
 pub use agent_system_prompt::{AgentSystemPrompt, InvalidAgentSystemPrompt};
 pub use agent_transport::{AgentTransport, InvalidAgentTransport};
@@ -238,36 +239,6 @@ impl From<AcpClientError> for AcpServiceError {
     }
 }
 
-impl From<AcpDispatchError> for AcpServiceError {
-    fn from(error: AcpDispatchError) -> Self {
-        Self::Internal(error.into())
-    }
-}
-
-/// Operation performed by a pre-approved [`AcpDispatch`] job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AcpDispatchKind {
-    StartSession,
-    Prompt,
-}
-
-/// Pre-approved ACP work item dispatched asynchronously to an [`AcpDispatcher`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct AcpDispatch {
-    pub tenant_id: TenantId,
-    pub session_id: AcpSessionId,
-    pub endpoint: AcpEndpoint,
-    pub mcp_servers: Vec<McpServer>,
-    pub prompt: Vec<ContentBlock>,
-    pub kind: AcpDispatchKind,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum AcpDispatchError {
-    #[error("acp dispatch failed: {0}")]
-    Internal(#[source] anyhow::Error),
-}
-
 /// Outbound port for issuing ephemeral session-bound MCP API tokens for agent users.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 #[async_trait]
@@ -350,35 +321,4 @@ impl AcpAuthorizer for AuthorizationService {
     ) -> Result<(), AuthorizationError> {
         self.authorize_user_policy(tenant_id, user_id, policy).await
     }
-}
-
-/// Outbound port for executing pre-approved ACP session work asynchronously.
-#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
-#[async_trait]
-pub trait AcpDispatcher: Send + Sync {
-    async fn dispatch(&self, work: AcpDispatch) -> Result<(), AcpDispatchError>;
-}
-
-/// Post-commit trigger invoked by [`crate::rpc::PluginService`] to start ACP sessions and notify of plugin events.
-#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
-#[async_trait]
-pub trait AcpEventProcessor: Send + Sync {
-    async fn start_session(
-        &self,
-        tenant_id: TenantId,
-        session_id: AcpSessionId,
-        triggered_by: UserId,
-        prompt: String,
-        context: Option<serde_json::Value>,
-    ) -> Result<(), AcpServiceError>;
-
-    async fn on_plugin_event(
-        &self,
-        tenant_id: TenantId,
-        instance_id: PluginInstanceId,
-        triggered_by: UserId,
-        event_name: String,
-        payload: serde_json::Value,
-        access: PluginPolicy,
-    ) -> Result<(), AcpServiceError>;
 }

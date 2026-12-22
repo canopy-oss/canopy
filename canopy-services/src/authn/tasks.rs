@@ -1,0 +1,148 @@
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+
+use async_trait::async_trait;
+use canopy_server_repositories::oauth::PendingOAuthAuthorizationRepository;
+use chrono::Utc;
+
+use crate::tasks::ScheduledTask;
+
+use super::{SessionService, oauth::Storage};
+
+const DEFAULT_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Schedule settings for [`SweepSessions`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SweepSessionsConfig {
+    pub interval: Duration,
+}
+
+impl Default for SweepSessionsConfig {
+    fn default() -> Self {
+        Self {
+            interval: DEFAULT_SWEEP_INTERVAL,
+        }
+    }
+}
+
+/// Periodically deletes expired browser sessions.
+pub struct SweepSessions {
+    sessions: Arc<SessionService>,
+    config: SweepSessionsConfig,
+}
+
+impl SweepSessions {
+    pub fn new(sessions: Arc<SessionService>, config: SweepSessionsConfig) -> Self {
+        Self { sessions, config }
+    }
+}
+
+#[async_trait]
+impl ScheduledTask for SweepSessions {
+    fn name(&self) -> &'static str {
+        "sweep_sessions"
+    }
+
+    fn interval(&self) -> Duration {
+        self.config.interval
+    }
+
+    async fn run(&self) -> anyhow::Result<()> {
+        self.sessions.sweep_expired().await?;
+
+        Ok(())
+    }
+}
+
+/// Schedule settings for [`SweepOAuthStorage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SweepOAuthStorageConfig {
+    pub interval: Duration,
+}
+
+impl Default for SweepOAuthStorageConfig {
+    fn default() -> Self {
+        Self {
+            interval: DEFAULT_SWEEP_INTERVAL,
+        }
+    }
+}
+
+/// Periodically sweeps expired OAuth authorization server storage entries.
+pub struct SweepOAuthStorage<O: Storage + Send + Sync + 'static> {
+    store: Arc<O>,
+    config: SweepOAuthStorageConfig,
+}
+
+impl<O: Storage + Send + Sync + 'static> SweepOAuthStorage<O> {
+    pub fn new(store: Arc<O>, config: SweepOAuthStorageConfig) -> Self {
+        Self { store, config }
+    }
+}
+
+#[async_trait]
+impl<O: Storage + Send + Sync + 'static> ScheduledTask for SweepOAuthStorage<O> {
+    fn name(&self) -> &'static str {
+        "sweep_oauth_storage"
+    }
+
+    fn interval(&self) -> Duration {
+        self.config.interval
+    }
+
+    async fn run(&self) -> anyhow::Result<()> {
+        self.store.sweep_expired(SystemTime::now()).await?;
+
+        Ok(())
+    }
+}
+
+/// Schedule settings for [`SweepPendingOAuth`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SweepPendingOAuthConfig {
+    pub interval: Duration,
+}
+
+impl Default for SweepPendingOAuthConfig {
+    fn default() -> Self {
+        Self {
+            interval: DEFAULT_SWEEP_INTERVAL,
+        }
+    }
+}
+
+/// Periodically deletes expired pending OAuth authorization requests.
+pub struct SweepPendingOAuth {
+    repository: Arc<dyn PendingOAuthAuthorizationRepository>,
+    config: SweepPendingOAuthConfig,
+}
+
+impl SweepPendingOAuth {
+    pub fn new(
+        repository: Arc<dyn PendingOAuthAuthorizationRepository>,
+        config: SweepPendingOAuthConfig,
+    ) -> Self {
+        Self { repository, config }
+    }
+}
+
+#[async_trait]
+impl ScheduledTask for SweepPendingOAuth {
+    fn name(&self) -> &'static str {
+        "sweep_pending_oauth"
+    }
+
+    fn interval(&self) -> Duration {
+        self.config.interval
+    }
+
+    async fn run(&self) -> anyhow::Result<()> {
+        self.repository
+            .delete_expired_pending_authorizations(Utc::now())
+            .await?;
+
+        Ok(())
+    }
+}

@@ -352,6 +352,15 @@ impl PluginRepositoryTransaction for SeaOrmPluginTransaction {
             .map_err(crate::idempotency::queries::map_to_plugin_error)
     }
 
+    async fn enqueue_tasks(
+        &mut self,
+        tasks: Vec<canopy_server_repositories::task::NewTask>,
+    ) -> Result<Vec<canopy_server_repositories::task::TaskId>, PluginRepositoryError> {
+        crate::task::queries::enqueue(&self.tx, tasks)
+            .await
+            .map_err(crate::task::queries::map_to_plugin_error)
+    }
+
     async fn commit(self: Box<Self>) -> Result<(), PluginRepositoryError> {
         self.tx.commit().await.map_err(plugin_error)?;
 

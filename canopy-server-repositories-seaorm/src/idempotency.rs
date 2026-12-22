@@ -50,7 +50,7 @@ impl IdempotencyRepository for SeaOrmIdempotencyRepository {
         queries::release(&self.db, scope, lease_token).await
     }
 
-    async fn delete_expired(&self, before: DateTime<Utc>) -> Result<u64, Error> {
-        queries::delete_expired(&self.db, before).await
+    async fn delete_expired(&self, before: DateTime<Utc>, limit: u64) -> Result<u64, Error> {
+        queries::delete_expired(&self.db, before, limit).await
     }
 }

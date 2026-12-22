@@ -42,8 +42,8 @@ impl PluginAssetService {
         &self,
         request: AssetRequest<'_>,
     ) -> Result<AssetResponse, PluginAssetsServiceError> {
-        let path = PluginFilePath::new(request.path)
-            .map_err(|_| PluginAssetsServiceError::NotFound)?;
+        let path =
+            PluginFilePath::new(request.path).map_err(|_| PluginAssetsServiceError::NotFound)?;
 
         if path == PluginFilePath::server_module() || path.as_path().starts_with("_server") {
             return Err(PluginAssetsServiceError::NotFound);

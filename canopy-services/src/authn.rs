@@ -16,6 +16,7 @@ mod callback;
 mod login;
 pub mod oauth;
 mod session;
+pub mod tasks;
 
 #[cfg(test)]
 mod test_support;

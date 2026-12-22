@@ -1,0 +1,30 @@
+[package]
+name = "canopy-task-worker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1.92"
+backon = "1"
+canopy-acp = { path = "../canopy-acp", features = ["sdk"] }
+canopy-protocol = { path = "../canopy-protocol" }
+canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["in-memory", "redis"] }
+canopy-server-repositories = { path = "../canopy-server-repositories" }
+canopy-server-repositories-seaorm = { path = "../canopy-server-repositories-seaorm", features = ["oauth-as"] }
+canopy-services = { path = "../canopy-services" }
+chrono = "0.4"
+oauth-as = { version = "1", features = ["cimd", "consent", "resource-metadata"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = "0.7"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+uuid = { version = "1.29.0", features = ["v4"] }
+
+[dev-dependencies]
+canopy-server-repositories = { path = "../canopy-server-repositories", features = ["mock"] }
+tokio = { version = "1", features = ["test-util"] }

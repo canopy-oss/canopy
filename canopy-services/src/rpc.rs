@@ -6,7 +6,6 @@ use canopy_protocol::{
     AcpSessionId, JsonObject, PluginApiManifest,
     rpc::{PluginStatus, RpcRequest},
 };
-use canopy_server_event_bus::{Event, EventBus, EventBusMessage, EventSource};
 use canopy_server_repositories::{
     idempotency::{IdempotencyRepository, IdempotencyResponse, IdempotencyScope},
     plugin::{
@@ -15,17 +14,20 @@ use canopy_server_repositories::{
         PluginRepositoryTransaction, Put, Query,
     },
     tenant::TenantId,
-    users::{UserId, UserRepository, UserRepositoryError},
+    users::{UserId, UserRepositoryError},
 };
+use chrono::Utc;
 use moka::future::Cache as MokaCache;
+use tokio::sync::Notify;
 
 use crate::{
-    acp::{AcpEventProcessor, NewAgentSession},
+    acp::{NewAgentSession, tasks::AcpStartSessionTask},
     authz::{AccessRequirement, AuthorizationError, AuthorizationService},
     idempotency::{
         ExecutedWork, IdempotencyConfig, IdempotentExecutionError, IdempotentOutcome,
         IdempotentRequest, WorkError,
     },
+    tasks::into_new_task,
 };
 
 pub use canopy_server_repositories::{
@@ -35,10 +37,12 @@ pub use canopy_server_repositories::{
 
 mod idempotency_key;
 mod runtime;
+pub mod tasks;
 mod validation;
 
 pub use idempotency_key::IdempotencyKey;
-use runtime::{PendingAgentSession, TransactionalPluginRuntime};
+use runtime::TransactionalPluginRuntime;
+use tasks::PluginEventTask;
 use validation::ValidatePayload;
 
 const DEFAULT_MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
@@ -336,26 +340,18 @@ pub trait PluginExecutor: Send + Sync {
     ) -> Result<InvocationOutput, PluginExecutorError>;
 }
 
-struct PostCommitWork {
-    pending_sessions: Vec<PendingAgentSession>,
-    emitted_events: Vec<EmittedPluginEvent>,
-    instance_policy: Option<PluginPolicy>,
-}
-
 struct TransactionalInvocation {
     transaction: Box<dyn PluginRepositoryTransaction>,
     response: serde_json::Value,
-    post_commit: PostCommitWork,
+    enqueued_tasks: bool,
 }
 
-impl From<TransactionalInvocation>
-    for ExecutedWork<Box<dyn PluginRepositoryTransaction>, PostCommitWork>
-{
+impl From<TransactionalInvocation> for ExecutedWork<Box<dyn PluginRepositoryTransaction>, bool> {
     fn from(value: TransactionalInvocation) -> Self {
         Self {
             transaction: value.transaction,
             response: value.response,
-            post_commit: value.post_commit,
+            post_commit: value.enqueued_tasks,
         }
     }
 }
@@ -387,25 +383,20 @@ impl From<PluginServiceError>
 pub struct PluginService {
     plugins: Arc<dyn PluginRepository>,
     idempotency: Arc<dyn IdempotencyRepository>,
-    users: Arc<dyn UserRepository>,
     authorization: Arc<AuthorizationService>,
-    events: Arc<dyn EventBus>,
-    acp: Arc<dyn AcpEventProcessor>,
     executor: Arc<dyn PluginExecutor>,
+    task_wakeup: Option<Arc<Notify>>,
     manifests: MokaCache<PluginIdentity, Arc<PluginApiManifest>>,
     config: PluginServiceConfig,
 }
 
 impl PluginService {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         plugins: Arc<dyn PluginRepository>,
         idempotency: Arc<dyn IdempotencyRepository>,
-        users: Arc<dyn UserRepository>,
         authorization: Arc<AuthorizationService>,
-        events: Arc<dyn EventBus>,
-        acp: Arc<dyn AcpEventProcessor>,
         executor: Arc<dyn PluginExecutor>,
+        task_wakeup: Option<Arc<Notify>>,
         config: PluginServiceConfig,
     ) -> Self {
         let manifests = MokaCache::new(config.manifest_cache_capacity.get() as u64);
@@ -413,11 +404,9 @@ impl PluginService {
         Self {
             plugins,
             idempotency,
-            users,
             authorization,
-            events,
-            acp,
             executor,
+            task_wakeup,
             manifests,
             config,
         }
@@ -519,10 +508,11 @@ impl PluginService {
             }
             IdempotentOutcome::Executed {
                 response,
-                post_commit,
+                post_commit: enqueued_tasks,
             } => {
-                self.dispatch_post_commit(tenant_id, user_id, instance_id, post_commit)
-                    .await;
+                if enqueued_tasks && let Some(wakeup) = &self.task_wakeup {
+                    wakeup.notify_one();
+                }
 
                 Ok(response)
             }
@@ -596,81 +586,69 @@ impl PluginService {
                     None
                 };
 
+                let now = Utc::now();
+                let mut tasks = Vec::with_capacity(pending_sessions.len() + emitted_events.len());
+
+                for pending in pending_sessions {
+                    let task = AcpStartSessionTask {
+                        session_id: pending.session_id,
+                        triggered_by: user_id,
+                        prompt: pending.prompt,
+                        context: pending.context,
+                    };
+
+                    match into_new_task(tenant_id, &task, now) {
+                        Ok(new_task) => tasks.push(new_task),
+                        Err(error) => {
+                            rollback_plugin_transaction(transaction).await;
+
+                            return Err(PluginServiceError::InternalEngineError(error.into()));
+                        }
+                    }
+                }
+
+                for emitted in emitted_events {
+                    let access = match (&emitted.access, &instance_policy) {
+                        (PluginPolicy::Inherited, Some(policy)) => policy.clone(),
+                        _ => emitted.access,
+                    };
+
+                    let task = PluginEventTask {
+                        instance_id,
+                        triggered_by: user_id,
+                        name: emitted.name,
+                        payload: emitted.payload,
+                        access,
+                    };
+
+                    match into_new_task(tenant_id, &task, now) {
+                        Ok(new_task) => tasks.push(new_task),
+                        Err(error) => {
+                            rollback_plugin_transaction(transaction).await;
+
+                            return Err(PluginServiceError::InternalEngineError(error.into()));
+                        }
+                    }
+                }
+
+                let enqueued_tasks = !tasks.is_empty();
+
+                if enqueued_tasks && let Err(error) = transaction.enqueue_tasks(tasks).await {
+                    rollback_plugin_transaction(transaction).await;
+
+                    return Err(error.into());
+                }
+
                 Ok(TransactionalInvocation {
                     transaction,
                     response: data,
-                    post_commit: PostCommitWork {
-                        pending_sessions,
-                        emitted_events,
-                        instance_policy,
-                    },
+                    enqueued_tasks,
                 })
             }
             Err(error) => {
                 rollback_plugin_transaction(transaction).await;
 
                 Err(error)
-            }
-        }
-    }
-
-    async fn dispatch_post_commit(
-        &self,
-        tenant_id: TenantId,
-        user_id: UserId,
-        instance_id: PluginInstanceId,
-        post_commit: PostCommitWork,
-    ) {
-        for pending in post_commit.pending_sessions {
-            if let Err(error) = self
-                .acp
-                .start_session(
-                    tenant_id,
-                    pending.session_id,
-                    user_id,
-                    pending.prompt,
-                    pending.context,
-                )
-                .await
-            {
-                tracing::warn!(tenant_id = %tenant_id, %instance_id, %error, "acp session start was not dispatched");
-            }
-        }
-
-        let source = EventSource::PluginInstance { instance_id };
-
-        for emitted in post_commit.emitted_events {
-            let access = match (&emitted.access, &post_commit.instance_policy) {
-                (PluginPolicy::Inherited, Some(policy)) => policy.clone(),
-                _ => emitted.access,
-            };
-
-            let published = EventBusMessage {
-                event: Event {
-                    name: emitted.name.clone(),
-                    source,
-                    payload: emitted.payload.clone(),
-                },
-                access: access.clone(),
-            };
-
-            if let Err(error) = self.events.publish(tenant_id, published).await {
-                tracing::warn!(tenant_id = %tenant_id, ?source, %error, "plugin event was not published");
-            }
-
-            if let Err(error) = self
-                .acp
-                .on_plugin_event(
-                    tenant_id,
-                    instance_id,
-                    user_id,
-                    emitted.name,
-                    emitted.payload,
-                    access,
-                )
-                .await
-            {
-                tracing::warn!(tenant_id = %tenant_id, %instance_id, %error, "acp event delivery was not dispatched");
             }
         }
     }

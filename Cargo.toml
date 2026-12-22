@@ -14,6 +14,7 @@ members = [
     "canopy-plugin",
     "canopy-protocol",
     "canopy-services",
+    "canopy-task-worker",
     "canopy-server-event-bus",
     "canopy-server-repositories",
     "canopy-server-repositories-seaorm",

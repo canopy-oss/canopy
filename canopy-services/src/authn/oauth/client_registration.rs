@@ -34,11 +34,7 @@ pub(crate) fn first_party_client_info(client_id: &str) -> Option<FirstPartyClien
     }
 }
 
-fn public_native_client(
-    client_id: &str,
-    name: &str,
-    redirect_uri: &str,
-) -> anyhow::Result<Client> {
+fn public_native_client(client_id: &str, name: &str, redirect_uri: &str) -> anyhow::Result<Client> {
     Ok(Client {
         client_id: ClientId::new(client_id),
         auth: ClientAuth::Public,

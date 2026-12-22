@@ -7,6 +7,7 @@ pub mod health;
 pub mod idempotency;
 pub mod plugin_assets;
 pub mod rpc;
+pub mod tasks;
 pub mod tenant;
 pub mod token;
 pub mod user;

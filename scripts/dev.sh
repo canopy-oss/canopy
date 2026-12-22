@@ -110,14 +110,7 @@ run cargo run -p canopy-cli -- plugin build \
 run cargo run -p canopy-cli -- plugin push \
     "$dev_dir/workspace.plugin" 127.0.0.1:5000/canopy/workspace:1.0.0 --plain-http
 
-if [[ ! -f target/nsh-web/index.html ]] \
-    || [[ ! -f target/nsh-web/shell.js ]] \
-    || [[ ! -f target/nsh-web/nsh.wasm ]] \
-    || [[ ! -f target/nsh-web/nsh.js ]] \
-    || [[ ! -f target/nsh-web/canopy_app_web_bridge.js ]] \
-    || [[ ! -f target/nsh-web/canopy_app_web_bridge_bg.wasm ]]; then
-    run bash scripts/build-web.sh
-fi
+run bash scripts/build-web.sh
 
 export CANOPY_SERVER_CONFIG="$dev_dir/canopy.toml"
 export CANOPY_NSH_WEB_DIR="target/nsh-web"

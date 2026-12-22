@@ -1,7 +1,7 @@
 use canopy_server_repositories::{
     acp_session::AcpSessionRepositoryError, idempotency::IdempotencyRepositoryError,
-    plugin::PluginRepositoryError, tenant::TenantRepositoryError, users::UserRepositoryError,
-    webhook::WebhookRepositoryError,
+    plugin::PluginRepositoryError, task::TaskRepositoryError, tenant::TenantRepositoryError,
+    users::UserRepositoryError, webhook::WebhookRepositoryError,
 };
 use sea_orm::{DbErr, RuntimeErr, sqlx::error::DatabaseError};
 
@@ -28,7 +28,6 @@ pub(crate) fn is_transaction_conflict(error: &DbErr) -> bool {
     }
 }
 
-#[cfg(feature = "oauth-as")]
 pub(crate) fn is_unique_violation(error: &DbErr) -> bool {
     database_error(error).is_some_and(|error| error.is_unique_violation())
 }
@@ -132,4 +131,16 @@ pub(crate) fn idempotency_error(error: DbErr) -> IdempotencyRepositoryError {
     }
 
     IdempotencyRepositoryError::Storage(error.into())
+}
+
+pub(crate) fn task_error(error: DbErr) -> TaskRepositoryError {
+    if is_transaction_conflict(&error) {
+        return TaskRepositoryError::TransactionConflict;
+    }
+
+    if database_error(&error).is_some_and(|error| error.is_foreign_key_violation()) {
+        return TaskRepositoryError::NotFound;
+    }
+
+    TaskRepositoryError::Storage(error.into())
 }

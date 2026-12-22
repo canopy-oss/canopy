@@ -1,6 +1,4 @@
-use crate::{
-    acp_dispatcher::InMemoryAcpDispatcher, config::Config, routes::auth::cookies::AuthCookies,
-};
+use crate::{config::Config, routes::auth::cookies::AuthCookies};
 use anyhow::Context;
 use canopy_acp::AcpSdkClient;
 use canopy_plugin_cache::{
@@ -13,15 +11,16 @@ use canopy_server_event_bus::{
 use canopy_server_repositories_seaorm::{
     SeaOrmAcpSessionRepository, SeaOrmIdempotencyRepository, SeaOrmOAuthRepository,
     SeaOrmPendingLoginRepository, SeaOrmPendingOAuthAuthorizationRepository,
-    SeaOrmPluginRepository, SeaOrmTenantRepository, SeaOrmUserRepository, SeaOrmWebhookRepository,
+    SeaOrmPluginRepository, SeaOrmTaskRepository, SeaOrmTenantRepository, SeaOrmUserRepository,
+    SeaOrmWebhookRepository,
 };
 use canopy_services::{
-    acp::{AcpDispatcher, AcpService, AcpServiceConfig, AgentTransportPolicy},
+    acp::{AcpService, AcpServiceConfig, AgentTransportPolicy},
     authn::{
         AccountVerifier, AuthenticationService, BearerAuthService, SessionConfig, SessionService,
         oauth::{
             self, ApiScope, AuthorizationServer, HttpClientMetadataResolver, OAuthConfig,
-            OAuthConsentService, OAuthResourceService, PublicOrigin, Storage,
+            OAuthConsentService, OAuthResourceService, PublicOrigin,
         },
     },
     authz::AuthorizationService,
@@ -30,17 +29,18 @@ use canopy_services::{
     health::HealthCheckService,
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
+    tasks::{CanopyTasks, register_canopy_tasks},
     tenant::TenantService,
     token::{TokenFactory, TokenGenerator},
     user::UserService,
     utils::http::{CanopyHttpClient, HttpConfig},
     webhook::WebhookService,
 };
+use canopy_task_worker::WorkerRuntime;
 use oci_client::secrets::RegistryAuth;
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -204,38 +204,6 @@ impl AppState {
             oauth_server.register_client(client).await?;
         }
 
-        if config.database.sweep_expired {
-            use canopy_server_repositories::oauth::PendingOAuthAuthorizationRepository;
-
-            let oauth_sweeper = oauth_server.clone();
-            let session_sweeper = sessions.clone();
-            let pending_oauth_sweeper = pending_oauth_repository.clone();
-
-            tokio::spawn(async move {
-                let mut interval = tokio::time::interval(Duration::from_secs(60));
-
-                loop {
-                    interval.tick().await;
-
-                    if let Err(error) = oauth_sweeper.store().sweep_expired(SystemTime::now()).await
-                    {
-                        tracing::warn!(%error, "OAuth storage sweep failed");
-                    }
-
-                    if let Err(error) = session_sweeper.sweep_expired().await {
-                        tracing::warn!(%error, "session sweep failed");
-                    }
-
-                    if let Err(error) = pending_oauth_sweeper
-                        .delete_expired_pending_authorizations(chrono::Utc::now())
-                        .await
-                    {
-                        tracing::warn!(%error, "pending OAuth authorization sweep failed");
-                    }
-                }
-            });
-        }
-
         let oauth_http_client = CanopyHttpClient::new(
             HttpConfig::builder()
                 .allow_insecure_loopback(oauth_config.allow_insecure_loopback)
@@ -248,7 +216,7 @@ impl AppState {
         let oauth_consent = Arc::new(OAuthConsentService::new(
             oauth_config.clone(),
             oauth_server.clone(),
-            pending_oauth_repository,
+            pending_oauth_repository.clone(),
             accounts.clone(),
             oauth_resolver,
         ));
@@ -291,14 +259,8 @@ impl AppState {
             .transport_policy(agent_transport_policy)
             .build();
 
-        let acp_dispatcher: Arc<dyn AcpDispatcher> = Arc::new(InMemoryAcpDispatcher::spawn(
-            acp_client.clone(),
-            acp_session_repository.clone(),
-        ));
-
         let acp = Arc::new(AcpService::new(
             acp_client,
-            acp_dispatcher,
             acp_session_repository,
             user_repository.clone(),
             users.clone(),
@@ -312,17 +274,41 @@ impl AppState {
         ));
 
         let idempotency_repository = Arc::new(SeaOrmIdempotencyRepository::new(db.clone()));
+        let task_repository = Arc::new(SeaOrmTaskRepository::new(db.clone()));
+        let task_wakeup = config.worker.enabled.then(|| Arc::new(Notify::new()));
 
         let rpc = Arc::new(PluginRpcService::new(
             plugin_repository.clone(),
-            idempotency_repository,
-            user_repository.clone(),
+            idempotency_repository.clone(),
             authorization.clone(),
-            events_bus.clone(),
-            acp.clone(),
             plugin_executor,
+            task_wakeup.clone(),
             (&config.rpc).into(),
         ));
+
+        if config.worker.enabled {
+            register_canopy_tasks(
+                WorkerRuntime::builder().with_task_queue(
+                    task_repository.clone(),
+                    (&config.worker).into(),
+                    task_wakeup.clone(),
+                ),
+                CanopyTasks {
+                    tasks: task_repository,
+                    idempotency: idempotency_repository,
+                    events: events_bus.clone(),
+                    acp: acp.clone(),
+                    sessions: sessions.clone(),
+                    oauth_store: Arc::new(SeaOrmOAuthRepository::new(db.clone())),
+                    pending_oauth: pending_oauth_repository,
+                    wakeup: task_wakeup,
+                    sweep_expired: config.database.sweep_expired,
+                    sweeps: config.worker.sweeps.clone(),
+                },
+            )
+            .build()
+            .spawn(CancellationToken::new());
+        }
 
         let webhook_repository = Arc::new(SeaOrmWebhookRepository::new(db));
 

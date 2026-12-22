@@ -25,6 +25,7 @@ canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["in
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 canopy-server-repositories-seaorm = { path = "../canopy-server-repositories-seaorm", features = ["oauth-as"] }
 canopy-services = { path = "../canopy-services" }
+canopy-task-worker = { path = "../canopy-task-worker" }
 futures-util = "0.3"
 oauth-as = { version = "1", features = ["http", "axum", "cimd", "consent", "resource-metadata"] }
 oci-client = "0.18"

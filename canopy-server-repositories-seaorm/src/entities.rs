@@ -16,6 +16,7 @@ pub mod plugin_object;
 pub mod plugin_user;
 pub mod rpc_idempotency_key;
 pub mod session;
+pub mod task;
 pub mod tenant;
 pub mod tenant_root_plugin;
 pub mod user;

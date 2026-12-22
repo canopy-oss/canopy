@@ -99,7 +99,6 @@ fn build_app(
 
     let acp = Arc::new(AcpService::new(
         Arc::new(transport),
-        Arc::new(canopy_services::acp::MockAcpDispatcher::new()),
         Arc::new(acp_sessions),
         users,
         user_service,

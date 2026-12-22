@@ -8,8 +8,8 @@ use canopy_server_repositories::{
 };
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, TryInsertResult,
-    sea_query::Expr,
+    ColumnTrait, Condition, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, Statement,
+    TryInsertResult, sea_query::Expr,
 };
 use uuid::Uuid;
 
@@ -198,14 +198,36 @@ pub(crate) async fn release(
 pub(crate) async fn delete_expired(
     db: &impl ConnectionTrait,
     before: DateTime<Utc>,
+    limit: u64,
 ) -> Result<u64, Error> {
-    let result = Entity::delete_many()
-        .filter(Column::ExpiresAt.lte(before))
-        .exec(db)
-        .await
-        .map_err(idempotency_error)?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
 
-    Ok(result.rows_affected)
+    let statement = match db.get_database_backend() {
+        DbBackend::Postgres => Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "DELETE FROM rpc_idempotency_keys
+             WHERE ctid IN (
+                 SELECT ctid FROM rpc_idempotency_keys
+                 WHERE expires_at <= $1
+                 LIMIT $2
+             )",
+            [before.into(), limit.into()],
+        ),
+        backend => Statement::from_sql_and_values(
+            backend,
+            "DELETE FROM rpc_idempotency_keys
+             WHERE rowid IN (
+                 SELECT rowid FROM rpc_idempotency_keys
+                 WHERE expires_at <= ?1
+                 LIMIT ?2
+             )",
+            [before.into(), limit.into()],
+        ),
+    };
+
+    let result = db.execute_raw(statement).await.map_err(idempotency_error)?;
+
+    Ok(result.rows_affected())
 }
 
 pub(crate) fn map_to_plugin_error(error: Error) -> PluginRepositoryError {

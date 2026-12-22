@@ -1,6 +1,5 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use async_trait::async_trait;
 use canopy_protocol::{
     AcpSessionId, AcpSubscriptionId, ApiScope, JsonObject, McpScope, PluginInstanceId,
     PluginPolicy, Scope, TenantId, UserId,
@@ -23,16 +22,15 @@ use crate::{
 };
 
 use super::{
-    AcpAuthorizer, AcpClient, AcpDispatch, AcpDispatchKind, AcpDispatcher, AcpEndpoint,
-    AcpEventProcessor, AcpEventSubscription, AcpServiceConfig, AcpServiceError, AcpSessionSummary,
-    AcpSubscriptionSummary, AcpTokenIssuer, Agent, AgentEventStream, AgentTransport, ContentBlock,
-    CreateAgent, HttpHeader, McpServer, McpServerHttp, SessionId, SessionUpdate, UpdateAgent,
+    AcpAuthorizer, AcpClient, AcpClientError, AcpEndpoint, AcpEventSubscription, AcpServiceConfig,
+    AcpServiceError, AcpSessionSummary, AcpSubscriptionSummary, AcpTokenIssuer, Agent,
+    AgentEventStream, AgentTransport, ContentBlock, CreateAgent, HttpHeader, McpServer,
+    McpServerHttp, SessionId, SessionUpdate, UpdateAgent,
 };
 
 /// Manages ACP agent sessions, event subscriptions, and Admin/Owner transcript observability.
 pub struct AcpService {
     client: Arc<dyn AcpClient>,
-    dispatcher: Arc<dyn AcpDispatcher>,
     sessions: Arc<dyn AcpSessionRepository>,
     users: Arc<dyn UserRepository>,
     token_issuer: Arc<dyn AcpTokenIssuer>,
@@ -43,7 +41,6 @@ pub struct AcpService {
 impl AcpService {
     pub fn new(
         client: Arc<dyn AcpClient>,
-        dispatcher: Arc<dyn AcpDispatcher>,
         sessions: Arc<dyn AcpSessionRepository>,
         users: Arc<dyn UserRepository>,
         token_issuer: Arc<dyn AcpTokenIssuer>,
@@ -52,7 +49,6 @@ impl AcpService {
     ) -> Self {
         Self {
             client,
-            dispatcher,
             sessions,
             users,
             token_issuer,
@@ -463,8 +459,8 @@ impl AcpService {
             > 0)
     }
 
-    /// Prepares and dispatches a pre-approved `StartSession` job for `session_id`.
-    pub async fn start_session(
+    /// Starts an ACP session (creating the remote session if needed) and sends its initial prompt.
+    pub async fn execute_start_session(
         &self,
         tenant_id: TenantId,
         session_id: AcpSessionId,
@@ -498,29 +494,123 @@ impl AcpService {
             .await?;
 
         let rendered_prompt = format_prompt(system_prompt.as_deref(), prompt, context);
+        let mcp_servers = vec![mcp_server];
+        let content = vec![ContentBlock::from(rendered_prompt)];
 
-        let kind = match session.state {
-            AcpSessionState::Creating => AcpDispatchKind::StartSession,
-            AcpSessionState::Ready { .. } => AcpDispatchKind::Prompt,
+        let remote_id = match session.state {
+            AcpSessionState::Creating => {
+                match self
+                    .client
+                    .new_session(&endpoint, mcp_servers.clone())
+                    .await
+                {
+                    Ok(remote_id) => {
+                        self.sessions
+                            .update_state(
+                                tenant_id,
+                                session_id,
+                                AcpSessionState::Ready {
+                                    remote_session_id: remote_id.0.to_string(),
+                                },
+                            )
+                            .await?;
+
+                        remote_id
+                    }
+                    Err(error) => {
+                        if !matches!(error, AcpClientError::Unavailable(_)) {
+                            self.mark_session_failed(tenant_id, session_id).await;
+                        }
+
+                        return Err(error.into());
+                    }
+                }
+            }
+            AcpSessionState::Ready { remote_session_id } => SessionId::new(remote_session_id),
             AcpSessionState::Failed => return Err(AcpServiceError::NotFound),
         };
 
-        self.dispatcher
-            .dispatch(AcpDispatch {
-                tenant_id,
-                session_id,
-                endpoint,
-                mcp_servers: vec![mcp_server],
-                prompt: vec![ContentBlock::from(rendered_prompt)],
-                kind,
-            })
+        self.client
+            .prompt(&endpoint, &remote_id, mcp_servers, content)
             .await?;
 
         Ok(())
     }
 
-    /// Evaluates matching subscriptions for a committed plugin event and dispatches pre-approved prompt jobs.
-    pub async fn on_plugin_event(
+    /// Marks an ACP session as failed and removes its event subscriptions.
+    pub async fn mark_session_failed(&self, tenant_id: TenantId, session_id: AcpSessionId) {
+        if let Err(mark_error) = self
+            .sessions
+            .update_state(tenant_id, session_id, AcpSessionState::Failed)
+            .await
+        {
+            tracing::warn!(
+                %session_id,
+                %mark_error,
+                "failed to mark acp session as failed"
+            );
+        }
+
+        if let Err(cleanup_error) = self
+            .sessions
+            .delete_subscriptions(tenant_id, session_id, None)
+            .await
+        {
+            tracing::warn!(
+                %session_id,
+                %cleanup_error,
+                "failed to clear subscriptions for failed acp session"
+            );
+        }
+    }
+
+    /// Delivers a prompt to an existing ready ACP session.
+    pub async fn execute_prompt(
+        &self,
+        tenant_id: TenantId,
+        session_id: AcpSessionId,
+        triggered_by: UserId,
+        prompt: &str,
+    ) -> Result<(), AcpServiceError> {
+        let session = self
+            .sessions
+            .get(tenant_id, session_id)
+            .await?
+            .ok_or(AcpServiceError::NotFound)?;
+
+        let AcpSessionState::Ready { remote_session_id } = session.state else {
+            return Err(AcpServiceError::NotFound);
+        };
+
+        let (agent, _, transport) = self
+            .load_agent_profile(tenant_id, session.agent_user_id)
+            .await?
+            .ok_or(AcpServiceError::NotFound)?;
+
+        if agent.status != UserStatus::Active {
+            return Err(AcpServiceError::Forbidden);
+        }
+
+        let endpoint = AcpEndpoint::from(&transport);
+
+        let mcp_server = self
+            .mint_mcp_server(tenant_id, triggered_by, &agent, &transport, session_id)
+            .await?;
+
+        self.client
+            .prompt(
+                &endpoint,
+                &SessionId::new(remote_session_id),
+                vec![mcp_server],
+                vec![ContentBlock::from(prompt.to_owned())],
+            )
+            .await?;
+
+        Ok(())
+    }
+
+    /// Evaluates matching subscriptions for a committed plugin event and returns `(session_id, prompt)` pairs.
+    pub async fn matching_event_prompts(
         &self,
         tenant_id: TenantId,
         instance_id: PluginInstanceId,
@@ -528,11 +618,13 @@ impl AcpService {
         event_name: &str,
         payload: &serde_json::Value,
         access: &PluginPolicy,
-    ) -> Result<(), AcpServiceError> {
+    ) -> Result<Vec<(AcpSessionId, String)>, AcpServiceError> {
         let matches = self
             .sessions
             .find_matching_subscriptions(tenant_id, instance_id, event_name)
             .await?;
+
+        let mut prompts = Vec::new();
 
         for matched in matches {
             let session = matched.session;
@@ -545,7 +637,7 @@ impl AcpService {
                 continue;
             }
 
-            let Some((agent, _, transport)) = self
+            let Some((agent, _, _)) = self
                 .load_agent_profile(tenant_id, session.agent_user_id)
                 .await?
             else {
@@ -574,93 +666,13 @@ impl AcpService {
                 continue;
             }
 
-            let endpoint = AcpEndpoint::from(&transport);
-
-            let mcp_server = match self
-                .mint_mcp_server(tenant_id, triggered_by, &agent, &transport, session.id)
-                .await
-            {
-                Ok(server) => server,
-                Err(error) => {
-                    tracing::warn!(
-                        %tenant_id,
-                        session_id = %session.id,
-                        %error,
-                        "failed to mint mcp token for acp event delivery"
-                    );
-
-                    continue;
-                }
-            };
-
-            let prompt = format_event_prompt(event_name, instance_id, payload);
-
-            if let Err(error) = self
-                .dispatcher
-                .dispatch(AcpDispatch {
-                    tenant_id,
-                    session_id: session.id,
-                    endpoint,
-                    mcp_servers: vec![mcp_server],
-                    prompt: vec![ContentBlock::from(prompt)],
-                    kind: AcpDispatchKind::Prompt,
-                })
-                .await
-            {
-                tracing::warn!(
-                    %tenant_id,
-                    session_id = %session.id,
-                    %event_name,
-                    %error,
-                    "failed to enqueue acp event prompt"
-                );
-            }
+            prompts.push((
+                session.id,
+                format_event_prompt(event_name, instance_id, payload),
+            ));
         }
 
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl AcpEventProcessor for AcpService {
-    async fn start_session(
-        &self,
-        tenant_id: TenantId,
-        session_id: AcpSessionId,
-        triggered_by: UserId,
-        prompt: String,
-        context: Option<serde_json::Value>,
-    ) -> Result<(), AcpServiceError> {
-        Self::start_session(
-            self,
-            tenant_id,
-            session_id,
-            triggered_by,
-            &prompt,
-            context.as_ref(),
-        )
-        .await
-    }
-
-    async fn on_plugin_event(
-        &self,
-        tenant_id: TenantId,
-        instance_id: PluginInstanceId,
-        triggered_by: UserId,
-        event_name: String,
-        payload: serde_json::Value,
-        access: PluginPolicy,
-    ) -> Result<(), AcpServiceError> {
-        Self::on_plugin_event(
-            self,
-            tenant_id,
-            instance_id,
-            triggered_by,
-            &event_name,
-            &payload,
-            &access,
-        )
-        .await
+        Ok(prompts)
     }
 }
 

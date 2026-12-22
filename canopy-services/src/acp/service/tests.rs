@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use canopy_acp::{McpServer, MockAcpClient, SessionUpdate};
+use canopy_acp::{McpServer, MockAcpClient, SessionId, SessionUpdate};
 use canopy_protocol::{
     AcpSessionId, AcpSubscriptionId, ApiTokenId, McpScope, PluginInstanceId, PluginPolicy, Scope,
     TenantId, UserId,
@@ -20,9 +20,8 @@ use uuid::Uuid;
 
 use crate::{
     acp::{
-        AcpDispatchKind, AcpEventSubscription, AcpServiceConfig, AcpServiceError, AcpSessionStatus,
-        AgentTransport, CreateAgent, InvalidAgentTransport, MockAcpAuthorizer, MockAcpDispatcher,
-        MockAcpTokenIssuer,
+        AcpEventSubscription, AcpServiceConfig, AcpServiceError, AcpSessionStatus, AgentTransport,
+        CreateAgent, InvalidAgentTransport, MockAcpAuthorizer, MockAcpTokenIssuer,
     },
     authn::{AuthenticatedPrincipal, AuthenticationContext, oauth::PublicOrigin},
     tenant::ManagedAccountRole,
@@ -72,7 +71,6 @@ fn sample_issued_token(session_id: AcpSessionId) -> IssuedApiToken {
 
 fn build_service(
     client: MockAcpClient,
-    dispatcher: MockAcpDispatcher,
     sessions: MockAcpSessionRepository,
     users: MockUserRepository,
     token_issuer: MockAcpTokenIssuer,
@@ -83,7 +81,6 @@ fn build_service(
 
     AcpService::new(
         Arc::new(client),
-        Arc::new(dispatcher),
         Arc::new(sessions),
         Arc::new(users),
         Arc::new(token_issuer),
@@ -93,7 +90,7 @@ fn build_service(
 }
 
 #[tokio::test]
-async fn enqueue_start_session_mints_mcp_token_and_dispatches_preapproved_job() {
+async fn execute_start_session_mints_mcp_token_creates_remote_session_and_prompts() {
     let tenant_id = TenantId::from(Uuid::from_u128(1));
     let session_id = AcpSessionId::from(Uuid::from_u128(2));
     let agent_id = UserId::from(Uuid::from_u128(3));
@@ -128,27 +125,56 @@ async fn enqueue_start_session_mints_mcp_token_and_dispatches_preapproved_job() 
         }))
     });
 
-    let mut dispatcher = MockAcpDispatcher::new();
+    sessions
+        .expect_update_state()
+        .once()
+        .withf(move |t, s, state| {
+            *t == tenant_id
+                && *s == session_id
+                && matches!(
+                    state,
+                    AcpSessionState::Ready { remote_session_id } if remote_session_id == "remote-1"
+                )
+        })
+        .returning(move |t, s, state| {
+            Ok(AcpSession {
+                tenant_id: t,
+                id: s,
+                agent_user_id: agent_id,
+                state,
+                created_at: Utc::now(),
+            })
+        });
 
-    dispatcher.expect_dispatch().once().returning(move |job| {
-        assert_eq!(job.tenant_id, tenant_id);
-        assert_eq!(job.session_id, session_id);
-        assert_eq!(job.kind, AcpDispatchKind::StartSession);
-        assert_eq!(job.mcp_servers.len(), 1);
-        assert!(matches!(job.mcp_servers[0], McpServer::Http(_)));
-        assert_eq!(job.prompt.len(), 1);
+    let mut client = MockAcpClient::new();
 
-        let rendered = serde_json::to_string(&job.prompt[0]).unwrap();
+    client
+        .expect_new_session()
+        .once()
+        .returning(|_, mcp_servers| {
+            assert_eq!(mcp_servers.len(), 1);
+            assert!(matches!(mcp_servers[0], McpServer::Http(_)));
 
-        assert!(rendered.contains("Be concise."));
-        assert!(rendered.contains("Hello agent"));
+            Ok(SessionId::new("remote-1"))
+        });
 
-        Ok(())
-    });
+    client
+        .expect_prompt()
+        .once()
+        .returning(|_, remote_id, _, prompt| {
+            assert_eq!(remote_id.0.as_ref(), "remote-1");
+            assert_eq!(prompt.len(), 1);
+
+            let rendered = serde_json::to_string(&prompt[0]).unwrap();
+
+            assert!(rendered.contains("Be concise."));
+            assert!(rendered.contains("Hello agent"));
+
+            Ok(())
+        });
 
     let service = build_service(
-        MockAcpClient::new(),
-        dispatcher,
+        client,
         sessions,
         users,
         token_issuer,
@@ -156,9 +182,141 @@ async fn enqueue_start_session_mints_mcp_token_and_dispatches_preapproved_job() 
     );
 
     service
-        .start_session(tenant_id, session_id, caller_id, "Hello agent", None)
+        .execute_start_session(tenant_id, session_id, caller_id, "Hello agent", None)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn execute_start_session_preserves_creating_on_transient_error_and_fails_on_permanent_error()
+{
+    use canopy_acp::AcpClientError;
+
+    let tenant_id = TenantId::from(Uuid::from_u128(1));
+    let session_id = AcpSessionId::from(Uuid::from_u128(2));
+    let agent_id = UserId::from(Uuid::from_u128(3));
+    let caller_id = UserId::from(Uuid::from_u128(4));
+
+    // Transient Unavailable error must NOT mark the session Failed or delete subscriptions.
+    let mut users = MockUserRepository::new();
+
+    users
+        .expect_get()
+        .returning(move |_, _| Ok(Some(sample_agent(agent_id))));
+
+    let mut token_issuer = MockAcpTokenIssuer::new();
+
+    token_issuer
+        .expect_issue_agent_token()
+        .once()
+        .returning(move |_, _, _, sid, _| Ok(sample_issued_token(sid)));
+
+    let mut sessions = MockAcpSessionRepository::new();
+
+    sessions.expect_get().once().returning(move |_, _| {
+        Ok(Some(AcpSession {
+            tenant_id,
+            id: session_id,
+            agent_user_id: agent_id,
+            state: AcpSessionState::Creating,
+            created_at: Utc::now(),
+        }))
+    });
+
+    sessions.expect_update_state().never();
+    sessions.expect_delete_subscriptions().never();
+
+    let mut client = MockAcpClient::new();
+
+    client.expect_new_session().once().returning(|_, _| {
+        Err(AcpClientError::Unavailable(anyhow::anyhow!(
+            "agent restarting"
+        )))
+    });
+
+    let service = build_service(
+        client,
+        sessions,
+        users,
+        token_issuer,
+        MockAcpAuthorizer::new(),
+    );
+
+    let err = service
+        .execute_start_session(tenant_id, session_id, caller_id, "Hello", None)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, AcpServiceError::Transport(_)));
+
+    // Permanent Unauthorized error marks the session Failed and clears subscriptions.
+    let mut users = MockUserRepository::new();
+
+    users
+        .expect_get()
+        .returning(move |_, _| Ok(Some(sample_agent(agent_id))));
+
+    let mut token_issuer = MockAcpTokenIssuer::new();
+
+    token_issuer
+        .expect_issue_agent_token()
+        .once()
+        .returning(move |_, _, _, sid, _| Ok(sample_issued_token(sid)));
+
+    let mut sessions = MockAcpSessionRepository::new();
+
+    sessions.expect_get().once().returning(move |_, _| {
+        Ok(Some(AcpSession {
+            tenant_id,
+            id: session_id,
+            agent_user_id: agent_id,
+            state: AcpSessionState::Creating,
+            created_at: Utc::now(),
+        }))
+    });
+
+    sessions
+        .expect_update_state()
+        .once()
+        .withf(move |t, s, state| {
+            *t == tenant_id && *s == session_id && *state == AcpSessionState::Failed
+        })
+        .returning(move |t, s, state| {
+            Ok(AcpSession {
+                tenant_id: t,
+                id: s,
+                agent_user_id: agent_id,
+                state,
+                created_at: Utc::now(),
+            })
+        });
+
+    sessions
+        .expect_delete_subscriptions()
+        .once()
+        .returning(|_, _, _| Ok(1));
+
+    let mut client = MockAcpClient::new();
+
+    client
+        .expect_new_session()
+        .once()
+        .returning(|_, _| Err(AcpClientError::Unauthorized(anyhow::anyhow!("bad token"))));
+
+    let service = build_service(
+        client,
+        sessions,
+        users,
+        token_issuer,
+        MockAcpAuthorizer::new(),
+    );
+
+    let err = service
+        .execute_start_session(tenant_id, session_id, caller_id, "Hello", None)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, AcpServiceError::Internal(_)));
 }
 
 #[tokio::test]
@@ -213,12 +371,7 @@ async fn deliver_event_skips_self_events_and_applies_filter() {
         .expect_get()
         .returning(move |_, _| Ok(Some(sample_agent(agent_id))));
 
-    let mut token_issuer = MockAcpTokenIssuer::new();
-
-    token_issuer
-        .expect_issue_agent_token()
-        .once()
-        .returning(move |_, _, _, sid, _| Ok(sample_issued_token(sid)));
+    let token_issuer = MockAcpTokenIssuer::new();
 
     let mut authorizer = MockAcpAuthorizer::new();
 
@@ -232,32 +385,16 @@ async fn deliver_event_skips_self_events_and_applies_filter() {
         .once()
         .returning(|_, _, _| Ok(()));
 
-    let mut dispatcher = MockAcpDispatcher::new();
-
-    dispatcher.expect_dispatch().once().returning(move |job| {
-        assert_eq!(job.tenant_id, tenant_id);
-        assert_eq!(job.session_id, session_id);
-        assert_eq!(job.kind, AcpDispatchKind::Prompt);
-
-        let rendered = serde_json::to_string(&job.prompt[0]).unwrap();
-
-        assert!(rendered.contains("approval_resolved"));
-        assert!(rendered.contains("apr_1"));
-
-        Ok(())
-    });
-
     let service = build_service(
         MockAcpClient::new(),
-        dispatcher,
         sessions,
         users,
         token_issuer,
         authorizer,
     );
 
-    service
-        .on_plugin_event(
+    let self_triggered = service
+        .matching_event_prompts(
             tenant_id,
             instance_id,
             agent_id,
@@ -268,8 +405,10 @@ async fn deliver_event_skips_self_events_and_applies_filter() {
         .await
         .unwrap();
 
-    service
-        .on_plugin_event(
+    assert!(self_triggered.is_empty());
+
+    let filtered_out = service
+        .matching_event_prompts(
             tenant_id,
             instance_id,
             bob_id,
@@ -280,8 +419,10 @@ async fn deliver_event_skips_self_events_and_applies_filter() {
         .await
         .unwrap();
 
-    service
-        .on_plugin_event(
+    assert!(filtered_out.is_empty());
+
+    let matched = service
+        .matching_event_prompts(
             tenant_id,
             instance_id,
             bob_id,
@@ -291,6 +432,11 @@ async fn deliver_event_skips_self_events_and_applies_filter() {
         )
         .await
         .unwrap();
+
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].0, session_id);
+    assert!(matched[0].1.contains("approval_resolved"));
+    assert!(matched[0].1.contains("apr_1"));
 }
 
 #[tokio::test]
@@ -301,7 +447,6 @@ async fn subscribe_events_requires_acp_session_principal() {
 
     let service = build_service(
         MockAcpClient::new(),
-        MockAcpDispatcher::new(),
         MockAcpSessionRepository::new(),
         MockUserRepository::new(),
         MockAcpTokenIssuer::new(),
@@ -404,7 +549,6 @@ async fn admin_can_list_read_transcript_and_cancel_session() {
 
     let service = build_service(
         client,
-        MockAcpDispatcher::new(),
         sessions,
         users,
         MockAcpTokenIssuer::new(),
@@ -482,7 +626,6 @@ async fn agent_crud_enforces_admin_role_and_transport_policy() {
 
     let service = build_service(
         MockAcpClient::new(),
-        MockAcpDispatcher::new(),
         MockAcpSessionRepository::new(),
         users,
         MockAcpTokenIssuer::new(),

@@ -27,6 +27,46 @@ pub struct Config {
     pub agents: Agents,
     #[serde(default)]
     pub event_bus: EventBus,
+    #[serde(default)]
+    pub worker: Worker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Worker {
+    pub enabled: bool,
+    pub poll_interval_ms: NonZeroU64,
+    pub concurrency: NonZeroUsize,
+    pub lease_seconds: NonZeroU64,
+    pub heartbeat_seconds: NonZeroU64,
+    pub sweeps: canopy_services::tasks::WorkerSweeps,
+}
+
+impl Default for Worker {
+    fn default() -> Self {
+        let task = canopy_task_worker::TaskWorkerConfig::default();
+
+        Self {
+            enabled: true,
+            poll_interval_ms: NonZeroU64::new(task.poll_interval.as_millis() as u64).unwrap(),
+            concurrency: NonZeroUsize::new(task.concurrency).unwrap(),
+            lease_seconds: NonZeroU64::new(task.lease_duration.as_secs()).unwrap(),
+            heartbeat_seconds: NonZeroU64::new(task.heartbeat_interval.as_secs()).unwrap(),
+            sweeps: canopy_services::tasks::WorkerSweeps::default(),
+        }
+    }
+}
+
+impl From<&Worker> for canopy_task_worker::TaskWorkerConfig {
+    fn from(worker: &Worker) -> Self {
+        Self {
+            poll_interval: Duration::from_millis(worker.poll_interval_ms.get()),
+            concurrency: worker.concurrency.get(),
+            lease_duration: Duration::from_secs(worker.lease_seconds.get()),
+            heartbeat_interval: Duration::from_secs(worker.heartbeat_seconds.get()),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -543,5 +583,52 @@ mod tests {
 
             assert!(Config::load(&path).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn worker_config_defaults_to_in_process_and_accepts_overrides() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("canopy.toml");
+
+        let base = format!(
+            "[[registries]]\nhost = 'localhost:5000'\n{}",
+            session_settings()
+        );
+
+        std::fs::write(&path, &base).unwrap();
+
+        let default_config = Config::load(&path).unwrap();
+
+        assert!(default_config.worker.enabled);
+        assert_eq!(default_config.worker.concurrency.get(), 16);
+
+        std::fs::write(
+            &path,
+            format!(
+                "{base}\n[worker]\nenabled = false\nconcurrency = 4\npoll_interval_ms = 500\n[worker.sweeps.idempotency_keys]\ninterval_seconds = 120\nbatch_size = 500\n[worker.sweeps.terminal_tasks]\nretention_seconds = 3600\n[worker.sweeps.sessions]\ninterval_seconds = 300\n"
+            ),
+        )
+        .unwrap();
+
+        let custom_config = Config::load(&path).unwrap();
+        let task_config = canopy_task_worker::TaskWorkerConfig::from(&custom_config.worker);
+        let idempotency_sweep =
+            canopy_services::idempotency::tasks::SweepIdempotencyKeysConfig::from(
+                &custom_config.worker.sweeps.idempotency_keys,
+            );
+        let terminal_tasks_sweep = canopy_services::tasks::SweepTerminalTasksConfig::from(
+            &custom_config.worker.sweeps.terminal_tasks,
+        );
+        let sessions_sweep = canopy_services::authn::tasks::SweepSessionsConfig::from(
+            &custom_config.worker.sweeps.sessions,
+        );
+
+        assert!(!custom_config.worker.enabled);
+        assert_eq!(task_config.concurrency, 4);
+        assert_eq!(task_config.poll_interval, Duration::from_millis(500));
+        assert_eq!(idempotency_sweep.interval, Duration::from_secs(120));
+        assert_eq!(idempotency_sweep.batch_size, 500);
+        assert_eq!(terminal_tasks_sweep.retention, Duration::from_secs(3600));
+        assert_eq!(sessions_sweep.interval, Duration::from_secs(300));
     }
 }

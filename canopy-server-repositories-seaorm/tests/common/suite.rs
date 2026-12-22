@@ -2449,16 +2449,323 @@ pub async fn rpc_idempotency_keys_lifecycle_and_isolation(db: &Db) {
 
     // delete_expired removes only records whose expires_at <= before.
     let deleted = idempotency
-        .delete_expired(now + Duration::hours(2))
+        .delete_expired(now + Duration::hours(2), 100)
         .await
         .unwrap();
 
     assert_eq!(deleted, 1);
 
     let deleted_rest = idempotency
-        .delete_expired(now + Duration::hours(25))
+        .delete_expired(now + Duration::hours(25), 100)
         .await
         .unwrap();
 
     assert!(deleted_rest >= 3);
+}
+
+pub async fn tasks_queue_fifo_leasing_and_cleanup(db: &Db) {
+    use canopy_server_repositories::task::{NewTask, TaskOutcome, TaskRepository};
+    use canopy_server_repositories_seaorm::SeaOrmTaskRepository;
+
+    let tenants = SeaOrmTenantRepository::new(db.clone());
+    let users = SeaOrmUserRepository::new(db.clone());
+    let plugins = SeaOrmPluginRepository::new(db.clone());
+    let tasks = SeaOrmTaskRepository::new(db.clone());
+
+    let tenant = tenants
+        .create(NewTenant {
+            slug: format!("tasks-{}", Uuid::new_v4().simple())
+                .parse()
+                .unwrap(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    let user = users
+        .create(tenant.id, human_user("worker@tasks.test"))
+        .await
+        .unwrap();
+
+    let now = Utc::now();
+
+    // Enqueueing inside a rolled-back PluginRepositoryTransaction leaves zero tasks.
+    let mut rolled_back_tx = plugins.begin_transaction(tenant.id, user.id).await.unwrap();
+
+    rolled_back_tx
+        .enqueue_tasks(vec![NewTask {
+            tenant_id: tenant.id,
+            kind: "plugin_event".into(),
+            ordering_key: None,
+            dedupe_key: None,
+            payload: serde_json::json!({ "rolled_back": true }),
+            max_attempts: 3,
+            available_at: now,
+        }])
+        .await
+        .unwrap();
+
+    rolled_back_tx.rollback().await.unwrap();
+
+    assert!(
+        tasks
+            .claim_next(now, Uuid::new_v4(), now + Duration::seconds(30))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Enqueueing two ordered tasks for the same key and one unordered task atomically.
+    let mut tx = plugins.begin_transaction(tenant.id, user.id).await.unwrap();
+
+    let ids = tx
+        .enqueue_tasks(vec![
+            NewTask {
+                tenant_id: tenant.id,
+                kind: "ordered".into(),
+                ordering_key: Some("session:1".into()),
+                dedupe_key: None,
+                payload: serde_json::json!({ "step": 1 }),
+                max_attempts: 3,
+                available_at: now,
+            },
+            NewTask {
+                tenant_id: tenant.id,
+                kind: "ordered".into(),
+                ordering_key: Some("session:1".into()),
+                dedupe_key: None,
+                payload: serde_json::json!({ "step": 2 }),
+                max_attempts: 3,
+                available_at: now,
+            },
+            NewTask {
+                tenant_id: tenant.id,
+                kind: "unordered".into(),
+                ordering_key: None,
+                dedupe_key: None,
+                payload: serde_json::json!({ "free": true }),
+                max_attempts: 3,
+                available_at: now,
+            },
+        ])
+        .await
+        .unwrap();
+
+    tx.commit().await.unwrap();
+
+    assert_eq!(ids.len(), 3);
+
+    // First claim gets ordered step 1.
+    let lease_one = Uuid::new_v4();
+
+    let first = tasks
+        .claim_next(now, lease_one, now + Duration::seconds(30))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(first.id, ids[0]);
+    assert_eq!(first.attempts, 1);
+
+    // Second concurrent claim skips ordered step 2 (blocked by step 1) and gets the unordered task.
+    let lease_unordered = Uuid::new_v4();
+
+    let second = tasks
+        .claim_next(now, lease_unordered, now + Duration::seconds(30))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(second.id, ids[2]);
+
+    assert!(
+        tasks
+            .finish(
+                second.id,
+                lease_unordered,
+                TaskOutcome::Completed {
+                    completed_at: now + Duration::seconds(5),
+                },
+            )
+            .await
+            .unwrap()
+    );
+
+    // Third claim finds nothing because ordered step 2 is still blocked by step 1.
+    assert!(
+        tasks
+            .claim_next(now, Uuid::new_v4(), now + Duration::seconds(30))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Heartbeat extends the lease when fenced by the active lease_token.
+    assert!(
+        tasks
+            .heartbeat(first.id, lease_one, now + Duration::seconds(60))
+            .await
+            .unwrap()
+    );
+
+    assert!(
+        !tasks
+            .heartbeat(first.id, Uuid::new_v4(), now + Duration::seconds(60))
+            .await
+            .unwrap()
+    );
+
+    // Expired processing lease is reclaimed in place.
+    let lease_reclaimed = Uuid::new_v4();
+
+    let reclaimed = tasks
+        .claim_next(
+            now + Duration::seconds(61),
+            lease_reclaimed,
+            now + Duration::seconds(90),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(reclaimed.id, ids[0]);
+    assert_eq!(reclaimed.attempts, 2);
+
+    // Retrying step 1 with future available_at keeps step 2 blocked until step 1 finishes.
+    assert!(
+        tasks
+            .finish(
+                reclaimed.id,
+                lease_reclaimed,
+                TaskOutcome::Retry {
+                    available_at: now + Duration::seconds(120),
+                    error: "transient".into(),
+                },
+            )
+            .await
+            .unwrap()
+    );
+
+    assert!(
+        tasks
+            .claim_next(
+                now + Duration::seconds(100),
+                Uuid::new_v4(),
+                now + Duration::seconds(130),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // After backoff expires, step 1 is claimed again and completed, unblocking step 2.
+    let lease_final = Uuid::new_v4();
+
+    let retried = tasks
+        .claim_next(
+            now + Duration::seconds(121),
+            lease_final,
+            now + Duration::seconds(150),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(retried.id, ids[0]);
+    assert_eq!(retried.attempts, 3);
+
+    assert!(
+        tasks
+            .finish(
+                retried.id,
+                lease_final,
+                TaskOutcome::Completed {
+                    completed_at: now + Duration::seconds(122),
+                },
+            )
+            .await
+            .unwrap()
+    );
+
+    let step_two_lease = Uuid::new_v4();
+
+    let step_two = tasks
+        .claim_next(
+            now + Duration::seconds(122),
+            step_two_lease,
+            now + Duration::seconds(150),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(step_two.id, ids[1]);
+
+    assert!(
+        tasks
+            .finish(
+                step_two.id,
+                step_two_lease,
+                TaskOutcome::Failed {
+                    completed_at: now + Duration::seconds(123),
+                    error: "permanent".into(),
+                },
+            )
+            .await
+            .unwrap()
+    );
+
+    // Batched cleanup removes terminal tasks up to `limit`.
+    let removed_one = tasks
+        .delete_terminal_before(now + Duration::seconds(200), 1)
+        .await
+        .unwrap();
+
+    assert_eq!(removed_one, 1);
+
+    let removed_rest = tasks
+        .delete_terminal_before(now + Duration::seconds(200), 10)
+        .await
+        .unwrap();
+
+    assert_eq!(removed_rest, 2);
+
+    // Duplicate (tenant_id, dedupe_key) is ignored via ON CONFLICT DO NOTHING.
+    let dedupe = NewTask {
+        tenant_id: tenant.id,
+        kind: "acp_prompt".into(),
+        ordering_key: Some("session:dedupe".into()),
+        dedupe_key: Some("plugin_event:evt-1:session:dedupe".into()),
+        payload: serde_json::json!({ "prompt": "once" }),
+        max_attempts: 3,
+        available_at: now,
+    };
+
+    tasks.enqueue(vec![dedupe.clone()]).await.unwrap();
+    tasks.enqueue(vec![dedupe]).await.unwrap();
+
+    let first_dedupe = tasks
+        .claim_next(now, Uuid::new_v4(), now + Duration::seconds(30))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        tasks
+            .finish(
+                first_dedupe.id,
+                first_dedupe.lease_token,
+                TaskOutcome::Completed { completed_at: now },
+            )
+            .await
+            .unwrap()
+    );
+
+    assert!(
+        tasks
+            .claim_next(now, Uuid::new_v4(), now + Duration::seconds(30))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
