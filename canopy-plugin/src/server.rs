@@ -1,156 +1,229 @@
-use serde::{Serialize, de::DeserializeOwned};
+//! QuickJS server runtime wire DTOs shared between `canopy-plugin-executor-quickjs` and `@canopy/plugin-sdk`.
 
-use crate::{
-    IntoPluginError, IntoPluginStatus, InvokeResponse, PluginError, PluginEvent, PluginPolicy,
-    PluginStatus, RequestContext, RpcCode, RpcError, runtime::PluginRuntimeService,
-};
+use canopy_protocol::JsonObject;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-/// Delivery options for an emitted plugin event.
-#[derive(Debug, Clone, Default)]
-pub struct EmitOptions {
-    pub access: PluginPolicy,
+/// Collection key with an optional range key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct CompositeKeyWire {
+    pub collection_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub range_key: Option<String>,
 }
 
-impl EmitOptions {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    #[must_use]
-    pub fn with_access(mut self, access: PluginPolicy) -> Self {
-        self.access = access;
-
-        self
-    }
+/// Request payload for `ctx.runtime.putObject`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PutObjectRequest {
+    pub key: CompositeKeyWire,
+    #[cfg_attr(any(test, feature = "ts"), ts(type = "unknown"))]
+    pub value: Value,
 }
 
-/// Context passed to server RPC handlers for reading caller metadata, configuration, accessing runtime services, and emitting events.
-pub struct RpcContext<C = serde_json::Value> {
-    request: RequestContext,
-    config: C,
-    events: Vec<PluginEvent>,
-    runtime: PluginRuntimeService,
+/// Stored object record returned by `ctx.runtime` storage operations.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StoredObjectWire {
+    pub key: CompositeKeyWire,
+    #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+    pub revision: u64,
+    pub created_at: String,
+    pub updated_at: Option<String>,
+    pub created_by: String,
+    pub updated_by: String,
+    #[cfg_attr(any(test, feature = "ts"), ts(type = "unknown"))]
+    pub value: Value,
 }
 
-impl<C: DeserializeOwned> TryFrom<RequestContext> for RpcContext<C> {
-    type Error = PluginError;
-
-    fn try_from(request: RequestContext) -> Result<Self, Self::Error> {
-        let config = serde_json::from_str(&request.config).map_err(|error| {
-            PluginError::RuntimeError(format!("invalid plugin configuration: {error}"))
-        })?;
-
-        Ok(Self {
-            request,
-            config,
-            events: Vec::new(),
-            runtime: PluginRuntimeService::new(),
-        })
-    }
+/// Inclusive start and exclusive end bounds for range-key queries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct RangeFilterWire {
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub start: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub end: Option<String>,
 }
 
-impl<C> RpcContext<C> {
-    pub fn request(&self) -> &RequestContext {
-        &self.request
-    }
-
-    /// Return the host runtime service for storage and child plugin instance operations.
-    pub fn runtime(&self) -> &PluginRuntimeService {
-        &self.runtime
-    }
-
-    /// Return the deserialized plugin instance configuration.
-    pub fn config(&self) -> &C {
-        &self.config
-    }
-
-    /// Buffer a tagged JSON event (`{ "name": ..., "payload": ... }`) with [`EmitOptions`] to be published if the handler returns `Ok`.
-    pub fn emit_event<T: Serialize>(
-        &mut self,
-        event: &T,
-        options: EmitOptions,
-    ) -> Result<(), serde_json::Error> {
-        let (name, payload) = decode_tagged_event(event)?;
-        let payload = serde_json::to_string(&payload)?;
-
-        self.events.push(PluginEvent {
-            name,
-            payload,
-            access: options.access.into(),
-        });
-
-        Ok(())
-    }
-
-    pub fn into_events(self) -> Vec<PluginEvent> {
-        self.events
-    }
+/// Pagination cursor for object queries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectCursorWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub range_key: Option<String>,
 }
 
-fn decode_tagged_event<T: Serialize>(
-    event: &T,
-) -> Result<(String, serde_json::Value), serde_json::Error> {
-    #[derive(serde::Deserialize)]
-    struct TaggedEvent {
-        name: String,
+/// Sort direction for `ctx.runtime.queryObjects`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum QueryDirection {
+    #[default]
+    Asc,
+    Desc,
+}
+
+/// Request payload for `ctx.runtime.queryObjects`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectQueryRequest {
+    pub collection_key: String,
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub range: Option<RangeFilterWire>,
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub after: Option<ObjectCursorWire>,
+    pub limit: u16,
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub direction: Option<QueryDirection>,
+}
+
+/// Page of objects returned by `ctx.runtime.queryObjects`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectPageWire {
+    pub objects: Vec<StoredObjectWire>,
+    pub next: Option<ObjectCursorWire>,
+}
+
+/// Plugin name and version pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PluginIdentityWire {
+    pub name: String,
+    pub version: String,
+}
+
+/// Request payload for `ctx.runtime.createInstance`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NewPluginInstanceRequest {
+    pub plugin: PluginIdentityWire,
+    #[serde(default)]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, type = "Record<string, unknown> | null")
+    )]
+    pub config: Option<JsonObject>,
+    #[serde(default)]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, type = "Record<string, unknown> | null")
+    )]
+    pub metadata: Option<JsonObject>,
+}
+
+/// Installed plugin instance record returned by `ctx.runtime`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInstanceRecord {
+    pub id: String,
+    pub plugin: PluginIdentityWire,
+    pub parent: Option<String>,
+    #[cfg_attr(any(test, feature = "ts"), ts(type = "Record<string, unknown>"))]
+    pub config: JsonObject,
+    #[cfg_attr(any(test, feature = "ts"), ts(type = "Record<string, unknown>"))]
+    pub metadata: JsonObject,
+    pub created_at: String,
+    pub updated_at: String,
+    pub created_by: String,
+    pub updated_by: String,
+}
+
+/// Pagination cursor for `ctx.runtime.listChildren`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ChildCursorWire {
+    pub created_at: String,
+    pub id: String,
+}
+
+/// Request payload for `ctx.runtime.listChildren`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ChildQueryRequest {
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub plugin: Option<PluginIdentityWire>,
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub after: Option<ChildCursorWire>,
+    pub limit: u16,
+}
+
+/// Page of child plugin instances returned by `ctx.runtime.listChildren`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ChildPageWire {
+    pub children: Vec<PluginInstanceRecord>,
+    pub next: Option<ChildCursorWire>,
+}
+
+/// Access policy for child instances and emitted plugin events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AccessPolicyWire {
+    Inherited,
+    Public,
+    Membership {
         #[serde(default)]
-        payload: serde_json::Value,
-    }
-
-    let value = serde_json::to_value(event)?;
-    let tagged: TaggedEvent = serde_json::from_value(value)?;
-
-    Ok((tagged.name, tagged.payload))
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        users: Option<Vec<String>>,
+        #[serde(default)]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        groups: Option<Vec<String>>,
+    },
 }
 
-impl IntoPluginError for anyhow::Error {
-    fn into_plugin_error(self) -> PluginError {
-        PluginError::RuntimeError(self.to_string())
-    }
+/// Event subscription attached to an ACP agent session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AcpEventSubscriptionWire {
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub event_name: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, type = "Record<string, unknown> | null")
+    )]
+    pub filter: Option<JsonObject>,
 }
 
-impl IntoPluginError for PluginError {
-    fn into_plugin_error(self) -> PluginError {
-        self
-    }
-}
-
-impl<E: IntoPluginStatus> IntoPluginError for RpcError<E> {
-    fn into_plugin_error(self) -> PluginError {
-        match self {
-            Self::Plugin(error) => error.into_plugin_error(),
-            Self::Other(error) => PluginError::RuntimeError(error.to_string()),
-        }
-    }
-}
-
-/// Deserialize JSON RPC arguments, returning an `InvalidArgument` plugin status on failure.
-pub fn decode_args<T: DeserializeOwned>(args: &str) -> Result<T, PluginError> {
-    serde_json::from_str(args).map_err(|error| {
-        PluginError::Status(PluginStatus {
-            code: RpcCode::InvalidArgument as u8,
-            message: error.to_string(),
-            details: None,
-        })
-    })
-}
-
-/// Serialize a handler return value and buffered events into a WIT [`InvokeResponse`].
-pub fn encode_response<T: Serialize>(
-    value: T,
-    events: Vec<PluginEvent>,
-) -> Result<InvokeResponse, PluginError> {
-    let data = serde_json::to_string(&value)
-        .map_err(|error| PluginError::RuntimeError(error.to_string()))?;
-
-    Ok(InvokeResponse { data, events })
-}
-
-/// Build an `Unimplemented` plugin status for an unknown RPC function name.
-pub fn unknown_function_error(name: String) -> PluginError {
-    PluginError::Status(PluginStatus {
-        code: RpcCode::Unimplemented as u8,
-        message: format!("Unknown function: {name}"),
-        details: None,
-    })
+/// Request payload for `ctx.runtime.createAgentSession`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NewAgentSessionRequest {
+    pub agent_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, type = "unknown"))]
+    pub context: Option<Value>,
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub subscriptions: Option<Vec<AcpEventSubscriptionWire>>,
 }

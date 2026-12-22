@@ -126,10 +126,9 @@ async fn build_app() -> Router {
 
     let server = AuthorizationServer::new(config.to_server_config(), oauth_repository);
 
-    server
-        .register_client(canopy_services::authn::oauth::cli_client().unwrap())
-        .await
-        .unwrap();
+    for client in canopy_services::authn::oauth::first_party_clients().unwrap() {
+        server.register_client(client).await.unwrap();
+    }
 
     let server = Arc::new(server);
 
@@ -648,4 +647,31 @@ async fn admin_scopes_are_rejected_at_consent_for_members() {
     let response = app.oneshot(consent).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn signed_in_first_party_authorize_redirects_directly_without_consent() {
+    let app = build_app().await;
+    let verifier = "first-party-direct-authorize-verifier-0123456789";
+    let challenge = code_challenge_s256(verifier);
+    let resource = urlencoding_minimal(&format!("{ORIGIN}/api"));
+    let redirect = urlencoding_minimal(REDIRECT_URI);
+    let session = cookie(uuid::Uuid::from_u128(2));
+
+    let authorize = Request::get(format!(
+        "/authorize?response_type=code&client_id=canopy-desktop&redirect_uri={redirect}&code_challenge={challenge}&code_challenge_method=S256&scope=api%3Aread&state=direct-1&resource={resource}"
+    ))
+    .header(header::COOKIE, session)
+    .body(Body::empty())
+    .unwrap();
+
+    let response = app.oneshot(authorize).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    let location = response.headers()[header::LOCATION].to_str().unwrap();
+
+    assert!(location.starts_with(&format!("{REDIRECT_URI}?")));
+    assert!(location.contains("code="));
+    assert!(location.contains("state=direct-1"));
 }

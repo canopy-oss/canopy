@@ -18,8 +18,8 @@ use {
         cookie::{Cookie, CookieJar, SameSite},
     },
     canopy_services::authn::oauth::{
-        AuthorizationServer, CanopyAuthorizationRequest, CanopyOAuthSubject, OAuthConsentError,
-        OAuthConsentService, Storage,
+        AuthorizationServer, AuthorizationStart, CanopyAuthorizationRequest, CanopyOAuthSubject,
+        OAuthConsentError, OAuthConsentService, Storage,
     },
     oauth_as::{AuthorizationService, ServiceBuilder, SystemClock},
     std::sync::Arc,
@@ -47,6 +47,9 @@ struct ConsentDetails {
     tenant_slug: String,
     user_display_name: String,
     user_email: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    redirect_url: Option<String>,
 }
 
 impl From<canopy_services::authn::oauth::ConsentDetails> for ConsentDetails {
@@ -63,6 +66,7 @@ impl From<canopy_services::authn::oauth::ConsentDetails> for ConsentDetails {
             tenant_slug: value.tenant_slug,
             user_display_name: value.user_display_name,
             user_email: value.user_email,
+            redirect_url: value.redirect_url,
         }
     }
 }
@@ -198,13 +202,15 @@ async fn get_oauth_consent(
     cookies: CookieJar,
     Extension(policy): Extension<AuthCookies>,
     WithRejection(Query(ConsentQuery { txn }), _): WithRejection<Query<ConsentQuery>, ApiError>,
-) -> Result<Json<ConsentDetails>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let txn_id = txn
         .parse::<Uuid>()
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Invalid authorization request"))?;
 
+    let cookie_name = policy.oauth_name(&txn);
+
     let browser_binding = cookies
-        .get(&policy.oauth_name(&txn))
+        .get(&cookie_name)
         .map(|cookie| cookie.value())
         .ok_or_else(|| {
             ApiError::new(
@@ -222,7 +228,22 @@ async fn get_oauth_consent(
         )
         .await?;
 
-    Ok(Json(value.into()))
+    let cookies = if value.redirect_url.is_some() {
+        let clear_cookie = Cookie::build((cookie_name, ""))
+            .http_only(true)
+            .secure(policy.secure())
+            .same_site(SameSite::Lax)
+            .path("/")
+            .expires(OffsetDateTime::UNIX_EPOCH)
+            .max_age(time::Duration::ZERO)
+            .build();
+
+        cookies.add(clear_cookie)
+    } else {
+        cookies
+    };
+
+    Ok((cookies, Json(ConsentDetails::from(value))))
 }
 
 /// Approve or deny a pending authorization and clear its binding cookie.
@@ -376,13 +397,26 @@ pub(crate) async fn api_metadata(
 
 async fn authorize(
     State(oauth): State<Arc<OAuthConsentService>>,
+    session: Result<AuthenticatedSession, ApiError>,
     Extension(policy): Extension<AuthCookies>,
     Query(params): Query<Vec<(String, String)>>,
 ) -> Response {
     let request = CanopyAuthorizationRequest::from_pairs(params);
 
-    let started = match oauth.start_authorization(request).await {
-        Ok(started) => started,
+    let subject = session
+        .ok()
+        .map(|session| CanopyOAuthSubject::new(session.tenant_id(), session.user_id()));
+
+    let started = match oauth.start_authorization(request, subject).await {
+        Ok(AuthorizationStart::Approved(redirect)) => {
+            let mut response = Redirect::to(&redirect.location).into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+
+            return response;
+        }
+        Ok(AuthorizationStart::Pending(started)) => started,
         Err(OAuthConsentError::AuthorizationRedirectError { location }) => {
             let mut response = Redirect::to(&location).into_response();
             response
@@ -442,6 +476,14 @@ fn authorize_error_response(error: OAuthConsentError) -> Response {
             Json(
                 oauth_as::ErrorResponse::new(oauth_as::ErrorCode::InvalidClient)
                     .with_description("Invalid or unreachable client_id metadata document"),
+            ),
+        )
+            .into_response(),
+        OAuthConsentError::AccountUnavailable | OAuthConsentError::ForbiddenScope => (
+            StatusCode::FORBIDDEN,
+            Json(
+                oauth_as::ErrorResponse::new(oauth_as::ErrorCode::AccessDenied)
+                    .with_description("Account is not permitted to authorize requested scopes"),
             ),
         )
             .into_response(),

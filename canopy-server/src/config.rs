@@ -86,25 +86,25 @@ impl Default for Cache {
 pub struct Rpc {
     pub manifest_cache_capacity: NonZeroUsize,
     pub invocation_timeout_seconds: NonZeroU64,
-    pub max_component_bytes: NonZeroU64,
+    pub max_module_bytes: NonZeroU64,
     pub max_payload_bytes: NonZeroUsize,
     pub max_memory_bytes: NonZeroUsize,
-    pub max_fuel: NonZeroU64,
+    pub max_stack_bytes: NonZeroUsize,
 }
 
 impl Default for Rpc {
     fn default() -> Self {
         let service = canopy_services::rpc::PluginServiceConfig::default();
-        let executor = canopy_plugin_executor_wasmtime::WasmtimeExecutorConfig::default();
+        let executor = canopy_plugin_executor_quickjs::QuickJsExecutorConfig::default();
 
         Self {
             manifest_cache_capacity: service.manifest_cache_capacity,
             invocation_timeout_seconds: NonZeroU64::new(executor.invocation_timeout.as_secs())
                 .unwrap(),
-            max_component_bytes: NonZeroU64::new(executor.max_component_bytes).unwrap(),
+            max_module_bytes: NonZeroU64::new(executor.max_module_bytes).unwrap(),
             max_payload_bytes: NonZeroUsize::new(service.max_payload_bytes).unwrap(),
             max_memory_bytes: NonZeroUsize::new(executor.max_memory_bytes).unwrap(),
-            max_fuel: NonZeroU64::new(executor.max_fuel).unwrap(),
+            max_stack_bytes: NonZeroUsize::new(executor.max_stack_bytes).unwrap(),
         }
     }
 }
@@ -118,13 +118,13 @@ impl From<&Rpc> for canopy_services::rpc::PluginServiceConfig {
     }
 }
 
-impl From<&Rpc> for canopy_plugin_executor_wasmtime::WasmtimeExecutorConfig {
+impl From<&Rpc> for canopy_plugin_executor_quickjs::QuickJsExecutorConfig {
     fn from(rpc: &Rpc) -> Self {
         Self {
             invocation_timeout: Duration::from_secs(rpc.invocation_timeout_seconds.get()),
-            max_component_bytes: rpc.max_component_bytes.get(),
+            max_module_bytes: rpc.max_module_bytes.get(),
             max_memory_bytes: rpc.max_memory_bytes.get(),
-            max_fuel: rpc.max_fuel.get(),
+            max_stack_bytes: rpc.max_stack_bytes.get(),
         }
     }
 }
@@ -359,7 +359,7 @@ mod tests {
         let default_config = Config::load(&path).unwrap();
         let rpc_config = canopy_services::rpc::PluginServiceConfig::from(&default_config.rpc);
         let executor_config =
-            canopy_plugin_executor_wasmtime::WasmtimeExecutorConfig::from(&default_config.rpc);
+            canopy_plugin_executor_quickjs::QuickJsExecutorConfig::from(&default_config.rpc);
 
         assert_eq!(rpc_config.manifest_cache_capacity.get(), 256);
         assert_eq!(executor_config.invocation_timeout, Duration::from_secs(5));
@@ -375,7 +375,7 @@ mod tests {
         let custom_config = Config::load(&path).unwrap();
         let custom_rpc = canopy_services::rpc::PluginServiceConfig::from(&custom_config.rpc);
         let custom_executor =
-            canopy_plugin_executor_wasmtime::WasmtimeExecutorConfig::from(&custom_config.rpc);
+            canopy_plugin_executor_quickjs::QuickJsExecutorConfig::from(&custom_config.rpc);
 
         assert_eq!(custom_rpc.manifest_cache_capacity.get(), 512);
         assert_eq!(custom_executor.invocation_timeout, Duration::from_secs(10));

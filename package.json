@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "workspaces": [
+    "canopy-plugin",
+    "plugins/todo",
+    "plugins/workspace",
+    "canopy-host-nsh"
+  ]
+}

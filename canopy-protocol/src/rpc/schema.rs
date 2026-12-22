@@ -1,19 +1,9 @@
 //! Plugin parameter schemas and API manifest types.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize},
-};
+use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
-use uuid::Uuid;
-
-use crate::{
-    ChildCursor, CollectionKey, Direction, GroupId, PluginIdentity, PluginInstanceId, PluginName,
-    PluginVersion, RangeKey, TenantId, UserId,
-};
 
 /// Primitive or structural JSON Schema type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,140 +174,6 @@ impl ParameterSchema {
     }
 }
 
-/// Describes a type that can be accepted as a plugin RPC parameter.
-pub trait CanopyParameter {
-    const REQUIRED: bool = true;
-
-    fn schema() -> ParameterSchema;
-}
-
-macro_rules! impl_schema_parameter {
-    ($($ty:ty => $schema:expr),* $(,)?) => {
-        $(
-            impl CanopyParameter for $ty {
-                fn schema() -> ParameterSchema {
-                    $schema
-                }
-            }
-        )*
-    };
-}
-
-macro_rules! impl_bounded_int_parameter {
-    ($($ty:ty => ($min:expr, $max:expr)),* $(,)?) => {
-        $(
-            impl CanopyParameter for $ty {
-                fn schema() -> ParameterSchema {
-                    ParameterSchema::integer()
-                        .with_minimum($min)
-                        .with_maximum($max)
-                }
-            }
-        )*
-    };
-}
-
-impl_schema_parameter! {
-    String => ParameterSchema::string(),
-    &str => ParameterSchema::string(),
-    PluginName => ParameterSchema::string(),
-    PluginVersion => ParameterSchema::string(),
-    CollectionKey => ParameterSchema::string(),
-    RangeKey => ParameterSchema::string(),
-    bool => ParameterSchema::boolean(),
-    isize => ParameterSchema::integer(),
-    usize => ParameterSchema::integer().with_minimum(0u64),
-    NonZeroUsize => ParameterSchema::integer().with_minimum(1u64),
-    f32 => ParameterSchema::number(),
-    f64 => ParameterSchema::number(),
-    Uuid => ParameterSchema::string().with_format("uuid"),
-    DateTime<Utc> => ParameterSchema::string().with_format("date-time"),
-    PluginInstanceId => ParameterSchema::string().with_format("uuid"),
-    TenantId => ParameterSchema::string().with_format("uuid"),
-    UserId => ParameterSchema::string().with_format("uuid"),
-    GroupId => ParameterSchema::string().with_format("uuid"),
-}
-
-impl_bounded_int_parameter! {
-    i8 => (i8::MIN, i8::MAX),
-    i16 => (i16::MIN, i16::MAX),
-    i32 => (i32::MIN, i32::MAX),
-    i64 => (i64::MIN, i64::MAX),
-    u8 => (0u8, u8::MAX),
-    u16 => (0u16, u16::MAX),
-    u32 => (0u32, u32::MAX),
-    u64 => (0u64, u64::MAX),
-    NonZeroU8 => (1u8, u8::MAX),
-    NonZeroU16 => (1u16, u16::MAX),
-    NonZeroU32 => (1u32, u32::MAX),
-    NonZeroU64 => (1u64, u64::MAX),
-}
-
-impl<T: CanopyParameter> CanopyParameter for Option<T> {
-    const REQUIRED: bool = false;
-
-    fn schema() -> ParameterSchema {
-        T::schema()
-    }
-}
-
-impl<T: CanopyParameter> CanopyParameter for Vec<T> {
-    fn schema() -> ParameterSchema {
-        ParameterSchema::array(T::schema())
-    }
-}
-
-impl<T: CanopyParameter> CanopyParameter for BTreeMap<String, T> {
-    fn schema() -> ParameterSchema {
-        ParameterSchema::map(T::schema())
-    }
-}
-
-impl<T: CanopyParameter, S> CanopyParameter for HashMap<String, T, S> {
-    fn schema() -> ParameterSchema {
-        ParameterSchema::map(T::schema())
-    }
-}
-
-impl CanopyParameter for PluginIdentity {
-    fn schema() -> ParameterSchema {
-        ParameterSchema::object()
-            .with_property("name", PluginName::schema(), true)
-            .with_property("version", PluginVersion::schema(), true)
-    }
-}
-
-impl CanopyParameter for ChildCursor {
-    fn schema() -> ParameterSchema {
-        ParameterSchema::object()
-            .with_property(
-                "created_at",
-                DateTime::<Utc>::schema().with_description("Creation timestamp of the last item"),
-                true,
-            )
-            .with_property(
-                "id",
-                PluginInstanceId::schema().with_description("Plugin instance ID of the last item"),
-                true,
-            )
-    }
-}
-
-impl CanopyParameter for Direction {
-    fn schema() -> ParameterSchema {
-        ParameterSchema::string_enum(vec![
-            EnumVariantSchema {
-                value: "asc".into(),
-                description: None,
-            },
-            EnumVariantSchema {
-                value: "desc".into(),
-                description: None,
-            },
-        ])
-    }
-}
-
 /// Metadata and input schema for one plugin RPC method.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MethodDescriptor {
@@ -327,12 +183,24 @@ pub struct MethodDescriptor {
     pub input_schema: ParameterSchema,
 }
 
-/// Machine-readable description of a plugin's RPC surface.
+/// Metadata for one event a plugin may emit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventDescriptor {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Machine-readable description of a plugin's RPC, event, and config surface.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginApiManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_schema: Option<ParameterSchema>,
     pub methods: Vec<MethodDescriptor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<EventDescriptor>,
 }
 
 #[cfg(test)]
@@ -342,24 +210,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn option_marks_parameter_optional_and_preserves_inner_schema() {
-        const { assert!(String::REQUIRED) };
-        const { assert!(!Option::<String>::REQUIRED) };
-        assert_eq!(Option::<String>::schema(), ParameterSchema::string());
-    }
-
-    #[test]
     fn serializes_object_and_nonzero_schemas_as_json_schema() {
         let schema = ParameterSchema::object()
             .with_property(
                 "limit",
-                NonZeroU16::schema().with_description("Maximum items to return"),
-                NonZeroU16::REQUIRED,
+                ParameterSchema::integer()
+                    .with_minimum(1u16)
+                    .with_maximum(u16::MAX)
+                    .with_description("Maximum items to return"),
+                true,
             )
             .with_property(
                 "after",
-                Option::<String>::schema().with_description("Omit to start from the first page"),
-                Option::<String>::REQUIRED,
+                ParameterSchema::string().with_description("Omit to start from the first page"),
+                false,
             );
 
         let value = serde_json::to_value(&schema).unwrap();
@@ -428,5 +292,33 @@ mod tests {
                 ]
             })
         );
+    }
+
+    #[test]
+    fn serializes_manifest_with_config_schema_and_events() {
+        let manifest = PluginApiManifest {
+            description: Some("Workspace plugin".into()),
+            config_schema: Some(ParameterSchema::object().with_property(
+                "plugins",
+                ParameterSchema::array(ParameterSchema::object()),
+                false,
+            )),
+            methods: vec![MethodDescriptor {
+                name: "list_workspaces".into(),
+                description: Some("List child instances".into()),
+                input_schema: ParameterSchema::object(),
+            }],
+            events: vec![EventDescriptor {
+                name: "workspace.entry_created".into(),
+                description: Some("Emitted when an entry is created".into()),
+            }],
+        };
+
+        let encoded = serde_json::to_value(&manifest).unwrap();
+        let decoded: PluginApiManifest = serde_json::from_value(encoded.clone()).unwrap();
+
+        assert_eq!(decoded, manifest);
+        assert_eq!(encoded["events"][0]["name"], "workspace.entry_created");
+        assert_eq!(encoded["config_schema"]["type"], "object");
     }
 }

@@ -1,0 +1,50 @@
+[package]
+name = "canopy-client"
+version = "0.1.0"
+edition = "2024"
+description = "Cross-platform Canopy client SDK for native and WebAssembly hosts"
+
+[features]
+default = []
+keyring = ["dep:keyring"]
+oauth-desktop = ["dep:axum", "dep:open"]
+mock = ["dep:mockall", "canopy-api-client/mock"]
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", optional = true }
+canopy-api-client = { path = "../canopy-api-client" }
+canopy-protocol = { path = "../canopy-protocol" }
+futures = "0.3"
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"], optional = true }
+mockall = { version = "0.15", optional = true }
+open = { version = "5", optional = true }
+parking_lot = "0.13"
+reqwest = { version = "0.13", default-features = false, features = ["json", "form"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+backon = { version = "1", default-features = false, features = ["tokio-sleep"] }
+oauth2 = { version = "5", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "rt"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+backon = { version = "1", default-features = false, features = ["gloo-timers-sleep"] }
+gloo-net = { version = "0.6", default-features = false, features = ["websocket"] }
+uuid = { version = "1", features = ["v4", "js"] }
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Storage"] }
+
+[dev-dependencies]
+canopy-api-client = { path = "../canopy-api-client", features = ["mock"] }
+mockall = "0.15"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

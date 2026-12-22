@@ -198,6 +198,10 @@ async fn authenticated_rpc_sets_status_headers_and_preserves_payloads() {
                 },
                 26,
             ))),
+            "app-error-no-details" => Err(PluginExecutorError::PluginError(PluginData::new(
+                PluginStatus::new(RpcCode::NotFound, "missing item"),
+                12,
+            ))),
             "runtime-error" => Err(PluginExecutorError::PluginFault(anyhow::anyhow!(
                 "harness failure"
             ))),
@@ -251,6 +255,20 @@ async fn authenticated_rpc_sets_status_headers_and_preserves_payloads() {
         serde_json::from_slice::<Value>(&body).unwrap(),
         json!({ "reason": "invalid_state" })
     );
+
+    let (status, headers, body) = call(
+        app.clone(),
+        Some(&token(USER_ID)),
+        &instance_id,
+        "app-error-no-details",
+        Value::Null,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(RPC_STATUS_HEADER).unwrap(), "5");
+    assert_eq!(headers.get(RPC_MESSAGE_HEADER).unwrap(), "missing item");
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), Value::Null);
 
     let (status, _, _) = call(
         app.clone(),
@@ -349,7 +367,7 @@ async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
 
         let now = chrono::Utc::now();
 
-        Ok(Some(canopy_protocol::PluginInstance {
+        Ok(Some(canopy_server_repositories::plugin::PluginInstance {
             id,
             identity: canopy_protocol::PluginIdentity::new(
                 canopy_protocol::PluginName::new("example/plugin").unwrap(),
@@ -371,11 +389,13 @@ async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
         Ok(PluginData::new(
             PluginApiManifest {
                 description: Some("Async test fixture plugin".into()),
+                config_schema: None,
                 methods: vec![MethodDescriptor {
                     name: "echo".into(),
                     description: Some("Echoes input arguments".into()),
                     input_schema: ParameterSchema::object(),
                 }],
+                events: vec![],
             },
             64,
         ))

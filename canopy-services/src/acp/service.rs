@@ -2,8 +2,8 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
 use canopy_protocol::{
-    AcpEventSubscription, AcpSessionId, AcpSubscriptionId, ApiScope, JsonObject, McpScope,
-    PluginInstanceId, PluginPolicy, Scope, TenantId, UserId,
+    AcpSessionId, AcpSubscriptionId, ApiScope, JsonObject, McpScope, PluginInstanceId,
+    PluginPolicy, Scope, TenantId, UserId,
 };
 use canopy_server_repositories::{
     acp_session::{
@@ -23,6 +23,7 @@ use crate::{
 };
 
 use super::{
+    AcpEventSubscription,
     AcpAuthorizer, AcpClient, AcpDispatch, AcpDispatchKind, AcpDispatcher, AcpEndpoint,
     AcpEventProcessor, AcpServiceConfig, AcpServiceError, AcpSessionSummary,
     AcpSubscriptionSummary, AcpTokenIssuer, Agent, AgentEventStream, AgentTransport, ContentBlock,

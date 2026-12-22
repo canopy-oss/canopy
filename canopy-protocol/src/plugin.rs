@@ -1,11 +1,8 @@
-//! Shared plugin identity and instance creation types.
+//! Shared plugin identity and policy types.
 
 use std::{fmt, str::FromStr};
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-
-use crate::PluginInstanceId;
 
 /// A `namespace/plugin` name of at most 255 bytes. Both components contain
 /// lowercase ASCII letters and digits, with single underscores between them.
@@ -163,81 +160,8 @@ impl PluginIdentity {
     }
 }
 
-/// Exclusive position in a directory ordered by creation time and instance ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChildCursor {
-    pub created_at: DateTime<Utc>,
-    pub id: PluginInstanceId,
-}
-
-impl From<&PluginInstance> for ChildCursor {
-    fn from(instance: &PluginInstance) -> Self {
-        Self {
-            created_at: instance.created_at,
-            id: instance.id,
-        }
-    }
-}
-
-/// A page of direct children, optionally restricted to one plugin identity.
-#[derive(Debug, Clone)]
-pub struct ChildQuery {
-    pub plugin: Option<PluginIdentity>,
-    pub after: Option<ChildCursor>,
-    pub limit: std::num::NonZeroU16,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChildPage {
-    pub children: Vec<PluginInstance>,
-    pub next: Option<ChildCursor>,
-}
-
-/// JSON object map used for plugin instance configuration and metadata.
+/// JSON object map used for plugin configuration and metadata.
 pub type JsonObject = serde_json::Map<String, serde_json::Value>;
-
-/// Installed plugin instance record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginInstance {
-    pub id: PluginInstanceId,
-    pub identity: PluginIdentity,
-    pub parent: Option<PluginInstanceId>,
-    pub config: JsonObject,
-    pub metadata: JsonObject,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub created_by: crate::UserId,
-    pub updated_by: crate::UserId,
-}
-
-/// Public summary of a plugin instance without server-only configuration or metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginDescription {
-    pub instance_id: PluginInstanceId,
-    pub name: PluginName,
-    pub version: PluginVersion,
-}
-
-impl From<PluginInstance> for PluginDescription {
-    fn from(value: PluginInstance) -> Self {
-        Self {
-            instance_id: value.id,
-            name: value.identity.name,
-            version: value.identity.version,
-        }
-    }
-}
-
-/// Parameters for creating a new plugin instance.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewPluginInstance {
-    pub plugin: PluginIdentity,
-    pub parent: Option<PluginInstanceId>,
-    #[serde(default)]
-    pub config: JsonObject,
-    #[serde(default)]
-    pub metadata: JsonObject,
-}
 
 /// Access policy for a plugin instance or event.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

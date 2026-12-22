@@ -1,5 +1,5 @@
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -43,13 +43,11 @@ pub trait PublisherFactory: Send + Sync {
 /// Errors returned by [`PluginPublishService`].
 #[derive(Debug, thiserror::Error)]
 pub enum PluginPublishError {
-    #[error(
-        "publish identity must match the build's name and version (browser asset paths are fixed at build time)"
-    )]
+    #[error("publish identity must match the build's name and version")]
     IdentityMismatch,
-    #[error("plugin is missing index.html")]
-    MissingIndexHtml,
-    #[error("plugin is missing server.wasm")]
+    #[error("plugin is missing frontend.nshpkg")]
+    MissingFrontendPackage,
+    #[error("plugin is missing server.js")]
     MissingServerModule,
     #[error(transparent)]
     Package(#[from] PluginPackageError),
@@ -88,9 +86,9 @@ impl PluginPublishService {
 
         if !files
             .iter()
-            .any(|(path, _)| path.as_path() == Path::new("index.html"))
+            .any(|(path, _)| *path == PluginFilePath::frontend_script())
         {
-            return Err(PluginPublishError::MissingIndexHtml);
+            return Err(PluginPublishError::MissingFrontendPackage);
         }
 
         if !files

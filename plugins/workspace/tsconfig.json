@@ -1,0 +1,4 @@
+{
+  "extends": "@canopy/plugin-sdk/tsconfig.json",
+  "include": ["src/**/*.ts", "src/**/*.tsx"]
+}

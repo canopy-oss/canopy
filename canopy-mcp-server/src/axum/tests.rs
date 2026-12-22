@@ -9,14 +9,14 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use canopy_protocol::{
-    MethodDescriptor, ParameterSchema, PluginApiManifest, PluginIdentity, PluginInstance,
-    PluginInstanceId, PluginName, PluginVersion,
+    MethodDescriptor, ParameterSchema, PluginApiManifest, PluginIdentity, PluginInstanceId,
+    PluginName, PluginVersion,
 };
 use canopy_server_event_bus::MockEventBus;
 use canopy_server_repositories::{
     plugin::{
         AccessMode, InstanceAccess, MockPluginRepository, MockPluginRepositoryTransaction,
-        PluginRepositoryTransaction,
+        PluginInstance, PluginRepositoryTransaction,
     },
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantId, TenantOidcConfig, TenantSlug},
     users::{HumanDetails, MockUserRepository, User, UserDetails, UserId, UserRole, UserStatus},
@@ -188,11 +188,13 @@ fn build_app() -> Router {
         Ok(PluginData::new(
             PluginApiManifest {
                 description: Some("Workspace plugin".into()),
+                config_schema: None,
                 methods: vec![MethodDescriptor {
                     name: "echo".into(),
                     description: Some("Echoes its input".into()),
                     input_schema: ParameterSchema::object(),
                 }],
+                events: vec![],
             },
             64,
         ))

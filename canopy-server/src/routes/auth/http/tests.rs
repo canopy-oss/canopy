@@ -228,6 +228,7 @@ fn callback_input_uses_the_tenant_query_and_only_the_cookie_for_its_state() {
 fn callback_output_redirects_locally_and_sets_and_clears_the_correct_cookies() {
     let state = "S".repeat(43);
     let session = LoginSession {
+        tenant_slug: "acme".into(),
         token: "opaque-session-secret".into(),
         expires_at: "2026-10-30T12:10:00Z".parse().unwrap(),
         state: state.clone(),
@@ -247,15 +248,17 @@ fn callback_output_redirects_locally_and_sets_and_clears_the_correct_cookies() {
         .collect();
 
     assert_eq!(cookies.len(), 2);
-    assert_eq!(cookies[0].name(), "__Host-canopy_session");
+    assert_eq!(cookies[0].name(), "__Secure-canopy_session");
     assert_eq!(cookies[0].value(), "opaque-session-secret");
+    assert_eq!(cookies[0].path(), Some("/t/acme/"));
     assert_eq!(cookies[1].name(), format!("__Host-canopy_login_{state}"));
     assert_eq!(cookies[1].max_age(), Some(time::Duration::ZERO));
+    assert_eq!(cookies[1].path(), Some("/"));
+
     for cookie in cookies {
         assert_eq!(cookie.http_only(), Some(true));
         assert_eq!(cookie.secure(), Some(true));
         assert_eq!(cookie.same_site(), Some(SameSite::Lax));
-        assert_eq!(cookie.path(), Some("/"));
         assert!(cookie.domain().is_none());
     }
 }
@@ -269,6 +272,7 @@ fn callback_output_rejects_open_redirects_and_invalid_cookie_headers() {
         ("/", "invalid\r\nheader"),
     ] {
         let session = LoginSession {
+            tenant_slug: "acme".into(),
             token: token.into(),
             expires_at: "2026-10-30T12:10:00Z".parse().unwrap(),
             state: "S".repeat(43),
@@ -312,6 +316,7 @@ fn loopback_login_cookie_survives_the_callback_and_uses_matching_session_policy(
     assert_eq!(input.callback.browser_binding, Some(binding));
 
     let session = LoginSession {
+        tenant_slug: "acme".into(),
         token: "opaque-session-secret".into(),
         expires_at: "2026-10-30T12:10:00Z".parse().unwrap(),
         state: state.clone(),
@@ -331,14 +336,15 @@ fn loopback_login_cookie_survives_the_callback_and_uses_matching_session_policy(
 
     assert_eq!(cookies.len(), 2);
     assert_eq!(cookies[0].name(), "canopy_dev_session");
+    assert_eq!(cookies[0].path(), Some("/t/acme/"));
     assert_eq!(cookies[1].name(), format!("canopy_dev_login_{state}"));
     assert_eq!(cookies[1].max_age(), Some(time::Duration::ZERO));
+    assert_eq!(cookies[1].path(), Some("/"));
 
     for cookie in cookies {
         assert_eq!(cookie.secure(), None);
         assert_eq!(cookie.http_only(), Some(true));
         assert_eq!(cookie.same_site(), Some(SameSite::Lax));
-        assert_eq!(cookie.path(), Some("/"));
         assert_eq!(cookie.domain(), None);
     }
 }

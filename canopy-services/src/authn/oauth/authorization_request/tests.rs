@@ -24,16 +24,22 @@ fn request(id: &str) -> CanopyAuthorizationRequest {
 }
 
 #[tokio::test]
-async fn native_requests_reuse_the_registered_client() {
+async fn native_requests_reuse_the_registered_first_party_clients() {
     let resolver = MockClientMetadataResolver::new();
     let server = MockOAuthServer::new();
 
-    let name = request("canopy-cli")
-        .prepare_client(&config(), &resolver, &server)
-        .await
-        .unwrap();
+    for (client_id, expected_name) in [
+        ("canopy-cli", "Canopy CLI"),
+        ("canopy-desktop", "Canopy Desktop"),
+        ("canopy-mobile", "Canopy Mobile"),
+    ] {
+        let name = request(client_id)
+            .prepare_client(&config(), &resolver, &server)
+            .await
+            .unwrap();
 
-    assert_eq!(name, "Canopy CLI");
+        assert_eq!(name, expected_name);
+    }
 }
 
 #[tokio::test]

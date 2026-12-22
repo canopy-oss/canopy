@@ -15,15 +15,15 @@ pub mod origin;
 pub mod resource;
 pub mod subject;
 
-pub use client_registration::cli_client;
+pub use client_registration::{cli_client, desktop_client, first_party_clients, mobile_client};
 
 pub use ::oauth_as::{
     AuthorizationRequest, AuthorizationServer, ClientId, ConsentRecord, IssuedToken,
     ProtectedResourceConfig, ProtectedResourceMetadata, ScopeSet, Storage,
 };
 pub use authorization::{
-    AuthorizationRedirect, ConsentDetails, OAuthConsentError, OAuthConsentService,
-    StartedAuthorization,
+    AuthorizationRedirect, AuthorizationStart, ConsentDetails, OAuthConsentError,
+    OAuthConsentService, StartedAuthorization,
 };
 pub use authorization_request::CanopyAuthorizationRequest;
 pub use canopy_protocol::ApiScope;

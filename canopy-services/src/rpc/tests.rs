@@ -76,11 +76,13 @@ async fn describe_instance_caches_manifest_from_executor() {
         Ok(PluginData::new(
             PluginApiManifest {
                 description: Some("Mocked plugin".into()),
+                config_schema: None,
                 methods: vec![MethodDescriptor {
                     name: "ping".into(),
                     description: Some("Health ping".into()),
                     input_schema: ParameterSchema::object(),
                 }],
+                events: vec![],
             },
             128,
         ))

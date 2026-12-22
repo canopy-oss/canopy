@@ -92,6 +92,22 @@ impl SessionService {
     }
 
     pub async fn verify(&self, token: &str) -> Result<Session, Error> {
+        self.verify_inner(token, None).await
+    }
+
+    pub async fn verify_for_tenant(
+        &self,
+        token: &str,
+        tenant_slug: &str,
+    ) -> Result<Session, Error> {
+        self.verify_inner(token, Some(tenant_slug)).await
+    }
+
+    async fn verify_inner(
+        &self,
+        token: &str,
+        expected_tenant_slug: Option<&str>,
+    ) -> Result<Session, Error> {
         if !valid_login_secret(token) {
             return Err(Error::InvalidSessionToken);
         }
@@ -112,6 +128,12 @@ impl SessionService {
             .ok_or(Error::InvalidSessionToken)?;
 
         if !account.user.is_human() {
+            return Err(Error::InvalidSessionToken);
+        }
+
+        if let Some(expected) = expected_tenant_slug
+            && account.tenant.slug.as_ref() != expected
+        {
             return Err(Error::InvalidSessionToken);
         }
 

@@ -2,8 +2,8 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use canopy_acp::{McpServer, MockAcpClient, SessionUpdate};
 use canopy_protocol::{
-    AcpEventSubscription, AcpSessionId, AcpSubscriptionId, ApiTokenId, McpScope, PluginInstanceId,
-    PluginPolicy, Scope, TenantId, UserId,
+    AcpSessionId, AcpSubscriptionId, ApiTokenId, McpScope, PluginInstanceId, PluginPolicy, Scope,
+    TenantId, UserId,
 };
 use canopy_server_repositories::{
     acp_session::{
@@ -20,8 +20,8 @@ use uuid::Uuid;
 
 use crate::{
     acp::{
-        AcpDispatchKind, AcpServiceConfig, AcpServiceError, AcpSessionStatus, AgentTransport,
-        CreateAgent, InvalidAgentTransport, MockAcpAuthorizer, MockAcpDispatcher,
+        AcpDispatchKind, AcpEventSubscription, AcpServiceConfig, AcpServiceError, AcpSessionStatus,
+        AgentTransport, CreateAgent, InvalidAgentTransport, MockAcpAuthorizer, MockAcpDispatcher,
         MockAcpTokenIssuer,
     },
     authn::{AuthenticatedPrincipal, AuthenticationContext, oauth::PublicOrigin},

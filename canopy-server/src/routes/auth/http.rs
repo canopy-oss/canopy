@@ -72,11 +72,13 @@ impl TryFrom<(LoginSession, AuthCookies)> for CallbackHttpResponse {
         let expiry = OffsetDateTime::from_unix_timestamp(session.expires_at.timestamp())
             .map_err(|_| ApiError::unavailable())?;
 
-        let session_cookie = Cookie::build((policy.session_name(), session.token))
+        let tenant_path = AuthCookies::tenant_session_path(&session.tenant_slug);
+
+        let tenant_cookie = Cookie::build((policy.tenant_session_name(), session.token.clone()))
             .http_only(true)
             .secure(policy.secure())
             .same_site(SameSite::Lax)
-            .path("/")
+            .path(tenant_path)
             .expires(expiry)
             .build();
 
@@ -89,9 +91,25 @@ impl TryFrom<(LoginSession, AuthCookies)> for CallbackHttpResponse {
             .max_age(time::Duration::ZERO)
             .build();
 
+        let mut cookies = vec![tenant_cookie];
+
+        if session.return_path.starts_with("/oauth/authorize") {
+            let oauth_session_cookie = Cookie::build((policy.session_name(), session.token))
+                .http_only(true)
+                .secure(policy.secure())
+                .same_site(SameSite::Lax)
+                .path("/")
+                .expires(expiry)
+                .build();
+
+            cookies.push(oauth_session_cookie);
+        }
+
+        cookies.push(clear_cookie);
+
         let mut response = Redirect::to(&session.return_path).into_response();
 
-        for cookie in [session_cookie, clear_cookie] {
+        for cookie in cookies {
             let header =
                 HeaderValue::from_str(&cookie.to_string()).map_err(|_| ApiError::unavailable())?;
 

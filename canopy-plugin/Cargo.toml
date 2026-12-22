@@ -2,37 +2,35 @@
 name = "canopy-plugin"
 version = "0.1.0"
 edition = "2024"
-
-[dependencies]
-anyhow = "1.0.104"
-canopy-plugin-macros = { path = "../canopy-plugin-macros" }
-canopy-protocol = { path = "../canopy-protocol" }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1"
-dioxus = { version = "0.7", features = ["web"], optional = true }
-futures-channel = { version = "0.3", optional = true }
-futures-util = { version = "0.3", optional = true }
-serde-wasm-bindgen = { version = "0.6.5", optional = true }
-thiserror = { version = "2", optional = true }
-tracing = { version = "0.1.44", optional = true }
-uuid = { version = "1.28.0", features = ["v4", "js", "serde"], optional = true }
-wasm-bindgen-futures = { version = "0.4.79", optional = true }
-web-sys = { version = "0.3.106", features = ["EventTarget", "Window", "Location", "MessageChannel", "MessageEvent", "MessagePort"], optional = true }
-wit-bindgen = { version = "0.62.0", optional = true }
+description = "Canopy plugin wire contract (Rust) and TypeScript SDK (@canopy/plugin-sdk)"
+exclude = ["ts", "types", "node_modules", "package.json", "tsconfig.json", "tsconfig.base.json"]
 
 [features]
-web = [
-    "dep:dioxus",
-    "dep:futures-channel",
-    "dep:futures-util",
-    "dep:serde-wasm-bindgen",
-    "dep:thiserror",
-    "dep:tracing",
-    "dep:web-sys",
-    "dep:uuid",
-    "dep:wasm-bindgen-futures",
+default = []
+ts = [
+    "dep:nsh-base",
+    "dep:nsh-bundler",
+    "dep:nsh-core",
+    "dep:nsh-js",
+    "dep:nsh-longbridge",
+    "dep:ts-rs",
 ]
-server = [
-    "dep:thiserror",
-    "dep:wit-bindgen",
-]
+
+[[bin]]
+name = "generate-plugin-sdk-ts"
+path = "src/bin/generate_ts.rs"
+required-features = ["ts"]
+
+[dependencies]
+canopy-protocol = { path = "../canopy-protocol" }
+nsh-base = { workspace = true, optional = true }
+nsh-bundler = { workspace = true, optional = true }
+nsh-core = { workspace = true, features = ["declarations"], optional = true }
+nsh-js = { workspace = true, optional = true }
+nsh-longbridge = { workspace = true, optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ts-rs = { version = "12", optional = true }
+
+[dev-dependencies]
+ts-rs = "12"

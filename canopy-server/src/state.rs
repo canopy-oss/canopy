@@ -157,7 +157,9 @@ impl AppState {
             oauth_repository,
         ));
 
-        oauth_server.register_client(oauth::cli_client()?).await?;
+        for client in oauth::first_party_clients()? {
+            oauth_server.register_client(client).await?;
+        }
 
         if config.database.sweep_expired {
             use canopy_server_repositories::oauth::PendingOAuthAuthorizationRepository;
@@ -261,10 +263,10 @@ impl AppState {
         ));
 
         let plugin_executor = Arc::new(
-            canopy_plugin_executor_wasmtime::WasmtimePluginExecutor::new(
+            canopy_plugin_executor_quickjs::QuickJsPluginExecutor::new(
                 plugins.clone(),
                 (&config.rpc).into(),
-            )?,
+            ),
         );
 
         let rpc = Arc::new(PluginRpcService::new(
@@ -307,10 +309,7 @@ impl AppState {
             tenants,
             rpc,
             acp,
-            plugins: Arc::new(PluginAssetService::new(
-                plugins,
-                config.public_origin.as_ref().map(ToString::to_string),
-            )),
+            plugins: Arc::new(PluginAssetService::new(plugins)),
             events: Arc::new(EventService::new(
                 authorization,
                 events_bus,

@@ -20,12 +20,12 @@ fn sample_request() -> PublishRequest {
 fn sample_files() -> Vec<(PluginFilePath, PathBuf)> {
     vec![
         (
-            PluginFilePath::new("index.html").unwrap(),
-            PathBuf::from("demo.plugin/files/index.html"),
+            PluginFilePath::frontend_script(),
+            PathBuf::from("demo.plugin/files/frontend.nshpkg"),
         ),
         (
             PluginFilePath::server_module(),
-            PathBuf::from("demo.plugin/files/server.wasm"),
+            PathBuf::from("demo.plugin/files/server.js"),
         ),
     ]
 }
@@ -109,7 +109,7 @@ async fn rejects_manifest_identity_mismatch() {
 }
 
 #[tokio::test]
-async fn rejects_missing_index_html() {
+async fn rejects_missing_frontend_package() {
     let request = sample_request();
     let manifest = BuildManifest::from(request.reference.identity().clone());
 
@@ -123,7 +123,7 @@ async fn rejects_missing_index_html() {
     packages.expect_list_files().times(1).returning(|_| {
         Ok(vec![(
             PluginFilePath::server_module(),
-            PathBuf::from("demo.plugin/files/server.wasm"),
+            PathBuf::from("demo.plugin/files/server.js"),
         )])
     });
 
@@ -132,7 +132,7 @@ async fn rejects_missing_index_html() {
 
     let error = service.publish(&request).await.unwrap_err();
 
-    assert!(matches!(error, PluginPublishError::MissingIndexHtml));
+    assert!(matches!(error, PluginPublishError::MissingFrontendPackage));
 }
 
 #[tokio::test]
@@ -149,8 +149,8 @@ async fn rejects_missing_server_module() {
 
     packages.expect_list_files().times(1).returning(|_| {
         Ok(vec![(
-            PluginFilePath::new("index.html").unwrap(),
-            PathBuf::from("demo.plugin/files/index.html"),
+            PluginFilePath::frontend_script(),
+            PathBuf::from("demo.plugin/files/frontend.nshpkg"),
         )])
     });
 

@@ -35,6 +35,17 @@ impl AuthCookies {
         }
     }
 
+    pub(crate) fn tenant_session_name(self) -> &'static str {
+        match self {
+            Self::Secure => "__Secure-canopy_session",
+            Self::InsecureLoopback => "canopy_dev_session",
+        }
+    }
+
+    pub(crate) fn tenant_session_path(tenant_slug: &str) -> String {
+        format!("/t/{tenant_slug}/")
+    }
+
     pub(crate) fn login_name(self, state: &str) -> String {
         match self {
             Self::Secure => format!("__Host-canopy_login_{state}"),

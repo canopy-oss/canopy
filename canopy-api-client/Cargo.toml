@@ -3,8 +3,14 @@ name = "canopy-api-client"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+mock = ["dep:mockall"]
+
 [dependencies]
+async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+mockall = { version = "0.15", optional = true }
 progenitor-client = "0.17.1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "stream"] }
 serde = { version = "1", features = ["derive"] }
@@ -17,5 +23,12 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 [build-dependencies]
 prettyplease = "0.3"
 progenitor = { version = "0.17.1", default-features = false }
+quote = "1"
 serde_json = "1"
-syn = "3"
+syn = { version = "3", features = ["full"] }
+
+[dev-dependencies]
+mockall = "0.15"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

@@ -1,18 +1,15 @@
-//! RPC request, response, status, handshake, schema, and error wire types.
+//! RPC request, status, schema, and error wire types.
 
 pub mod schema;
 
 pub use schema::{
-    AdditionalProperties, CanopyParameter, EnumVariantSchema, MethodDescriptor, ParameterSchema,
+    AdditionalProperties, EnumVariantSchema, EventDescriptor, MethodDescriptor, ParameterSchema,
     PluginApiManifest, SchemaType,
 };
 
-use anyhow::anyhow;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use uuid::Uuid;
-
-use crate::events::HostBusEvent;
 
 /// HTTP header carrying the numeric gRPC-style RPC status code (`0..=16`).
 pub const RPC_STATUS_HEADER: &str = "x-rpc-status";
@@ -154,19 +151,6 @@ impl<E> From<serde_json::Error> for RpcError<E> {
     }
 }
 
-/// Handshake request sent by a plugin to open an RPC channel with the host.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginConnectionOpen {
-    pub connection_id: Uuid,
-}
-
-/// Handshake response sent by the host to accept or reject a plugin RPC channel.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginConnectionEstablish {
-    pub connection_id: Uuid,
-    pub connected: bool,
-}
-
 /// Envelope used by transports that multiplex requests over a message channel.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RpcRequest {
@@ -175,70 +159,9 @@ pub struct RpcRequest {
     pub data: Value,
 }
 
-/// Message sent from a plugin to the host over its message port.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "type", content = "data", rename_all = "snake_case")]
-pub enum PluginMessage {
-    RpcRequest(RpcRequest),
-    Close,
-}
-
-/// Message sent from the host to a plugin over its message port.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "type", content = "data", rename_all = "snake_case")]
-pub enum HostMessage {
-    RpcResponse(RpcResponse),
-    BusEvent(HostBusEvent),
-}
-
-/// Envelope sent back to a plugin over its host bridge channel.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct RpcResponse {
-    pub request_id: Uuid,
-    pub result: Result<Value, RpcError>,
-}
-
-impl RpcResponse {
-    /// Validate the response request ID and decode the `Ok` payload into `Resp`.
-    pub fn decode<Resp: DeserializeOwned>(self, request_id: Uuid) -> Result<Resp, RpcError> {
-        if self.request_id != request_id {
-            return Err(RpcError::Other(anyhow!("RPC response ID mismatch")));
-        }
-
-        match self.result {
-            Ok(data) => Ok(serde_json::from_value(data)?),
-            Err(error) => Err(error),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn handshake_envelopes_round_trip() {
-        let connection_id = Uuid::from_u128(42);
-        let open = PluginConnectionOpen { connection_id };
-
-        let establish = PluginConnectionEstablish {
-            connection_id,
-            connected: true,
-        };
-
-        let open_json = serde_json::to_string(&open).unwrap();
-        let establish_json = serde_json::to_string(&establish).unwrap();
-
-        assert_eq!(
-            serde_json::from_str::<PluginConnectionOpen>(&open_json).unwrap(),
-            open
-        );
-
-        assert_eq!(
-            serde_json::from_str::<PluginConnectionEstablish>(&establish_json).unwrap(),
-            establish
-        );
-    }
 
     #[test]
     fn rpc_code_round_trips_valid_u8_values() {
@@ -252,36 +175,17 @@ mod tests {
     }
 
     #[test]
-    fn decodes_typed_responses_and_errors() {
+    fn decodes_plugin_status_details_and_rpc_error_round_trip() {
         #[derive(Debug, PartialEq, Eq, Deserialize)]
         struct DomainError {
             field: String,
         }
 
-        let request_id = Uuid::from_u128(1);
-
-        let ok = RpcResponse {
-            request_id,
-            result: Ok(serde_json::json!("test")),
-        };
-
-        assert_eq!(ok.decode::<String>(request_id).unwrap(), "test");
-
-        let plugin_err = RpcResponse {
-            request_id,
-            result: Err(RpcError::Plugin(PluginStatus::with_details(
-                RpcCode::InvalidArgument,
-                "invalid title",
-                serde_json::json!({ "field": "title" }),
-            ))),
-        };
-
-        let Err(RpcError::Plugin(status)) = plugin_err.decode::<String>(request_id) else {
-            panic!("expected plugin status error");
-        };
-
-        assert_eq!(status.code, RpcCode::InvalidArgument);
-        assert_eq!(status.message, "invalid title");
+        let status = PluginStatus::with_details(
+            RpcCode::InvalidArgument,
+            "invalid title",
+            serde_json::json!({ "field": "title" }),
+        );
 
         assert_eq!(
             status.decode_details::<DomainError>().unwrap().unwrap(),
@@ -290,78 +194,13 @@ mod tests {
             }
         );
 
-        let other_err = RpcResponse {
-            request_id,
-            result: Err(RpcError::Other(anyhow!("wasm trap"))),
-        };
-
-        let encoded = serde_json::to_string(&other_err).unwrap();
-        let decoded: RpcResponse = serde_json::from_str(&encoded).unwrap();
+        let err: RpcError = RpcError::Other(anyhow::anyhow!("plugin fault"));
+        let encoded = serde_json::to_string(&err).unwrap();
+        let decoded: RpcError = serde_json::from_str(&encoded).unwrap();
 
         assert!(matches!(
-            decoded.decode::<String>(request_id),
-            Err(RpcError::Other(error)) if error.to_string() == "wasm trap"
-        ));
-
-        let mismatched = RpcResponse {
-            request_id: Uuid::nil(),
-            result: Ok(serde_json::json!("test")),
-        };
-
-        assert!(matches!(
-            mismatched.decode::<String>(request_id),
-            Err(RpcError::Other(_))
-        ));
-    }
-
-    #[test]
-    fn plugin_and_host_port_messages_round_trip() {
-        let request_id = Uuid::from_u128(7);
-
-        let rpc_msg = PluginMessage::RpcRequest(RpcRequest {
-            request_id,
-            function: "list".into(),
-            data: serde_json::json!({ "limit": 10 }),
-        });
-
-        let rpc_json = serde_json::to_string(&rpc_msg).unwrap();
-        let decoded_rpc: PluginMessage = serde_json::from_str(&rpc_json).unwrap();
-
-        assert!(matches!(
-            decoded_rpc,
-            PluginMessage::RpcRequest(req) if req.request_id == request_id && req.function == "list"
-        ));
-
-        let close_json = serde_json::to_string(&PluginMessage::Close).unwrap();
-
-        assert!(matches!(
-            serde_json::from_str::<PluginMessage>(&close_json).unwrap(),
-            PluginMessage::Close
-        ));
-
-        let bus_msg = HostMessage::BusEvent(HostBusEvent::HostLinkStateChange {
-            state: crate::events::HostLinkState::Connected,
-        });
-
-        let bus_json = serde_json::to_string(&bus_msg).unwrap();
-
-        assert!(matches!(
-            serde_json::from_str::<HostMessage>(&bus_json).unwrap(),
-            HostMessage::BusEvent(HostBusEvent::HostLinkStateChange {
-                state: crate::events::HostLinkState::Connected,
-            })
-        ));
-
-        let resp_msg = HostMessage::RpcResponse(RpcResponse {
-            request_id,
-            result: Ok(serde_json::json!("ok")),
-        });
-
-        let resp_json = serde_json::to_string(&resp_msg).unwrap();
-
-        assert!(matches!(
-            serde_json::from_str::<HostMessage>(&resp_json).unwrap(),
-            HostMessage::RpcResponse(resp) if resp.request_id == request_id
+            decoded,
+            RpcError::Other(error) if error.to_string() == "plugin fault"
         ));
     }
 }

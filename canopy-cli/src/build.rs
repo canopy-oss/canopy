@@ -1,65 +1,33 @@
 use std::{
+    fs,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use canopy_plugin_registry::{PluginFilePath, PluginIdentity, PluginName, PluginVersion};
+use serde::Deserialize;
 
-use crate::package::{
-    BuildManifest, NormalizedPath, NormalizedPathError, PluginPackageError, PluginPackageStore,
-};
+use crate::package::{BuildManifest, NormalizedPath, NormalizedPathError};
 
-pub mod binary_name;
-pub mod dioxus_manifest;
-pub mod engine;
-pub mod progress;
-#[cfg(test)]
-mod tests;
-
-pub use binary_name::{BinaryName, InvalidBinaryName};
-pub use dioxus_manifest::{DioxusManifest, DioxusManifestError, Entrypoint};
-pub use engine::DioxusCargoBuildEngine;
-pub use progress::StdoutBuildProgress;
-
-/// Parameters for locating a Cargo plugin package and binary target.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ProjectRequest {
-    pub manifest_path: Option<PathBuf>,
-    pub package: Option<String>,
-    pub bin: Option<String>,
-}
-
-/// Resolved Cargo package metadata required to build a plugin.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginProject {
-    pub name: String,
+/// Manifest file (`canopy-plugin.toml`) describing a TypeScript/NSH Canopy plugin project.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PluginProjectManifest {
+    pub name: PluginName,
     pub version: PluginVersion,
-    pub server: String,
-    pub bin: BinaryName,
-    pub directory: PathBuf,
-    pub target_directory: PathBuf,
+    #[serde(default = "default_frontend_path")]
+    pub frontend: PathBuf,
+    #[serde(default)]
+    pub server: Option<PathBuf>,
 }
 
-impl PluginProject {
-    /// Dioxus 0.7 release-web output directory under the Cargo target directory.
-    pub fn web_platform_dir(&self) -> PathBuf {
-        self.target_directory
-            .join("dx")
-            .join(self.bin.as_str())
-            .join("release/web")
-    }
-
-    pub fn default_output_dir(&self) -> PathBuf {
-        self.target_directory
-            .join(format!("{}-{}.plugin", self.name, self.version))
-    }
+fn default_frontend_path() -> PathBuf {
+    PathBuf::from("src/frontend.tsx")
 }
 
 /// Input parameters for [`PluginBuildService::build`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildRequest {
-    pub project: ProjectRequest,
-    pub name: PluginName,
+    pub manifest_path: Option<PathBuf>,
+    pub name: Option<PluginName>,
     pub output: Option<PathBuf>,
 }
 
@@ -70,151 +38,458 @@ pub struct BuildOutput {
     pub identity: PluginIdentity,
 }
 
-/// Errors returned by [`BuildEngine`] toolchain operations.
-#[derive(Debug, thiserror::Error)]
-pub enum BuildEngineError {
-    #[error("project resolution failed: {0}")]
-    ProjectResolution(#[source] anyhow::Error),
-    #[error("unsupported Dioxus CLI version '{0}'; canopy requires 0.7.x")]
-    UnsupportedDioxusVersion(String),
-    #[error("dx build failed: {0}")]
-    WebBuildFailed(#[source] anyhow::Error),
-    #[error("server component build failed: {0}")]
-    ServerBuildFailed(#[source] anyhow::Error),
-    #[error("toolchain error: {0}")]
-    Toolchain(#[source] anyhow::Error),
-}
-
-/// Outbound build toolchain for resolving Cargo projects and compiling plugin assets.
-#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
-pub trait BuildEngine: Send + Sync {
-    fn resolve_project(&self, request: &ProjectRequest) -> Result<PluginProject, BuildEngineError>;
-
-    fn check_toolchain(&self) -> Result<(), BuildEngineError>;
-
-    fn build_web(&self, project: &PluginProject, base_path: &str) -> Result<(), BuildEngineError>;
-
-    fn build_server_component(
-        &self,
-        project: &PluginProject,
-        output_path: &Path,
-    ) -> Result<(), BuildEngineError>;
-}
-
-/// Progress reporter for plugin build stages.
-#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
-pub trait BuildProgress: Send + Sync {
-    fn building_web(&self, package: &str, version: &PluginVersion);
-
-    fn building_server(&self, package: &str);
-}
-
 /// Errors returned by [`PluginBuildService`].
 #[derive(Debug, thiserror::Error)]
 pub enum PluginBuildError {
     #[error("output directory already exists: {0}")]
     OutputAlreadyExists(NormalizedPath),
-    #[error("plugin output must be outside the Dioxus public directory")]
-    OutputInsidePublicDirectory,
-    #[error("browser build is missing index.html")]
-    MissingIndexHtml,
-    #[error("browser build is missing its entrypoints")]
-    MissingEntrypoints,
-    #[error(transparent)]
-    Engine(#[from] BuildEngineError),
-    #[error(transparent)]
-    Package(#[from] PluginPackageError),
-    #[error(transparent)]
-    DioxusManifest(#[from] DioxusManifestError),
+    #[error("failed to read plugin manifest: {0}")]
+    Manifest(#[source] anyhow::Error),
+    #[error("failed to compile frontend TSX: {0}")]
+    FrontendCompile(#[source] anyhow::Error),
+    #[error("failed to compile server TypeScript: {0}")]
+    ServerCompile(#[source] anyhow::Error),
+    #[error("build I/O error: {0}")]
+    Io(#[source] anyhow::Error),
     #[error(transparent)]
     Path(#[from] NormalizedPathError),
 }
 
-/// Orchestrates building browser and server artifacts into a plugin directory.
-pub struct PluginBuildService {
-    engine: Arc<dyn BuildEngine>,
-    packages: Arc<dyn PluginPackageStore>,
-    progress: Arc<dyn BuildProgress>,
-}
+/// Compiles NSH frontend TSX and optional QuickJS server TypeScript into a publishable plugin directory.
+#[derive(Default)]
+pub struct PluginBuildService;
 
 impl PluginBuildService {
-    pub fn new(
-        engine: Arc<dyn BuildEngine>,
-        packages: Arc<dyn PluginPackageStore>,
-        progress: Arc<dyn BuildProgress>,
-    ) -> Self {
-        Self {
-            engine,
-            packages,
-            progress,
-        }
+    pub fn new() -> Self {
+        Self
     }
 
-    pub fn build(&self, request: &BuildRequest) -> Result<BuildOutput, PluginBuildError> {
-        let invocation_dir = self.packages.current_dir()?;
-        let project = self.engine.resolve_project(&request.project)?;
+    pub async fn build(&self, request: &BuildRequest) -> Result<BuildOutput, PluginBuildError> {
+        let cwd = std::env::current_dir().map_err(|err| PluginBuildError::Io(err.into()))?;
 
-        self.engine.check_toolchain()?;
+        let manifest_path = request
+            .manifest_path
+            .as_ref()
+            .map(|path| {
+                if path.is_dir() {
+                    path.join("canopy-plugin.toml")
+                } else {
+                    path.clone()
+                }
+            })
+            .unwrap_or_else(|| cwd.join("canopy-plugin.toml"));
 
-        let identity = PluginIdentity::new(request.name.clone(), project.version.clone());
-        let manifest = BuildManifest::from(identity.clone());
-        let base_path = manifest.base_path();
+        let manifest_path = if manifest_path.is_absolute() {
+            manifest_path
+        } else {
+            cwd.join(manifest_path)
+        };
+
+        let raw_manifest = fs::read_to_string(&manifest_path).map_err(|error| {
+            PluginBuildError::Manifest(anyhow::anyhow!(
+                "could not read {}: {error}",
+                manifest_path.display()
+            ))
+        })?;
+
+        let project: PluginProjectManifest = toml::from_str(&raw_manifest).map_err(|error| {
+            PluginBuildError::Manifest(anyhow::anyhow!(
+                "invalid {}: {error}",
+                manifest_path.display()
+            ))
+        })?;
+
+        let project_dir = manifest_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+
+        let name = request.name.clone().unwrap_or(project.name);
+        let identity = PluginIdentity::new(name, project.version);
 
         let raw_output = request.output.as_ref().map_or_else(
-            || project.default_output_dir(),
-            |path| invocation_dir.join(path),
+            || {
+                let slug = identity.name.as_str().replace('/', "-");
+
+                project_dir
+                    .join("dist")
+                    .join(format!("{slug}-{}.plugin", identity.version))
+            },
+            |path| cwd.join(path),
         );
 
         let output = NormalizedPath::try_from(raw_output)?;
 
-        if self.packages.path_exists(output.as_path()) {
+        if output.as_path().exists() {
             return Err(PluginBuildError::OutputAlreadyExists(output));
         }
 
-        let platform_dir = project.web_platform_dir();
-        let public = platform_dir.join("public");
-        let normalized_public = NormalizedPath::try_from(public.as_path())?;
+        let frontend_path = project_dir.join(&project.frontend);
 
-        if output.starts_with(&normalized_public) {
-            return Err(PluginBuildError::OutputInsidePublicDirectory);
-        }
-
-        self.packages
-            .clean_public(&project.target_directory, &public)?;
-
-        self.progress.building_web(&project.name, &project.version);
-        self.engine.build_web(&project, &base_path)?;
-
-        let manifest_bytes = self
-            .packages
-            .read_bytes(&platform_dir.join(".manifest.json"))?;
-
-        let dioxus_manifest = DioxusManifest::from_slice(&manifest_bytes)?;
-        let entrypoint = dioxus_manifest.resolve_entrypoint(&platform_dir, &project.bin)?;
-
-        if !self.packages.is_file(&public.join("index.html")) {
-            return Err(PluginBuildError::MissingIndexHtml);
-        }
-
-        if !self.packages.is_file(&public.join(&entrypoint.module))
-            || !self.packages.is_file(&public.join(&entrypoint.wasm))
-        {
-            return Err(PluginBuildError::MissingEntrypoints);
-        }
-
-        self.progress.building_server(&project.name);
-
-        let server_output = public.join(PluginFilePath::server_module());
-
-        self.engine
-            .build_server_component(&project, &server_output)?;
-
-        self.packages
-            .stage_output(&public, &manifest, output.as_path())?;
-
-        Ok(BuildOutput {
-            path: output,
-            identity,
+        let frontend_bundle = nsh_bundler::bundle_async(&nsh_bundler::BundleOptions {
+            entry: frontend_path,
+            ui_sets: vec![nsh_base::registry().into(), nsh_longbridge::registry().into()],
+            asset_root_from: Some(manifest_path.clone()),
+            ..Default::default()
         })
+        .await
+        .map_err(|error| PluginBuildError::FrontendCompile(anyhow::anyhow!("{}", error.plain)))?;
+
+        let server_path = project
+            .server
+            .as_ref()
+            .map(|path| project_dir.join(path))
+            .or_else(|| {
+                let default_path = project_dir.join("src/service.ts");
+
+                default_path.is_file().then_some(default_path)
+            });
+
+        let server_code = match server_path {
+            Some(path) => Some(bundle_server_module(&project_dir, &path).await?),
+            None => None,
+        };
+
+        let files_dir = output.as_path().join("files");
+
+        fs::create_dir_all(&files_dir).map_err(|err| PluginBuildError::Io(err.into()))?;
+
+        let build_manifest = BuildManifest::from(identity.clone());
+
+        let manifest_json = serde_json::to_vec_pretty(&build_manifest)
+            .map_err(|error| PluginBuildError::Manifest(error.into()))?;
+
+        fs::write(output.as_path().join("plugin.json"), manifest_json)
+            .map_err(|err| PluginBuildError::Io(err.into()))?;
+
+        fs::write(
+            files_dir.join(PluginFilePath::frontend_script().as_path()),
+            frontend_bundle.code,
+        )
+        .map_err(|err| PluginBuildError::Io(err.into()))?;
+
+        if let Some(code) = server_code {
+            fs::write(files_dir.join(PluginFilePath::server_module().as_path()), code)
+                .map_err(|err| PluginBuildError::Io(err.into()))?;
+        }
+
+        copy_bundled_assets(
+            &frontend_bundle.asset_root,
+            &frontend_bundle.assets,
+            &files_dir,
+        )?;
+
+        Ok(BuildOutput { path: output, identity })
+    }
+}
+
+/// Copies static assets imported by the NSH frontend bundle into the plugin's `files/` directory.
+fn copy_bundled_assets(
+    asset_root: &Path,
+    assets: &[PathBuf],
+    files_dir: &Path,
+) -> Result<(), PluginBuildError> {
+    let reserved_frontend = PluginFilePath::frontend_script();
+    let reserved_server = PluginFilePath::server_module();
+
+    for rel in assets {
+        let normalized = rel.to_string_lossy().replace('\\', "/");
+
+        let file_path = PluginFilePath::new(&normalized).map_err(|error| {
+            PluginBuildError::FrontendCompile(anyhow::anyhow!(
+                "invalid bundled asset path '{normalized}': {error}"
+            ))
+        })?;
+
+        if file_path == reserved_frontend || file_path == reserved_server {
+            return Err(PluginBuildError::FrontendCompile(anyhow::anyhow!(
+                "bundled asset path '{normalized}' conflicts with reserved plugin entrypoint"
+            )));
+        }
+
+        let source = asset_root.join(rel);
+
+        let bytes = fs::read(&source).map_err(|error| {
+            PluginBuildError::Io(anyhow::anyhow!(
+                "failed to read bundled asset {}: {error}",
+                source.display()
+            ))
+        })?;
+
+        let dest = files_dir.join(file_path.as_path());
+
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|err| PluginBuildError::Io(err.into()))?;
+        }
+
+        fs::write(&dest, bytes).map_err(|err| PluginBuildError::Io(err.into()))?;
+    }
+
+    Ok(())
+}
+
+/// Reads `"resolve": { "alias": { ... } }` from `project_dir/nsh.json` when present.
+fn read_project_aliases(
+    project_dir: &Path,
+) -> Result<Vec<(String, Vec<Option<String>>)>, PluginBuildError> {
+    let config_path = project_dir.join("nsh.json");
+
+    if !config_path.is_file() {
+        return Ok(Vec::new());
+    }
+
+    let raw = fs::read_to_string(&config_path).map_err(|err| PluginBuildError::Io(err.into()))?;
+
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|err| PluginBuildError::ServerCompile(anyhow::anyhow!("invalid nsh.json: {err}")))?;
+
+    let Some(alias_map) = value
+        .get("resolve")
+        .and_then(|resolve| resolve.get("alias"))
+        .and_then(|alias| alias.as_object())
+    else {
+        return Ok(Vec::new());
+    };
+
+    let mut aliases = Vec::with_capacity(alias_map.len());
+
+    for (from, to) in alias_map {
+        let Some(target) = to.as_str() else {
+            continue;
+        };
+
+        let resolved = if target.starts_with('.') {
+            project_dir.join(target).to_string_lossy().into_owned()
+        } else {
+            target.to_owned()
+        };
+
+        aliases.push((from.clone(), vec![Some(resolved)]));
+    }
+
+    Ok(aliases)
+}
+
+/// Bundles a TypeScript/JavaScript QuickJS server plugin module with decorator metadata enabled.
+async fn bundle_server_module(
+    project_dir: &Path,
+    entry: &Path,
+) -> Result<String, PluginBuildError> {
+    let aliases = read_project_aliases(project_dir)?;
+
+    let mut resolve = rolldown_common::ResolveOptions {
+        main_fields: Some(vec!["module".to_owned(), "main".to_owned()]),
+        ..Default::default()
+    };
+
+    if !aliases.is_empty() {
+        resolve.alias = Some(aliases);
+    }
+
+    let options = rolldown::BundlerOptions {
+        input: Some(vec![rolldown::InputItem {
+            import: entry.to_string_lossy().into_owned(),
+            ..Default::default()
+        }]),
+        cwd: Some(project_dir.to_path_buf()),
+        format: Some(rolldown::OutputFormat::Esm),
+        platform: Some(rolldown::Platform::Neutral),
+        minify: Some(rolldown::RawMinifyOptions::Bool(false)),
+        code_splitting: Some(rolldown_common::CodeSplittingMode::Bool(false)),
+        tsconfig: Some(rolldown_common::TsConfig::Auto(false)),
+        resolve: Some(resolve),
+        transform: Some(rolldown_common::BundlerTransformOptions {
+            decorator: Some(rolldown_common::DecoratorOptions {
+                legacy: Some(true),
+                emit_decorator_metadata: Some(true),
+                strict_null_checks: Some(false),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let mut bundler = rolldown::Bundler::new(options).map_err(|errors| {
+        let message = errors
+            .into_vec()
+            .into_iter()
+            .map(|diag| diag.to_diagnostic().convert_to_string(false))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        PluginBuildError::ServerCompile(anyhow::anyhow!(message))
+    })?;
+
+    let output = bundler.generate().await.map_err(|errors| {
+        let message = errors
+            .into_vec()
+            .into_iter()
+            .map(|diag| diag.to_diagnostic().convert_to_string(false))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        PluginBuildError::ServerCompile(anyhow::anyhow!(message))
+    })?;
+
+    for asset in output.assets {
+        if let rolldown_common::Output::Chunk(chunk) = asset
+            && chunk.is_entry
+        {
+            return Ok(chunk.code.clone());
+        }
+    }
+
+    Err(PluginBuildError::ServerCompile(anyhow::anyhow!(
+        "rolldown produced no entry chunk for {}",
+        entry.display()
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn build_copies_imported_assets_into_plugin_files_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let project_dir = temp.path().join("demo");
+        let src_dir = project_dir.join("src");
+        let assets_dir = project_dir.join("assets");
+
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&assets_dir).unwrap();
+
+        fs::write(
+            project_dir.join("canopy-plugin.toml"),
+            "name = \"acme/demo\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"></svg>"#;
+        fs::write(assets_dir.join("logo.svg"), svg).unwrap();
+
+        fs::write(
+            src_dir.join("frontend.tsx"),
+            r#"
+import { Image, mount } from "nsh";
+import logo from "../assets/logo.svg";
+
+mount(() => <Image source={logo} />);
+"#,
+        )
+        .unwrap();
+
+        let output_dir = temp.path().join("demo.plugin");
+
+        let built = PluginBuildService::new()
+            .build(&BuildRequest {
+                manifest_path: Some(project_dir.join("canopy-plugin.toml")),
+                name: None,
+                output: Some(output_dir.clone()),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(built.path, NormalizedPath::try_from(output_dir.clone()).unwrap());
+
+        let copied_svg = fs::read_to_string(output_dir.join("files/assets/logo.svg")).unwrap();
+        assert_eq!(copied_svg, svg);
+
+        let bundle_js = fs::read_to_string(output_dir.join("files/frontend.js")).unwrap();
+        assert!(bundle_js.contains("asset:/assets/logo.svg"));
+    }
+
+    #[tokio::test]
+    async fn build_bundles_todo_server_with_decorator_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let output_dir = temp.path().join("todo.plugin");
+
+        PluginBuildService::new()
+            .build(&BuildRequest {
+                manifest_path: Some(repo_root.join("plugins/todo/canopy-plugin.toml")),
+                name: None,
+                output: Some(output_dir.clone()),
+            })
+            .await
+            .unwrap();
+
+        let server_js = fs::read_to_string(output_dir.join("files/server.js")).unwrap();
+
+        assert!(server_js.contains("design:paramtypes"), "{server_js}");
+        assert!(!server_js.contains("nsh:rt"), "{server_js}");
+    }
+
+    #[tokio::test]
+    async fn build_bundles_dto_field_decorator_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let project_dir = temp.path().join("dto-demo");
+        let src_dir = project_dir.join("src");
+
+        fs::create_dir_all(&src_dir).unwrap();
+
+        fs::write(
+            project_dir.join("canopy-plugin.toml"),
+            "name = \"acme/dto_demo\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+
+        let sdk_server = repo_root
+            .join("canopy-plugin/ts/server.ts")
+            .display()
+            .to_string();
+
+        fs::write(
+            project_dir.join("nsh.json"),
+            format!(
+                r#"{{ "alias": {{ "@canopy/plugin-sdk/server": "{sdk_server}" }} }}"#
+            ),
+        )
+        .unwrap();
+
+        fs::write(
+            src_dir.join("frontend.tsx"),
+            "import { mount, View } from \"nsh\";\nmount(() => <View />);\n",
+        )
+        .unwrap();
+
+        fs::write(
+            src_dir.join("service.ts"),
+            r#"
+import { CanopyPlugin, field, rpc, service } from "@canopy/plugin-sdk/server";
+
+export class FilterInput {
+  @field("Search query")
+  query!: string;
+}
+
+@service("DTO demo")
+export default class DemoService extends CanopyPlugin {
+  @rpc("Search")
+  async search(input: FilterInput): Promise<string> {
+    return input.query;
+  }
+}
+"#,
+        )
+        .unwrap();
+
+        let output_dir = temp.path().join("dto-demo.plugin");
+
+        PluginBuildService::new()
+            .build(&BuildRequest {
+                manifest_path: Some(project_dir.join("canopy-plugin.toml")),
+                name: None,
+                output: Some(output_dir.clone()),
+            })
+            .await
+            .unwrap();
+
+        let server_js = fs::read_to_string(output_dir.join("files/server.js")).unwrap();
+
+        assert!(server_js.contains("design:paramtypes"), "{server_js}");
+        assert!(server_js.contains("design:type"), "{server_js}");
+        assert!(!server_js.contains("nsh:rt"), "{server_js}");
     }
 }

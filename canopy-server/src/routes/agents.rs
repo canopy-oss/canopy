@@ -14,13 +14,14 @@ use axum::{
 };
 use axum_extra::extract::WithRejection;
 use canopy_protocol::{
-    AcpSessionId, AgentStreamMessage, SessionUpdate, UserId,
+    AcpSessionId, UserId,
     chrono::{DateTime, Utc},
 };
 use canopy_services::{
     acp::{
-        AcpService, AcpServiceError, AcpSessionStatus, AcpSessionSummary, Agent, AgentSystemPrompt,
-        AgentTransport, CreateAgent, InvalidAgentTransport, UpdateAgent,
+        AcpService, AcpServiceError, AcpSessionStatus, AcpSessionSummary, Agent,
+        AgentStreamMessage, AgentSystemPrompt, AgentTransport, CreateAgent, InvalidAgentTransport,
+        SessionUpdate, UpdateAgent,
     },
     tenant::{AccountDescription, AccountName},
 };

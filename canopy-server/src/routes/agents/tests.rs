@@ -5,8 +5,8 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
-use canopy_acp::{AcpClientError, MockAcpClient};
-use canopy_protocol::{AcpSessionId, AgentStreamMessage, PluginInstanceId, SessionUpdate, UserId};
+use canopy_acp::{AcpClientError, AgentStreamMessage, MockAcpClient, SessionUpdate};
+use canopy_protocol::{AcpSessionId, PluginInstanceId, UserId};
 use canopy_server_repositories::{
     acp_session::{AcpSession, AcpSessionState, MockAcpSessionRepository},
     plugin::{AccessMode, InstanceAccess, MockPluginRepository},

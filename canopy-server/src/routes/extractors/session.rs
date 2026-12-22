@@ -12,6 +12,10 @@ use canopy_services::{
     authn::{AuthenticatedPrincipal, BearerAuthError, BearerAuthService, SessionService},
 };
 
+/// Tenant slug extracted from a `/t/{tenant}/...` nested route prefix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScopedTenantSlug(pub String);
+
 pub(crate) struct AuthenticatedSession(Session);
 
 impl AuthenticatedSession {
@@ -60,18 +64,30 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
             .copied()
             .unwrap_or_default();
 
+        let scoped_tenant = parts.extensions.get::<ScopedTenantSlug>().cloned();
         let cookies = CookieJar::from_headers(&parts.headers);
-
-        let cookie = cookies
-            .get(policy.session_name())
-            .ok_or_else(unauthorized)?;
 
         let service = parts
             .extensions
             .get::<Arc<SessionService>>()
             .ok_or_else(ApiError::unavailable)?;
 
-        Ok(Self(service.verify(cookie.value()).await?))
+        match scoped_tenant {
+            Some(ScopedTenantSlug(slug)) => {
+                let cookie = cookies
+                    .get(policy.tenant_session_name())
+                    .ok_or_else(unauthorized)?;
+
+                Ok(Self(service.verify_for_tenant(cookie.value(), &slug).await?))
+            }
+            None => {
+                let cookie = cookies
+                    .get(policy.session_name())
+                    .ok_or_else(unauthorized)?;
+
+                Ok(Self(service.verify(cookie.value()).await?))
+            }
+        }
     }
 }
 
@@ -502,6 +518,40 @@ pub(in crate::routes) mod tests {
         assert!(
             challenge.contains("scope=\"api:admin:read\""),
             "{challenge}"
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_tenant_session_verifies_matching_tenant_and_rejects_mismatch() {
+        let token = format!("{}{}", "x".repeat(11), Uuid::from_u128(2).simple());
+        let secure_cookie = format!("__Secure-canopy_session={token}");
+
+        let (mut matching_parts, _) = axum::http::Request::builder()
+            .header(header::COOKIE, &secure_cookie)
+            .extension(verifier())
+            .extension(ScopedTenantSlug("acme".into()))
+            .body(())
+            .unwrap()
+            .into_parts();
+
+        assert!(
+            AuthenticatedSession::from_request_parts(&mut matching_parts, &())
+                .await
+                .is_ok()
+        );
+
+        let (mut mismatched_parts, _) = axum::http::Request::builder()
+            .header(header::COOKIE, &secure_cookie)
+            .extension(verifier())
+            .extension(ScopedTenantSlug("other".into()))
+            .body(())
+            .unwrap()
+            .into_parts();
+
+        assert!(
+            AuthenticatedSession::from_request_parts(&mut mismatched_parts, &())
+                .await
+                .is_err()
         );
     }
 }

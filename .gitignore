@@ -5,3 +5,6 @@ target
 /cache/
 /secrets/
 history.txt
+.worktrees
+node_modules/
+canopy-plugin/types/

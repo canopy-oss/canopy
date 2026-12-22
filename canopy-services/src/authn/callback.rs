@@ -27,6 +27,7 @@ pub struct LoginCallback {
 
 /// Server-only session result. The HTTP adapter delivers this token in a protected cookie.
 pub struct LoginSession {
+    pub tenant_slug: String,
     pub token: String,
     pub expires_at: DateTime<Utc>,
     pub state: String,
@@ -72,7 +73,7 @@ impl AuthenticationService {
 
         validate_transaction(tenant_id, &callback, &pending, Utc::now())?;
 
-        let config = self.current_login_config(tenant_id, &pending).await?;
+        let (_, config) = self.current_login_config(tenant_id, &pending).await?;
 
         // RFC 9207 issuer identification is checked before any code or credentials are sent.
         if callback.issuer.as_deref() != Some(pending.expected_issuer.as_str()) {
@@ -235,7 +236,7 @@ impl AuthenticationService {
             .await?;
 
         // Recheck after upstream I/O and user commit so disabled/reconfigured tenants get no session.
-        self.current_login_config(tenant_id, &pending).await?;
+        let (tenant_slug, _) = self.current_login_config(tenant_id, &pending).await?;
 
         let (token, expires_at) = self
             .session_tokens
@@ -248,6 +249,7 @@ impl AuthenticationService {
             .await?;
 
         Ok(LoginSession {
+            tenant_slug,
             token,
             expires_at,
             state: pending.state,
@@ -259,12 +261,15 @@ impl AuthenticationService {
         &self,
         tenant_id: TenantId,
         pending: &PendingLogin,
-    ) -> Result<TenantOidcConfig, AuthenticationServiceError> {
+    ) -> Result<(String, TenantOidcConfig), AuthenticationServiceError> {
         let tenant = self
             .tenant_repository
             .get(tenant_id)
             .await?
             .ok_or(AuthenticationServiceError::TenantNotFound)?;
+
+        let tenant_slug = tenant.slug.to_string();
+
         let AuthConfig::Oidc(config) = tenant.auth else {
             return Err(AuthenticationServiceError::TenantDisabled);
         };
@@ -279,7 +284,7 @@ impl AuthenticationService {
             return Err(AuthenticationServiceError::InvalidLoginTransaction);
         }
 
-        Ok(config)
+        Ok((tenant_slug, config))
     }
 }
 

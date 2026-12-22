@@ -3,6 +3,8 @@ mod config;
 pub mod openapi;
 pub mod routes;
 mod state;
+#[cfg(feature = "web")]
+mod web;
 
 pub async fn router() -> anyhow::Result<axum::Router> {
     let path = std::env::var_os("CANOPY_SERVER_CONFIG")
@@ -21,73 +23,130 @@ pub async fn router() -> anyhow::Result<axum::Router> {
 
     let state = state::AppState::new(&config::Config::load(&path)?).await?;
 
-    let public = std::env::var_os("CANOPY_SERVER_PUBLIC_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "target/dx/canopy-web/debug/web/public".into());
-
-    Ok(with_routes(frontend(public), state))
+    Ok(with_routes(frontend(), state))
 }
 
-fn frontend(public: std::path::PathBuf) -> axum::Router {
-    use tower_http::services::{ServeDir, ServeFile};
+#[cfg(feature = "web")]
+fn frontend() -> axum::Router {
+    let nsh_web = std::env::var_os("CANOPY_NSH_WEB_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("nsh-web")))
+                .unwrap_or_else(|| std::path::PathBuf::from("nsh-web"))
+        });
 
+    web::router(nsh_web)
+}
+
+#[cfg(not(feature = "web"))]
+fn frontend() -> axum::Router {
     axum::Router::new()
-        .route_service("/oauth/consent", ServeFile::new(public.join("index.html")))
-        .fallback_service(ServeDir::new(public))
 }
 
 fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
-    use axum::http::{HeaderValue, header};
-    use tower_http::set_header::SetResponseHeaderLayer;
-
     let origins = routes::extractors::origin::RequestOrigins::new(state.public_origin.clone());
 
-    let api = routes::api().with_state(routes::ApiState {
+    let api_state = routes::ApiState {
         origins: origins.clone(),
         tenants: state.tenants,
         users: state.users,
         health: state.health_check,
         rpc: state.rpc.clone(),
         acp: state.acp.clone(),
-    });
+    };
 
-    router
-        .layer(SetResponseHeaderLayer::appending(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("frame-ancestors 'none'"),
+    let api: axum::Router = routes::api().with_state(api_state).into();
+    let events = routes::events::router(state.events, origins);
+    let agent_streams = routes::agents::stream_router(state.acp.clone());
+
+    let attach_extensions = |r: axum::Router| {
+        r.layer(axum::Extension(
+            routes::extractors::origin::RequestOrigins::new(state.public_origin.clone()),
         ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::X_FRAME_OPTIONS,
-            HeaderValue::from_static("DENY"),
-        ))
-        .merge(axum::Router::from(api))
-        .merge(routes::plugin::router(state.plugins))
-        .merge(routes::events::router(state.events, origins))
-        .merge(routes::agents::stream_router(state.acp.clone()))
-        .merge(routes::oauth::router(
-            state.oauth_server,
-            state.oauth_consent.clone(),
-        ))
-        .merge(canopy_mcp_server::axum::router(
-            state.bearer_auth.clone(),
-            state.bootstrap.clone(),
-            state.rpc,
-            state.acp,
-            state.public_origin.clone(),
-        ))
-        .layer(axum::Extension(routes::extractors::origin::RequestOrigins::new(state.public_origin.clone())))
         .layer(axum::Extension(state.auth_cookies))
-        .layer(axum::Extension(state.auth))
-        .layer(axum::Extension(state.oauth_consent))
-        .route("/.well-known/oauth-protected-resource/api",axum::routing::get(routes::oauth::api_metadata))
-        .layer(axum::Extension(state.oauth_resource))
-        .layer(axum::Extension(state.bearer_auth))
-        .layer(axum::Extension(state.sessions))
-        .layer(axum::Extension(state.bootstrap))
-        .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(
-            |request: &axum::http::Request<_>| {
-                // Callback query strings contain authorization codes and state.
-                tracing::info_span!("request", method = %request.method(), path = request.uri().path())
-            },
-        ))
+        .layer(axum::Extension(state.auth.clone()))
+        .layer(axum::Extension(state.oauth_consent.clone()))
+        .layer(axum::Extension(state.oauth_resource.clone()))
+        .layer(axum::Extension(state.bearer_auth.clone()))
+        .layer(axum::Extension(state.sessions.clone()))
+        .layer(axum::Extension(state.bootstrap.clone()))
+    };
+
+    let tenant_scoped = attach_extensions(
+        api.clone()
+            .merge(events.clone())
+            .merge(agent_streams.clone()),
+    );
+
+    attach_extensions(
+        router
+            .merge(api)
+            .nest_service(
+                "/t/{tenant}",
+                tower::service_fn(move |mut request: axum::extract::Request| {
+                    let mut inner = tenant_scoped.clone();
+
+                    async move {
+                        let tenant = extract_scoped_tenant(&mut request);
+
+                        // Preserve `hyper::upgrade::OnUpgrade` on WebSocket upgrades; clear outer
+                        // `UrlParams` on HTTP routes so inner `Path<T>` extractors only see inner params.
+                        if request.uri().path() != "/api/events" {
+                            request.extensions_mut().clear();
+                        }
+
+                        if let Some(tenant) = tenant {
+                            request
+                                .extensions_mut()
+                                .insert(routes::extractors::session::ScopedTenantSlug(tenant));
+                        }
+
+                        tower::ServiceExt::oneshot(&mut inner, request).await
+                    }
+                }),
+            )
+            .merge(routes::plugin::router(state.plugins))
+            .merge(events)
+            .merge(agent_streams)
+            .merge(routes::oauth::router(
+                state.oauth_server,
+                state.oauth_consent.clone(),
+            ))
+            .merge(canopy_mcp_server::axum::router(
+                state.bearer_auth.clone(),
+                state.bootstrap.clone(),
+                state.rpc,
+                state.acp,
+                state.public_origin.clone(),
+            ))
+            .route(
+                "/.well-known/oauth-protected-resource/api",
+                axum::routing::get(routes::oauth::api_metadata),
+            ),
+    )
+    .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(
+        |request: &axum::http::Request<_>| {
+            // Callback query strings contain authorization codes and state.
+            tracing::info_span!(
+                "request",
+                method = %request.method(),
+                path = request.uri().path()
+            )
+        },
+    ))
+}
+
+fn extract_scoped_tenant(request: &mut axum::extract::Request) -> Option<String> {
+    let matched = request
+        .extensions()
+        .get::<axum::extract::OriginalUri>()
+        .map(|uri| uri.0.path().to_owned())
+        .unwrap_or_else(|| request.uri().path().to_owned());
+
+    let rest = matched.strip_prefix("/t/")?;
+    let (tenant, _) = rest.split_once('/').unwrap_or((rest, ""));
+
+    (!tenant.is_empty()).then(|| tenant.to_owned())
 }

@@ -3632,6 +3632,9 @@
           "redirect_is_loopback": {
             "type": "boolean"
           },
+          "redirect_url": {
+            "type": "string"
+          },
           "resource": {
             "type": "string"
           },

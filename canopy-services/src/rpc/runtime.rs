@@ -1,14 +1,12 @@
 //! Transaction-backed [`CanopyPluginRuntime`] enforcing parent/child authorization policy.
 
 use async_trait::async_trait;
-use canopy_protocol::{
-    AcpSessionId, ChildPage, ChildQuery, CompositeKey, JsonObject, NewAgentSession,
-    NewPluginInstance, ObjectPage,
-};
+use canopy_protocol::{AcpSessionId, JsonObject};
 use canopy_server_repositories::{
     acp_session::{NewAcpSession, NewAcpSessionSubscription},
     plugin::{
-        AccessScope, Object, PluginInstance, PluginInstanceId, PluginPolicy, PluginRepositoryError,
+        AccessScope, ChildPage, ChildQuery, CompositeKey, NewPluginInstance, Object, ObjectPage,
+        PluginInstance, PluginInstanceId, PluginPolicy, PluginRepositoryError,
         PluginRepositoryTransaction, Put, Query,
     },
     users::{UserDetails, UserStatus},
@@ -16,7 +14,7 @@ use canopy_server_repositories::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::authz::AuthorizationService;
+use crate::{acp::NewAgentSession, authz::AuthorizationService};
 
 use super::{CanopyPluginRuntime, PluginRuntimeError};
 

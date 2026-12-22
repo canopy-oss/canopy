@@ -1,46 +1,96 @@
-use std::fmt::Display;
-
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub mod object;
+
 pub use canopy_protocol::{
-    ChildCursor, ChildPage, ChildQuery, CollectionKey, CompositeKey, Direction, GroupId,
-    JsonObject, NewPluginInstance, ObjectCursor, ObjectPage, ObjectQuery as Query, PluginIdentity,
-    PluginInstance, PluginInstanceId, PluginName, PluginPolicy, PluginVersion, RangeFilter,
-    RangeKey, StorageKeyError, StoredObject,
+    GroupId, JsonObject, PluginIdentity, PluginInstanceId, PluginName, PluginPolicy, PluginVersion,
+};
+pub use object::{
+    CollectionKey, CompositeKey, Direction, Object, ObjectCursor, ObjectPage,
+    ObjectQuery as Query, ObjectQuery, Put, RangeFilter, RangeKey, StorageKeyError, StoredObject,
 };
 
-pub type Object = StoredObject<serde_json::Value>;
+/// Exclusive position in a directory ordered by creation time and instance ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildCursor {
+    pub created_at: DateTime<Utc>,
+    pub id: PluginInstanceId,
+}
+
+impl From<&PluginInstance> for ChildCursor {
+    fn from(instance: &PluginInstance) -> Self {
+        Self {
+            created_at: instance.created_at,
+            id: instance.id,
+        }
+    }
+}
+
+/// A page of direct children, optionally restricted to one plugin identity.
+#[derive(Debug, Clone)]
+pub struct ChildQuery {
+    pub plugin: Option<PluginIdentity>,
+    pub after: Option<ChildCursor>,
+    pub limit: std::num::NonZeroU16,
+}
+
+/// One page of child plugin instances and its next pagination cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildPage {
+    pub children: Vec<PluginInstance>,
+    pub next: Option<ChildCursor>,
+}
+
+/// Installed plugin instance record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginInstance {
+    pub id: PluginInstanceId,
+    pub identity: PluginIdentity,
+    pub parent: Option<PluginInstanceId>,
+    pub config: JsonObject,
+    pub metadata: JsonObject,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub created_by: UserId,
+    pub updated_by: UserId,
+}
+
+/// Public summary of a plugin instance without server-only configuration or metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginDescription {
+    pub instance_id: PluginInstanceId,
+    pub name: PluginName,
+    pub version: PluginVersion,
+}
+
+impl From<PluginInstance> for PluginDescription {
+    fn from(value: PluginInstance) -> Self {
+        Self {
+            instance_id: value.id,
+            name: value.identity.name,
+            version: value.identity.version,
+        }
+    }
+}
+
+/// Parameters for creating a new plugin instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewPluginInstance {
+    pub plugin: PluginIdentity,
+    pub parent: Option<PluginInstanceId>,
+    #[serde(default)]
+    pub config: JsonObject,
+    #[serde(default)]
+    pub metadata: JsonObject,
+}
 
 use crate::{
     acp_session::{AcpSession, NewAcpSession, NewAcpSessionSubscription},
     tenant::TenantId,
     users::{User, UserId},
 };
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OciArtifactRef {
-    pub repository: String,
-    pub path: String,
-    pub digest: Option<String>,
-    pub tag: Option<String>,
-}
-
-impl Display for OciArtifactRef {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_fmt(format_args!("{}/{}", self.repository, self.path))?;
-
-        if let Some(ref tag) = self.tag {
-            f.write_fmt(format_args!(":{}", tag))?;
-        }
-
-        if let Some(ref digest) = self.digest {
-            f.write_fmt(format_args!("@{}", digest))?;
-        }
-
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccessMode {
@@ -61,11 +111,6 @@ pub struct InstanceAccess {
 pub enum AccessScope {
     Ancestors,
     Subtree,
-}
-
-pub struct Put {
-    pub key: CompositeKey,
-    pub value: serde_json::Value,
 }
 
 #[derive(Debug, thiserror::Error)]

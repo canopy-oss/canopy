@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use canopy_protocol::{AcpEventSubscription, AcpSubscriptionId, JsonObject, rpc::RpcRequest};
+use canopy_protocol::{AcpSubscriptionId, JsonObject, rpc::RpcRequest};
 use canopy_services::{
-    acp::AcpService,
+    acp::{AcpEventSubscription, AcpService},
     authn::AuthenticatedPrincipal as CanopyPrincipal,
     bootstrap::BootstrapService,
     rpc::{PluginInstanceId, PluginService},
@@ -174,7 +174,7 @@ impl CanopyMcpServer {
 
     #[tool(
         name = "canopy_describe_plugin_rpc",
-        description = "Returns a plugin object with instance_id, name, and version alongside the manifest description and methods with name, description, and input_schema.",
+        description = "Returns a plugin object with instance_id, name, and version alongside the manifest description, config_schema, methods (name, description, input_schema), and events (name, description).",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

@@ -1,0 +1,12 @@
+[package]
+name = "canopy-app-web-bridge"
+version = "0.1.0"
+edition = "2024"
+description = "wasm-bindgen cdylib re-exporting canopy-host-nsh::web for Canopy Web"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+canopy-host-nsh = { path = "../../canopy-host-nsh" }
+wasm-bindgen = "=0.2.128"

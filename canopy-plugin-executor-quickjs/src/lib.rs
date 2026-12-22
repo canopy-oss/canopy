@@ -1,0 +1,1171 @@
+//! QuickJS-backed [`PluginExecutor`] adapter for executing JavaScript server plugin modules.
+
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use canopy_plugin_cache::{PluginCache, PluginFilePath, PluginIdentity};
+use canopy_protocol::{
+    PluginApiManifest,
+    rpc::{PluginStatus, RpcCode},
+};
+use canopy_services::rpc::{
+    CanopyPluginRuntime, EmittedPluginEvent, InvocationOutput, PluginData, PluginExecutor,
+    PluginExecutorError, PluginInvocation,
+};
+use rquickjs::{
+    AsyncContext, AsyncRuntime, CatchResultExt, CaughtError, Ctx, Function, Module, Object,
+    Promise, Value, function::This, module::Evaluated,
+};
+use tokio::io::AsyncReadExt;
+
+mod error;
+mod runtime;
+
+pub use error::QuickJsExecutorError;
+
+const DEFAULT_INVOCATION_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_MAX_MODULE_BYTES: u64 = 16 * 1024 * 1024;
+const DEFAULT_MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+const DEFAULT_MAX_STACK_BYTES: usize = 1024 * 1024;
+
+/// Execution limits for [`QuickJsPluginExecutor`].
+#[derive(Debug, Clone)]
+pub struct QuickJsExecutorConfig {
+    pub invocation_timeout: Duration,
+    pub max_module_bytes: u64,
+    pub max_memory_bytes: usize,
+    pub max_stack_bytes: usize,
+}
+
+impl Default for QuickJsExecutorConfig {
+    fn default() -> Self {
+        Self {
+            invocation_timeout: DEFAULT_INVOCATION_TIMEOUT,
+            max_module_bytes: DEFAULT_MAX_MODULE_BYTES,
+            max_memory_bytes: DEFAULT_MAX_MEMORY_BYTES,
+            max_stack_bytes: DEFAULT_MAX_STACK_BYTES,
+        }
+    }
+}
+
+/// QuickJS-backed [`PluginExecutor`] for executing JavaScript server plugin modules.
+pub struct QuickJsPluginExecutor {
+    data: Arc<dyn PluginCache>,
+    config: QuickJsExecutorConfig,
+}
+
+impl QuickJsPluginExecutor {
+    pub fn new(data: Arc<dyn PluginCache>, config: QuickJsExecutorConfig) -> Self {
+        Self { data, config }
+    }
+
+    async fn load_module(&self, identity: &PluginIdentity) -> Result<String, QuickJsExecutorError> {
+        let data = self
+            .data
+            .open(identity, &PluginFilePath::server_module())
+            .await?
+            .ok_or(QuickJsExecutorError::MissingServerModule)?;
+
+        let mut buffer = Vec::new();
+        let max_bytes = self.config.max_module_bytes;
+
+        data.take(max_bytes + 1).read_to_end(&mut buffer).await?;
+
+        if buffer.len() as u64 > max_bytes {
+            return Err(QuickJsExecutorError::PluginFault(anyhow::anyhow!(
+                "server module exceeds {max_bytes} bytes"
+            )));
+        }
+
+        String::from_utf8(buffer).map_err(QuickJsExecutorError::plugin)
+    }
+
+    async fn describe_module(
+        &self,
+        identity: &PluginIdentity,
+    ) -> Result<PluginData<PluginApiManifest>, QuickJsExecutorError> {
+        let source = self.load_module(identity).await?;
+        let config = self.config.clone();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let flag = timed_out.clone();
+
+        let handle = tokio::task::spawn_blocking(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| QuickJsExecutorError::Internal(error.into()))?;
+
+            let local = tokio::task::LocalSet::new();
+
+            rt.block_on(local.run_until(run_describe(source, config, flag)))
+        });
+
+        match tokio::time::timeout(self.config.invocation_timeout, handle).await {
+            Ok(joined) => joined
+                .map_err(|error| QuickJsExecutorError::Internal(error.into()))?,
+            Err(_) => {
+                timed_out.store(true, Ordering::Relaxed);
+                Err(QuickJsExecutorError::Timeout)
+            }
+        }
+    }
+
+    async fn invoke_module(
+        &self,
+        invocation: PluginInvocation,
+        plugin_runtime: Arc<dyn CanopyPluginRuntime>,
+    ) -> Result<InvocationOutput, QuickJsExecutorError> {
+        let source = self.load_module(&invocation.instance.identity).await?;
+        let config = self.config.clone();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let flag = timed_out.clone();
+
+        let handle = tokio::task::spawn_blocking(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| QuickJsExecutorError::Internal(error.into()))?;
+
+            let local = tokio::task::LocalSet::new();
+
+            rt.block_on(local.run_until(run_invoke(source, invocation, plugin_runtime, config, flag)))
+        });
+
+        match tokio::time::timeout(self.config.invocation_timeout, handle).await {
+            Ok(joined) => joined
+                .map_err(|error| QuickJsExecutorError::Internal(error.into()))?,
+            Err(_) => {
+                timed_out.store(true, Ordering::Relaxed);
+                Err(QuickJsExecutorError::Timeout)
+            }
+        }
+    }
+}
+
+async fn create_js_context(
+    config: &QuickJsExecutorConfig,
+    timed_out: Arc<AtomicBool>,
+) -> Result<(AsyncRuntime, AsyncContext), QuickJsExecutorError> {
+    let rt = AsyncRuntime::new()
+        .map_err(|error| QuickJsExecutorError::Internal(anyhow::anyhow!("{error}")))?;
+
+    rt.set_memory_limit(config.max_memory_bytes).await;
+    rt.set_max_stack_size(config.max_stack_bytes).await;
+    rt.set_interrupt_handler(Some(Box::new(move || timed_out.load(Ordering::Relaxed))))
+        .await;
+    rt.set_loader(quickjs_jit_stdlib::resolver(), quickjs_jit_stdlib::loader())
+        .await;
+
+    let ctx = AsyncContext::full(&rt)
+        .await
+        .map_err(|error| QuickJsExecutorError::Internal(anyhow::anyhow!("{error}")))?;
+
+    ctx.async_with(async |ctx| {
+        quickjs_jit_stdlib::init(&ctx)
+            .catch(&ctx)
+            .map_err(|err| map_caught_error(&ctx, err))
+    })
+    .await?;
+
+    Ok((rt, ctx))
+}
+
+async fn run_describe(
+    source: String,
+    config: QuickJsExecutorConfig,
+    timed_out: Arc<AtomicBool>,
+) -> Result<PluginData<PluginApiManifest>, QuickJsExecutorError> {
+    let (_rt, ctx) = create_js_context(&config, timed_out).await?;
+
+    ctx.async_with(async |ctx| {
+        let (module, promise) = Module::declare(ctx.clone(), "server.js", source)
+            .catch(&ctx)
+            .map_err(|err| map_caught_error(&ctx, err))?
+            .eval()
+            .catch(&ctx)
+            .map_err(|err| map_caught_error(&ctx, err))?;
+
+        promise
+            .into_future::<()>()
+            .await
+            .catch(&ctx)
+            .map_err(|err| map_caught_error(&ctx, err))?;
+
+        let (receiver, describe) = resolve_module_method(&ctx, &module, "describe")?;
+
+        let result: Value = match receiver {
+            Some(this) => describe.call((This(this),)),
+            None => describe.call(()),
+        }
+        .catch(&ctx)
+        .map_err(|err| map_caught_error(&ctx, err))?;
+
+        let resolved = resolve_maybe_promise(&ctx, result).await?;
+
+        let raw_manifest = if let Some(text) = resolved.as_string() {
+            text.to_string()
+                .map_err(|err| QuickJsExecutorError::plugin(anyhow::anyhow!("{err}")))?
+        } else {
+            let json = runtime::value_to_json(&ctx, resolved)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            serde_json::to_string(&json)?
+        };
+
+        let raw_bytes = raw_manifest.len();
+        let manifest: PluginApiManifest = serde_json::from_str(&raw_manifest)?;
+
+        Ok(PluginData::new(manifest, raw_bytes))
+    })
+    .await
+}
+
+async fn run_invoke(
+    source: String,
+    invocation: PluginInvocation,
+    plugin_runtime: Arc<dyn CanopyPluginRuntime>,
+    config: QuickJsExecutorConfig,
+    timed_out: Arc<AtomicBool>,
+) -> Result<InvocationOutput, QuickJsExecutorError> {
+    let (_rt, ctx) = create_js_context(&config, timed_out).await?;
+    let events: Arc<Mutex<Vec<EmittedPluginEvent>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let tenant_id = invocation.tenant_id.to_string();
+    let user_id = invocation.user_id.to_string();
+    let instance_id = invocation.instance.id.to_string();
+    let config_json = serde_json::Value::Object(invocation.instance.config);
+    let function_name = invocation.function;
+    let args_raw = invocation.args;
+    let events_handle = events.clone();
+
+    let data: PluginData<serde_json::Value> = ctx
+        .async_with(async |ctx| {
+            let (module, promise) = Module::declare(ctx.clone(), "server.js", source)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?
+                .eval()
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            promise
+                .into_future::<()>()
+                .await
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            let (receiver, invoke) = resolve_module_method(&ctx, &module, "invoke")?;
+
+            let js_ctx = Object::new(ctx.clone())
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            js_ctx
+                .set("tenantId", tenant_id)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            js_ctx
+                .set("userId", user_id)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            js_ctx
+                .set("instanceId", instance_id)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            let js_config = runtime::json_to_value(&ctx, &config_json)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            js_ctx
+                .set("config", js_config)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            let js_runtime = runtime::build_runtime_object(&ctx, plugin_runtime)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            js_ctx
+                .set("runtime", js_runtime)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            let emit_event = runtime::build_emit_event(&ctx, events_handle)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            js_ctx
+                .set("emitEvent", emit_event)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            let js_args: Value = ctx
+                .json_parse(args_raw)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            let result: Value = match receiver {
+                Some(this) => invoke.call((This(this), js_ctx, function_name, js_args)),
+                None => invoke.call((js_ctx, function_name, js_args)),
+            }
+            .catch(&ctx)
+            .map_err(|err| map_caught_error(&ctx, err))?;
+
+            let resolved = resolve_maybe_promise(&ctx, result).await?;
+
+            let data = runtime::value_to_json(&ctx, resolved)
+                .catch(&ctx)
+                .map_err(|err| map_caught_error(&ctx, err))?;
+
+            let raw_bytes = serde_json::to_string(&data)?.len();
+
+            Ok::<_, QuickJsExecutorError>(PluginData::new(data, raw_bytes))
+        })
+        .await?;
+
+    let collected_events: Vec<EmittedPluginEvent> = events
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .drain(..)
+        .collect();
+
+    let events_raw_bytes: usize = collected_events
+        .iter()
+        .map(|event| {
+            event.name.len()
+                + serde_json::to_string(&event.payload)
+                    .map(|raw| raw.len())
+                    .unwrap_or(0)
+        })
+        .sum();
+
+    Ok(InvocationOutput {
+        data,
+        events: PluginData::new(collected_events, events_raw_bytes),
+    })
+}
+
+fn resolve_module_method<'js>(
+    ctx: &Ctx<'js>,
+    module: &Module<'js, Evaluated>,
+    name: &str,
+) -> Result<(Option<Object<'js>>, Function<'js>), QuickJsExecutorError> {
+    if let Ok(function) = module.get::<_, Function<'js>>(name) {
+        return Ok((None, function));
+    }
+
+    let default_export: Object<'js> = module
+        .get("default")
+        .catch(ctx)
+        .map_err(|err| map_caught_error(ctx, err))?;
+
+    let function: Function<'js> = default_export
+        .get(name)
+        .catch(ctx)
+        .map_err(|err| map_caught_error(ctx, err))?;
+
+    Ok((Some(default_export), function))
+}
+
+async fn resolve_maybe_promise<'js>(
+    ctx: &Ctx<'js>,
+    value: Value<'js>,
+) -> Result<Value<'js>, QuickJsExecutorError> {
+    if value.is_promise() {
+        let promise = Promise::from_value(value)
+            .catch(ctx)
+            .map_err(|err| map_caught_error(ctx, err))?;
+
+        promise
+            .into_future::<Value<'js>>()
+            .await
+            .catch(ctx)
+            .map_err(|err| map_caught_error(ctx, err))
+    } else {
+        Ok(value)
+    }
+}
+
+fn map_caught_error<'js>(ctx: &Ctx<'js>, error: CaughtError<'js>) -> QuickJsExecutorError {
+    match error {
+        CaughtError::Value(val) => extract_plugin_status(ctx, val)
+            .unwrap_or_else(|message| QuickJsExecutorError::PluginFault(anyhow::anyhow!(message))),
+        CaughtError::Exception(exception) => {
+            if let Ok(status) = extract_plugin_status(ctx, exception.as_value().clone()) {
+                return status;
+            }
+
+            let message = exception
+                .message()
+                .unwrap_or_else(|| "uncaught JS exception".to_owned());
+
+            let stack = exception.stack().unwrap_or_default();
+
+            if stack.is_empty() {
+                QuickJsExecutorError::PluginFault(anyhow::anyhow!(message))
+            } else {
+                QuickJsExecutorError::PluginFault(anyhow::anyhow!("{message}\n{stack}"))
+            }
+        }
+        CaughtError::Error(err) => {
+            QuickJsExecutorError::PluginFault(anyhow::anyhow!("{err}"))
+        }
+    }
+}
+
+fn extract_plugin_status<'js>(
+    ctx: &Ctx<'js>,
+    value: Value<'js>,
+) -> Result<QuickJsExecutorError, String> {
+    let Some(obj) = value.as_object() else {
+        return Err(format!("JS threw non-object value: {:?}", value.type_of()));
+    };
+
+    let code: Option<u8> = obj.get("code").ok();
+    let message: Option<String> = obj.get("message").ok();
+
+    let (Some(code), Some(message)) = (code, message) else {
+        return Err(format!(
+            "uncaught JS error object: {}",
+            runtime::value_to_json(ctx, value)
+                .map(|v| v.to_string())
+                .unwrap_or_else(|_| "<unserializable>".to_owned())
+        ));
+    };
+
+    let Ok(rpc_code) = RpcCode::try_from(code) else {
+        return Err(format!("invalid RPC status code {code}: {message}"));
+    };
+
+    let details: Option<serde_json::Value> = obj
+        .get::<_, Value>("details")
+        .ok()
+        .filter(|v| !v.is_undefined() && !v.is_null())
+        .and_then(|v| runtime::value_to_json(ctx, v).ok());
+
+    let raw_bytes = message.len()
+        + details
+            .as_ref()
+            .and_then(|v| serde_json::to_string(v).ok())
+            .map_or(0, |s| s.len());
+
+    let status = PluginStatus {
+        code: rpc_code,
+        message,
+        details,
+    };
+
+    Ok(QuickJsExecutorError::PluginError(PluginData::new(
+        status, raw_bytes,
+    )))
+}
+
+#[async_trait]
+impl PluginExecutor for QuickJsPluginExecutor {
+    async fn describe(
+        &self,
+        identity: &PluginIdentity,
+    ) -> Result<PluginData<PluginApiManifest>, PluginExecutorError> {
+        self.describe_module(identity).await.map_err(Into::into)
+    }
+
+    async fn invoke(
+        &self,
+        invocation: PluginInvocation,
+        runtime: Arc<dyn CanopyPluginRuntime>,
+    ) -> Result<InvocationOutput, PluginExecutorError> {
+        self.invoke_module(invocation, runtime)
+            .await
+            .map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Cursor, sync::Arc, time::Duration};
+
+    use canopy_plugin_cache::{
+        MockPluginCache, PluginFilePath, PluginIdentity, PluginName, PluginVersion,
+    };
+    use canopy_protocol::{PluginInstanceId, PluginPolicy, rpc::RpcCode};
+    use canopy_server_repositories::{
+        plugin::{CompositeKey, Object as StoredObject, PluginInstance},
+        tenant::TenantId,
+        users::UserId,
+    };
+    use canopy_services::rpc::{
+        MockCanopyPluginRuntime, PluginExecutor, PluginExecutorError, PluginInvocation,
+    };
+    use chrono::Utc;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use crate::{QuickJsExecutorConfig, QuickJsPluginExecutor};
+
+    fn test_identity() -> PluginIdentity {
+        PluginIdentity::new(
+            PluginName::new("canopy/test").unwrap(),
+            PluginVersion::new("0.1.0").unwrap(),
+        )
+    }
+
+    fn cache_with_script(script: &'static str) -> Arc<MockPluginCache> {
+        let mut cache = MockPluginCache::new();
+
+        cache.expect_open().returning(move |_, path| {
+            if *path == PluginFilePath::server_module() {
+                Ok(Some(Box::new(Cursor::new(script.as_bytes().to_vec()))))
+            } else {
+                Ok(None)
+            }
+        });
+
+        Arc::new(cache)
+    }
+
+    fn test_invocation(function: &str, args: serde_json::Value) -> PluginInvocation {
+        let now = Utc::now();
+        let user_id = UserId::from(Uuid::new_v4());
+
+        PluginInvocation {
+            tenant_id: TenantId::from(Uuid::new_v4()),
+            user_id,
+            instance: PluginInstance {
+                id: PluginInstanceId::from(Uuid::new_v4()),
+                identity: test_identity(),
+                parent: None,
+                config: serde_json::Map::new(),
+                metadata: serde_json::Map::new(),
+                created_at: now,
+                updated_at: now,
+                created_by: user_id,
+                updated_by: user_id,
+            },
+            function: function.to_owned(),
+            args: args.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn describe_returns_manifest() {
+        let script = r#"
+            export function describe() {
+                return {
+                    description: "Test plugin",
+                    methods: [
+                        {
+                            name: "ping",
+                            description: "Health check",
+                            input_schema: { type: "object", properties: {} }
+                        }
+                    ]
+                };
+            }
+        "#;
+
+        let executor = QuickJsPluginExecutor::new(
+            cache_with_script(script),
+            QuickJsExecutorConfig::default(),
+        );
+
+        let described = executor.describe(&test_identity()).await.unwrap();
+
+        assert_eq!(described.value.methods.len(), 1);
+        assert_eq!(described.value.methods[0].name, "ping");
+    }
+
+    #[tokio::test]
+    async fn invoke_calls_async_runtime_and_emits_events() {
+        let script = r#"
+            export async function invoke(ctx, name, args) {
+                if (name !== "save") {
+                    throw { code: 12, message: "unknown method" };
+                }
+
+                const stored = await ctx.runtime.putObject({
+                    key: { collectionKey: "items", rangeKey: args.id },
+                    value: { title: args.title }
+                });
+
+                ctx.emitEvent("item.saved", { id: args.id, revision: stored.revision });
+
+                return { saved: true, revision: stored.revision };
+            }
+        "#;
+
+        let mut runtime = MockCanopyPluginRuntime::new();
+
+        runtime.expect_put_object().returning(|put| {
+            let user_id = UserId::from(Uuid::new_v4());
+
+            Ok(StoredObject {
+                key: CompositeKey {
+                    collection_key: put.key.collection_key,
+                    range_key: put.key.range_key,
+                },
+                revision: 7,
+                created_at: Utc::now(),
+                updated_at: None,
+                created_by: user_id,
+                updated_by: user_id,
+                value: put.value,
+            })
+        });
+
+        let executor = QuickJsPluginExecutor::new(
+            cache_with_script(script),
+            QuickJsExecutorConfig::default(),
+        );
+
+        let output = executor
+            .invoke(
+                test_invocation("save", json!({ "id": "a-1", "title": "Buy milk" })),
+                Arc::new(runtime),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(output.data.value, json!({ "saved": true, "revision": 7 }));
+        assert_eq!(output.events.value.len(), 1);
+        assert_eq!(output.events.value[0].name, "item.saved");
+        assert_eq!(
+            output.events.value[0].payload,
+            json!({ "id": "a-1", "revision": 7 })
+        );
+        assert_eq!(output.events.value[0].access, PluginPolicy::Inherited);
+    }
+
+    #[tokio::test]
+    async fn invoke_maps_structured_plugin_status_error() {
+        let script = r#"
+            export async function invoke(_ctx, _name, _args) {
+                throw { code: 5, message: "task not found", details: { id: "missing" } };
+            }
+        "#;
+
+        let executor = QuickJsPluginExecutor::new(
+            cache_with_script(script),
+            QuickJsExecutorConfig::default(),
+        );
+
+        let error = executor
+            .invoke(
+                test_invocation("get", json!({ "id": "missing" })),
+                Arc::new(MockCanopyPluginRuntime::new()),
+            )
+            .await
+            .unwrap_err();
+
+        match error {
+            PluginExecutorError::PluginError(status) => {
+                assert_eq!(status.value.code, RpcCode::NotFound);
+                assert_eq!(status.value.message, "task not found");
+                assert_eq!(status.value.details, Some(json!({ "id": "missing" })));
+            }
+            other => panic!("expected PluginError, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn invoke_enforces_timeout_on_infinite_loop() {
+        let script = r#"
+            export async function invoke() {
+                while (true) {}
+            }
+        "#;
+
+        let config = QuickJsExecutorConfig {
+            invocation_timeout: Duration::from_millis(100),
+            ..QuickJsExecutorConfig::default()
+        };
+
+        let executor = QuickJsPluginExecutor::new(cache_with_script(script), config);
+
+        let error = executor
+            .invoke(
+                test_invocation("spin", json!({})),
+                Arc::new(MockCanopyPluginRuntime::new()),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, PluginExecutorError::Timeout));
+    }
+
+    #[tokio::test]
+    async fn invoke_supports_create_agent_session_binding() {
+        let script = r#"
+            export async function invoke(ctx, _name, args) {
+                const sessionId = await ctx.runtime.createAgentSession({
+                    agentId: args.agentId,
+                    prompt: args.prompt,
+                    context: { source: "todo" },
+                    subscriptions: [{ eventName: "todo.updated" }],
+                });
+                return { sessionId };
+            }
+        "#;
+
+        let agent_id = canopy_protocol::UserId::from(uuid::Uuid::new_v4());
+        let expected_session = canopy_protocol::AcpSessionId::from(uuid::Uuid::new_v4());
+
+        let mut runtime = MockCanopyPluginRuntime::new();
+
+        runtime
+            .expect_create_agent_session()
+            .once()
+            .withf(move |req| {
+                req.agent_id == agent_id
+                    && req.prompt == "triage tasks"
+                    && req.subscriptions.len() == 1
+                    && req.subscriptions[0].event_name.as_deref() == Some("todo.updated")
+            })
+            .returning(move |_| Ok(expected_session));
+
+        let executor = QuickJsPluginExecutor::new(
+            cache_with_script(script),
+            QuickJsExecutorConfig::default(),
+        );
+
+        let output = executor
+            .invoke(
+                test_invocation(
+                    "trigger_agent",
+                    json!({ "agentId": agent_id.to_string(), "prompt": "triage tasks" }),
+                ),
+                Arc::new(runtime),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            output.data.value,
+            json!({ "sessionId": expected_session.to_string() })
+        );
+    }
+
+    #[tokio::test]
+    async fn invoke_exercises_all_runtime_bindings_and_wire_round_trips() {
+        let script = r#"
+            export async function invoke(ctx, _name, args) {
+                const stored = await ctx.runtime.putObject({
+                    key: { collectionKey: "items" },
+                    value: { title: "root-item" },
+                });
+
+                const fetched = await ctx.runtime.getObject(stored.key);
+
+                const firstPage = await ctx.runtime.queryObjects({
+                    collectionKey: "items",
+                    range: { start: "a", end: "z" },
+                    limit: 10,
+                    direction: "desc",
+                });
+
+                const secondPage = await ctx.runtime.queryObjects({
+                    collectionKey: "items",
+                    after: firstPage.next,
+                    limit: 10,
+                });
+
+                const deleted = await ctx.runtime.deleteObject(stored.key);
+
+                const child = await ctx.runtime.createInstance({
+                    plugin: { name: "canopy/todo", version: "1.0.0" },
+                    config: { title: "Sprint" },
+                    metadata: { icon: "check" },
+                });
+
+                const childrenPage = await ctx.runtime.listChildren({
+                    plugin: { name: "canopy/todo", version: "1.0.0" },
+                    limit: 5,
+                });
+
+                const nextChildrenPage = await ctx.runtime.listChildren({
+                    after: childrenPage.next,
+                    limit: 5,
+                });
+
+                const fetchedChild = await ctx.runtime.getChildInstance(child.id);
+                const updatedMeta = await ctx.runtime.updateMetadata({ pinned: true });
+                const updatedConfig = await ctx.runtime.updateChildConfig(child.id, { title: "Sprint 2" });
+                const updatedPolicy = await ctx.runtime.updateChildAccessPolicy(child.id, {
+                    type: "membership",
+                    users: [args.userId],
+                });
+
+                const deletedChild = await ctx.runtime.deleteChildInstance(child.id);
+
+                const sessionId = await ctx.runtime.createAgentSession({
+                    agentId: args.userId,
+                    prompt: "summarize",
+                });
+
+                ctx.emitEvent("conformance.done", { childId: child.id }, { type: "public" });
+
+                return {
+                    hasRangeKeyProp: "rangeKey" in stored.key,
+                    fetchedRevision: fetched.revision,
+                    secondPageCount: secondPage.objects.length,
+                    deletedRevision: deleted.revision,
+                    childId: fetchedChild.id,
+                    nextChildrenCount: nextChildrenPage.children.length,
+                    updatedMetaId: updatedMeta.id,
+                    updatedConfigId: updatedConfig.id,
+                    updatedPolicyId: updatedPolicy.id,
+                    deletedChildId: deletedChild.id,
+                    sessionId,
+                    tenantId: ctx.tenantId,
+                    userId: ctx.userId,
+                    instanceId: ctx.instanceId,
+                };
+            }
+        "#;
+
+        let now = Utc::now();
+        let user_id = UserId::from(Uuid::new_v4());
+        let child_id = PluginInstanceId::from(Uuid::new_v4());
+        let session_id = canopy_protocol::AcpSessionId::from(Uuid::new_v4());
+
+        let child_instance = PluginInstance {
+            id: child_id,
+            identity: PluginIdentity::new(
+                PluginName::new("canopy/todo").unwrap(),
+                PluginVersion::new("1.0.0").unwrap(),
+            ),
+            parent: None,
+            config: serde_json::Map::new(),
+            metadata: serde_json::Map::new(),
+            created_at: now,
+            updated_at: now,
+            created_by: user_id,
+            updated_by: user_id,
+        };
+
+        let stored_object = StoredObject {
+            key: CompositeKey {
+                collection_key: canopy_server_repositories::plugin::CollectionKey::try_from(
+                    "items".to_owned(),
+                )
+                .unwrap(),
+                range_key: None,
+            },
+            revision: 3,
+            created_at: now,
+            updated_at: None,
+            created_by: user_id,
+            updated_by: user_id,
+            value: json!({ "title": "root-item" }),
+        };
+
+        let mut runtime = MockCanopyPluginRuntime::new();
+
+        runtime.expect_put_object().once().returning({
+            let obj = stored_object.clone();
+            move |_| Ok(obj.clone())
+        });
+
+        runtime
+            .expect_get_object()
+            .once()
+            .withf(|key| key.collection_key.as_ref() == "items" && key.range_key.is_none())
+            .returning({
+                let obj = stored_object.clone();
+                move |_| Ok(Some(obj.clone()))
+            });
+
+        runtime
+            .expect_query_objects()
+            .times(2)
+            .returning({
+                let obj = stored_object.clone();
+                move |query| {
+                    if query.after.is_none() {
+                        Ok(canopy_server_repositories::plugin::ObjectPage {
+                            objects: vec![obj.clone()],
+                            next: Some(canopy_server_repositories::plugin::ObjectCursor {
+                                range_key: None,
+                            }),
+                        })
+                    } else {
+                        Ok(canopy_server_repositories::plugin::ObjectPage {
+                            objects: vec![],
+                            next: None,
+                        })
+                    }
+                }
+            });
+
+        runtime.expect_delete_object().once().returning({
+            let obj = stored_object.clone();
+            move |_| Ok(Some(obj.clone()))
+        });
+
+        runtime.expect_create_instance().once().returning({
+            let inst = child_instance.clone();
+            move |_| Ok(inst.clone())
+        });
+
+        runtime.expect_list_children().times(2).returning({
+            let inst = child_instance.clone();
+            move |query| {
+                if query.after.is_none() {
+                    Ok(canopy_server_repositories::plugin::ChildPage {
+                        children: vec![inst.clone()],
+                        next: Some(canopy_server_repositories::plugin::ChildCursor {
+                            created_at: now,
+                            id: child_id,
+                        }),
+                    })
+                } else {
+                    Ok(canopy_server_repositories::plugin::ChildPage {
+                        children: vec![],
+                        next: None,
+                    })
+                }
+            }
+        });
+
+        runtime
+            .expect_get_child_instance()
+            .once()
+            .withf(move |id| *id == child_id)
+            .returning({
+                let inst = child_instance.clone();
+                move |_| Ok(Some(inst.clone()))
+            });
+
+        runtime.expect_update_metadata().once().returning({
+            let inst = child_instance.clone();
+            move |_| Ok(inst.clone())
+        });
+
+        runtime
+            .expect_update_child_config()
+            .once()
+            .withf(move |id, _| *id == child_id)
+            .returning({
+                let inst = child_instance.clone();
+                move |_, _| Ok(inst.clone())
+            });
+
+        runtime
+            .expect_update_child_access_policy()
+            .once()
+            .withf(move |id, policy| {
+                *id == child_id
+                    && *policy
+                        == PluginPolicy::Membership {
+                            users: vec![user_id],
+                            groups: vec![],
+                        }
+            })
+            .returning({
+                let inst = child_instance.clone();
+                move |_, _| Ok(inst.clone())
+            });
+
+        runtime
+            .expect_delete_child_instance()
+            .once()
+            .withf(move |id| *id == child_id)
+            .returning({
+                let inst = child_instance.clone();
+                move |_| Ok(Some(inst.clone()))
+            });
+
+        runtime
+            .expect_create_agent_session()
+            .once()
+            .returning(move |_| Ok(session_id));
+
+        let executor = QuickJsPluginExecutor::new(
+            cache_with_script(script),
+            QuickJsExecutorConfig::default(),
+        );
+
+        let invocation = test_invocation("conformance", json!({ "userId": user_id.to_string() }));
+        let expected_tenant = invocation.tenant_id.to_string();
+        let expected_user = invocation.user_id.to_string();
+        let expected_instance = invocation.instance.id.to_string();
+
+        let output = executor
+            .invoke(invocation, Arc::new(runtime))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            output.data.value,
+            json!({
+                "hasRangeKeyProp": false,
+                "fetchedRevision": 3,
+                "secondPageCount": 0,
+                "deletedRevision": 3,
+                "childId": child_id.to_string(),
+                "nextChildrenCount": 0,
+                "updatedMetaId": child_id.to_string(),
+                "updatedConfigId": child_id.to_string(),
+                "updatedPolicyId": child_id.to_string(),
+                "deletedChildId": child_id.to_string(),
+                "sessionId": session_id.to_string(),
+                "tenantId": expected_tenant,
+                "userId": expected_user,
+                "instanceId": expected_instance,
+            })
+        );
+
+        assert_eq!(output.events.value.len(), 1);
+        assert_eq!(output.events.value[0].name, "conformance.done");
+        assert_eq!(output.events.value[0].access, PluginPolicy::Public);
+    }
+
+    #[tokio::test]
+    async fn describe_and_invoke_support_default_exported_service_class() {
+        let script = r#"
+            class BaseService {
+                constructor(ctx) {
+                    this.ctx = ctx;
+                }
+
+                static describe() {
+                    return {
+                        description: this.serviceDescription,
+                        methods: [
+                            {
+                                name: "greet",
+                                description: "Greet a user",
+                                input_schema: {
+                                    type: "object",
+                                    properties: { name: { type: "string" } },
+                                    required: ["name"]
+                                }
+                            }
+                        ]
+                    };
+                }
+
+                static async invoke(ctx, name, args) {
+                    const instance = new this(ctx);
+                    const params = Array.isArray(args) ? args : [args.name];
+                    return await instance[name](...params);
+                }
+            }
+
+            export default class GreeterService extends BaseService {
+                static serviceDescription = "Greeter service";
+
+                async greet(name) {
+                    return { message: `hello ${name}`, instanceId: this.ctx.instanceId };
+                }
+            }
+        "#;
+
+        let executor = QuickJsPluginExecutor::new(
+            cache_with_script(script),
+            QuickJsExecutorConfig::default(),
+        );
+
+        let described = executor.describe(&test_identity()).await.unwrap();
+
+        assert_eq!(
+            described.value.description.as_deref(),
+            Some("Greeter service")
+        );
+        assert_eq!(described.value.methods.len(), 1);
+        assert_eq!(described.value.methods[0].name, "greet");
+
+        let positional_invocation = test_invocation("greet", json!(["Ada"]));
+        let expected_instance = positional_invocation.instance.id.to_string();
+
+        let positional_output = executor
+            .invoke(positional_invocation, Arc::new(MockCanopyPluginRuntime::new()))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            positional_output.data.value,
+            json!({ "message": "hello Ada", "instanceId": expected_instance })
+        );
+
+        let named_invocation = test_invocation("greet", json!({ "name": "Grace" }));
+        let expected_named_instance = named_invocation.instance.id.to_string();
+
+        let named_output = executor
+            .invoke(named_invocation, Arc::new(MockCanopyPluginRuntime::new()))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            named_output.data.value,
+            json!({ "message": "hello Grace", "instanceId": expected_named_instance })
+        );
+    }
+
+    #[tokio::test]
+    async fn exposes_stdlib_web_crypto_and_module_imports() {
+        let script = r#"
+            import { randomUUID } from "crypto";
+
+            export function describe() {
+                return { methods: [] };
+            }
+
+            export async function invoke() {
+                const a = crypto.randomUUID();
+                const b = randomUUID();
+
+                const backing = new Uint8Array(12);
+                const slice = backing.subarray(2, 10);
+                const returned = crypto.getRandomValues(slice);
+
+                const digest = await crypto.subtle.digest(
+                    "SHA-256",
+                    new Uint8Array([104, 105]),
+                );
+
+                return {
+                    a,
+                    b,
+                    sameRef: returned === slice,
+                    prefixZero: backing[0] === 0 && backing[1] === 0,
+                    suffixZero: backing[10] === 0 && backing[11] === 0,
+                    sliceHasNonZero: Array.from(slice).some((byte) => byte !== 0),
+                    digestByteLength: digest.byteLength,
+                };
+            }
+        "#;
+
+        let executor =
+            QuickJsPluginExecutor::new(cache_with_script(script), QuickJsExecutorConfig::default());
+
+        let output = executor
+            .invoke(
+                test_invocation("check", json!({})),
+                Arc::new(MockCanopyPluginRuntime::new()),
+            )
+            .await
+            .unwrap();
+
+        let value = &output.data.value;
+        let uuid_a = value["a"].as_str().unwrap().parse::<Uuid>().unwrap();
+        let uuid_b = value["b"].as_str().unwrap().parse::<Uuid>().unwrap();
+
+        assert_eq!(uuid_a.get_version_num(), 4);
+        assert_eq!(uuid_b.get_version_num(), 4);
+        assert_ne!(uuid_a, uuid_b);
+        assert_eq!(value["sameRef"], json!(true));
+        assert_eq!(value["prefixZero"], json!(true));
+        assert_eq!(value["suffixZero"], json!(true));
+        assert_eq!(value["sliceHasNonZero"], json!(true));
+        assert_eq!(value["digestByteLength"], json!(32));
+    }
+}

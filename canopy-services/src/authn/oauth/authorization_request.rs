@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use canopy_protocol::CLI_CLIENT_ID;
 use canopy_server_repositories::oauth::PendingOAuthAuthorization;
 use oauth_as::{
     AuthorizationRequest, ClientIdUrl, ScopeSet, ValidatedAuthorizationRequest,
@@ -17,15 +16,21 @@ mod tests;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum RequestClient<'a> {
-    Cli,
+    FirstParty(super::client_registration::FirstPartyClientInfo),
     Metadata(&'a str),
+}
+
+impl RequestClient<'_> {
+    pub(super) fn auto_approves(&self) -> bool {
+        matches!(self, Self::FirstParty(info) if !info.requires_consent)
+    }
 }
 
 impl<'a> From<&'a str> for RequestClient<'a> {
     fn from(id: &'a str) -> Self {
-        match id {
-            CLI_CLIENT_ID => Self::Cli,
-            url => Self::Metadata(url),
+        match super::client_registration::first_party_client_info(id) {
+            Some(info) => Self::FirstParty(info),
+            None => Self::Metadata(id),
         }
     }
 }
@@ -82,7 +87,7 @@ impl CanopyAuthorizationRequest {
         server: &dyn OAuthServer,
     ) -> Result<String, OAuthConsentError> {
         let id = match self.client()? {
-            RequestClient::Cli => return Ok(super::client_registration::NAME.to_owned()),
+            RequestClient::FirstParty(info) => return Ok(info.name.to_owned()),
             RequestClient::Metadata(id) => id,
         };
 

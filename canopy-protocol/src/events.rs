@@ -36,26 +36,3 @@ pub enum ServerMessage {
     Event(Event),
     Error { message: String },
 }
-
-/// Connection state of the host event bus link for a plugin instance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HostLinkState {
-    Connected,
-    Disconnected,
-}
-
-/// Event delivered from the host event bus to a subscribed plugin instance.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum HostBusEvent {
-    HostLinkStateChange { state: HostLinkState },
-    PluginEvent { event: Event },
-}
-
-/// Transport or serialization error on the event WebSocket stream.
-#[derive(Debug, thiserror::Error)]
-pub enum EventStreamError {
-    #[error(transparent)]
-    Transport(#[from] anyhow::Error),
-}

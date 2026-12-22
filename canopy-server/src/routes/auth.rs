@@ -82,12 +82,16 @@ where
 async fn logout(
     _: VerifiedOrigin,
     session: super::extractors::session::AuthenticatedSession,
+    scoped: Option<Extension<super::extractors::session::ScopedTenantSlug>>,
     Extension(sessions): Extension<Arc<canopy_services::authn::SessionService>>,
     Extension(policy): Extension<AuthCookies>,
 ) -> Result<impl IntoResponse, ApiError> {
     sessions.revoke(session.id()).await?;
 
-    Ok(clear_session(policy))
+    Ok(clear_session(
+        policy,
+        scoped.as_ref().map(|Extension(slug)| slug.0.as_str()),
+    ))
 }
 
 /// Revoke all sessions and application grants for the signed-in account.
@@ -108,6 +112,7 @@ async fn logout_everywhere(
     Extension(oauth): Extension<Arc<canopy_services::authn::oauth::OAuthConsentService>>,
     _: VerifiedOrigin,
     session: super::extractors::session::AuthenticatedSession,
+    scoped: Option<Extension<super::extractors::session::ScopedTenantSlug>>,
     Extension(sessions): Extension<Arc<canopy_services::authn::SessionService>>,
     Extension(policy): Extension<AuthCookies>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -115,20 +120,28 @@ async fn logout_everywhere(
         .logout_everywhere(session.session(), &oauth)
         .await?;
 
-    Ok(clear_session(policy))
+    Ok(clear_session(
+        policy,
+        scoped.as_ref().map(|Extension(slug)| slug.0.as_str()),
+    ))
 }
 
-fn clear_session(policy: AuthCookies) -> impl IntoResponse {
+fn clear_session(policy: AuthCookies, tenant_slug: Option<&str>) -> impl IntoResponse + use<> {
     let secure = if policy.secure() { "; Secure" } else { "" };
+
+    let (name, path) = match tenant_slug {
+        Some(slug) => (
+            policy.tenant_session_name(),
+            AuthCookies::tenant_session_path(slug),
+        ),
+        None => (policy.session_name(), "/".to_owned()),
+    };
 
     (
         axum::http::StatusCode::NO_CONTENT,
         [(
             header::SET_COOKIE,
-            format!(
-                "{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}",
-                policy.session_name()
-            ),
+            format!("{name}=; Path={path}; Max-Age=0; HttpOnly; SameSite=Lax{secure}"),
         )],
     )
 }

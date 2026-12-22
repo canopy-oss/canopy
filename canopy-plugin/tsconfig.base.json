@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "ESNext.Disposable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "preserve",
+    "jsxImportSource": "nsh",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true,
+    "types": [],
+    "paths": {
+      "nsh": ["./types/nsh/index.d.ts"],
+      "nsh/*": ["./types/nsh/*.d.ts"],
+      "nsh-longbridge": ["./types/nsh-longbridge.d.ts"]
+    }
+  },
+  "files": [
+    "./types/nsh/globals.d.ts",
+    "./types/nsh/assets.d.ts",
+    "./types/nsh/tokens.d.ts"
+  ]
+}

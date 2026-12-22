@@ -1,0 +1,20 @@
+{
+  "name": "@canopy/plugin-sdk",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for Canopy NSH frontend and QuickJS server plugins",
+  "type": "module",
+  "exports": {
+    "./client": "./ts/client.ts",
+    "./server": "./ts/server.ts",
+    "./tsconfig.json": "./tsconfig.base.json"
+  },
+  "scripts": {
+    "build": "cargo run --quiet --locked -p canopy-plugin --features ts --bin generate-plugin-sdk-ts",
+    "prepack": "npm run build"
+  },
+  "files": [
+    "ts",
+    "types",
+    "tsconfig.base.json"
+  ]
+}

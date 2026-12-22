@@ -2,23 +2,45 @@
 resolver = "3"
 
 members = [
-    "canopy-web",
     "canopy-api-client",
+    "canopy-app-native",
+    "canopy-client",
+    "canopy-host-nsh",
     "canopy-server",
+    "canopy-app-web/bridge",
     "canopy-cli",
     "canopy-acp",
     "canopy-mcp-server",
     "canopy-plugin",
-    "canopy-plugin-macros",
     "canopy-protocol",
-    "canopy-host-bridge",
     "canopy-services",
     "canopy-server-event-bus",
     "canopy-server-repositories",
     "canopy-server-repositories-seaorm",
     "canopy-plugin-cache",
-    "canopy-plugin-executor-wasmtime",
+    "canopy-plugin-executor-quickjs",
     "canopy-plugin-registry",
 ]
 
-exclude = ["plugins/hello_world", "plugins/todo", "plugins/workspace"]
+[workspace.dependencies]
+rquickjs = { package = "quickjs-jit", version = "=0.15.1", default-features = false, features = ["std", "futures", "loader", "macro"] }
+quickjs-jit-stdlib = "=0.15.1"
+nsh-core = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false }
+nsh-base = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false }
+nsh-bundler = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["bundle"] }
+nsh-engine = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
+nsh-js = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false }
+nsh-platform-tui = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "run-app"] }
+nsh-platform-macos = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
+nsh-platform-linux = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
+nsh-platform-windows = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
+nsh-platform-ios = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
+nsh-platform-android = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
+nsh-longbridge = { git = "https://github.com/longbridge/nsh-longbridge.git", rev = "97b47b5eeec9c376f2b7124936c2c30d3cc256b8" }
+
+[patch.crates-io]
+nsh-core = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815" }
+nsh-base = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815" }
+
+[profile.dev]
+debug = 0

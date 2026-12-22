@@ -3,15 +3,14 @@ use std::{num::NonZeroUsize, sync::Arc};
 use async_trait::async_trait;
 use canopy_plugin_cache::PluginIdentity;
 use canopy_protocol::{
-    AcpSessionId, ChildPage, ChildQuery, CompositeKey, JsonObject, NewAgentSession,
-    NewPluginInstance, ObjectPage, PluginApiManifest,
+    AcpSessionId, JsonObject, PluginApiManifest,
     rpc::{PluginStatus, RpcRequest},
 };
 use canopy_server_event_bus::{Event, EventBus, EventBusMessage, EventSource};
 use canopy_server_repositories::{
     plugin::{
-        AccessScope, Object, PluginInstance, PluginPolicy, PluginRepository, PluginRepositoryError,
-        Put, Query,
+        AccessScope, ChildPage, ChildQuery, CompositeKey, NewPluginInstance, Object, ObjectPage,
+        PluginInstance, PluginPolicy, PluginRepository, PluginRepositoryError, Put, Query,
     },
     tenant::TenantId,
     users::{UserId, UserRepository, UserRepositoryError},
@@ -19,12 +18,11 @@ use canopy_server_repositories::{
 use moka::future::Cache as MokaCache;
 
 use crate::{
-    acp::AcpEventProcessor,
+    acp::{AcpEventProcessor, NewAgentSession},
     authz::{AccessRequirement, AuthorizationError, AuthorizationService},
 };
 
-pub use canopy_protocol::PluginDescription;
-pub use canopy_server_repositories::plugin::PluginInstanceId;
+pub use canopy_server_repositories::plugin::{PluginDescription, PluginInstanceId};
 
 mod runtime;
 mod validation;

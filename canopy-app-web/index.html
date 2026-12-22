@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canopy</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #0f1412;
+    color: #edf3f0;
+    font: 14px system-ui, -apple-system, sans-serif;
+  }
+  #shell-slot {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+  }
+</style>
+</head>
+<body>
+<div id="shell-slot"></div>
+<script type="module">
+import { createPlayer } from "/nsh-web/nsh.js";
+import initBridge, { WebHost } from "/nsh-web/canopy_app_web_bridge.js";
+
+const PLUGIN_SURFACE_COMPONENT = "canopy.plugin-surface";
+
+const WASM_IMPORTS = {
+  env: {
+    __rquickjs_host_now_us: () => Date.now() * 1000,
+  },
+};
+
+const shellSlot = document.getElementById("shell-slot");
+
+let wasmModule = null;
+let webHost = null;
+let shellPlayer = null;
+let shellCaps = "";
+let pluginCaps = "";
+const playersBySurface = new Map();
+
+function checkWasmStart(rc) {
+  if (rc === -2) throw new Error("Invalid UTF-8 plugin payload");
+  if (rc === -5) throw new Error("Invalid plugin bundle");
+  return rc;
+}
+
+function startJsBundle(player, sourceText, capabilitiesJson, params) {
+  const enc = new TextEncoder();
+  const srcBytes = enc.encode(sourceText);
+  const capsBytes = enc.encode(capabilitiesJson || "");
+
+  player.runRust({
+    params,
+    start: ({ wasm, width, height, dark, pixelRatio }) => {
+      const srcPtr = wasm.canopy_alloc(srcBytes.length);
+      let capsPtr = 0;
+
+      try {
+        new Uint8Array(wasm.memory.buffer, srcPtr, srcBytes.length).set(srcBytes);
+
+        if (capsBytes.length > 0) {
+          capsPtr = wasm.canopy_alloc(capsBytes.length);
+          new Uint8Array(wasm.memory.buffer, capsPtr, capsBytes.length).set(capsBytes);
+        }
+
+        const rc = wasm.canopy_start_js(
+          srcPtr,
+          srcBytes.length,
+          capsPtr,
+          capsBytes.length,
+          width,
+          height,
+          dark,
+          pixelRatio,
+        );
+
+        return checkWasmStart(rc);
+      } catch (err) {
+        if (wasm.canopy_dealloc) {
+          try { wasm.canopy_dealloc(srcPtr, srcBytes.length); } catch {}
+          if (capsPtr) {
+            try { wasm.canopy_dealloc(capsPtr, capsBytes.length); } catch {}
+          }
+        }
+        throw err;
+      }
+    },
+  });
+}
+
+function createPluginSurfaceComponent() {
+  const element = document.createElement("div");
+  element.style.position = "relative";
+  element.style.width = "100%";
+  element.style.height = "100%";
+  element.style.overflow = "hidden";
+
+  let activeSurfaceId = null;
+  let activePlayer = null;
+  let generation = 0;
+
+  function unmount() {
+    generation += 1;
+
+    if (activeSurfaceId) {
+      if (playersBySurface.get(activeSurfaceId) === activePlayer) {
+        playersBySurface.delete(activeSurfaceId);
+      }
+
+      try { webHost?.unsubscribeSurface(activeSurfaceId); } catch {}
+      activeSurfaceId = null;
+    }
+
+    if (activePlayer) {
+      try { activePlayer.stop(); } catch {}
+      activePlayer = null;
+    }
+
+    element.innerHTML = "";
+  }
+
+  async function mount(surfaceId, expectedGen) {
+    const prepared = webHost?.getSurface(surfaceId);
+
+    if (!prepared || expectedGen !== generation) {
+      return;
+    }
+
+    const player = await createPlayer(element, {
+      wasm: wasmModule,
+      wasmImports: WASM_IMPORTS,
+      assetBase: prepared.assetBase,
+      embedded: true,
+      host: {
+        call: (fnName, args) => webHost.handlePluginCall(surfaceId, fnName, args),
+      },
+    });
+
+    if (expectedGen !== generation) {
+      try { player.stop(); } catch {}
+      return;
+    }
+
+    player.registerComponent(PLUGIN_SURFACE_COMPONENT, createPluginSurfaceComponent);
+
+    activeSurfaceId = surfaceId;
+    activePlayer = player;
+    playersBySurface.set(surfaceId, player);
+
+    // Re-read params after awaiting `createPlayer` so any theme change during setup is reflected.
+    const latest = webHost?.getSurface(surfaceId) ?? prepared;
+
+    startJsBundle(player, latest.source, pluginCaps, latest.params);
+    webHost.subscribeSurface(surfaceId);
+  }
+
+  return {
+    element,
+    setProp(name, value) {
+      if (name !== "surfaceId") {
+        return;
+      }
+
+      const nextId = typeof value === "string" && value.length > 0 ? value : null;
+
+      if (nextId === activeSurfaceId) {
+        return;
+      }
+
+      unmount();
+
+      if (nextId) {
+        const gen = generation;
+        mount(nextId, gen).catch((err) => {
+          console.error(`Failed to mount surface ${nextId}:`, err);
+        });
+      }
+    },
+    destroy() {
+      unmount();
+    },
+  };
+}
+
+async function boot() {
+  await initBridge();
+  shellCaps = WebHost.shellCapabilities();
+  pluginCaps = WebHost.pluginCapabilities();
+
+  const wasmRes = await fetch("/nsh-web/nsh.wasm");
+  const wasmType = wasmRes.headers.get("Content-Type")?.trim().toLowerCase();
+  wasmModule = wasmType === "application/wasm" && WebAssembly.compileStreaming
+    ? await WebAssembly.compileStreaming(wasmRes)
+    : await WebAssembly.compile(await wasmRes.arrayBuffer());
+
+  const shellRes = await fetch("/nsh-web/shell.js", { cache: "no-store" });
+  if (!shellRes.ok) {
+    throw new Error(`HTTP ${shellRes.status} loading /nsh-web/shell.js`);
+  }
+  const shellSource = await shellRes.text();
+
+  webHost = new WebHost({
+    onShellState: (state) => {
+      shellPlayer?.hostEvent("canopy.shell.state", state);
+    },
+    onTheme: (theme) => {
+      const v = theme?.cssVars?.dark || theme?.cssVars?.light || {};
+      document.body.style.background = v.background || "#0f1412";
+      shellPlayer?.hostEvent("canopy.theme", theme);
+      for (const player of playersBySurface.values()) {
+        player.hostEvent("canopy.theme", theme);
+      }
+    },
+    onSurfaceEvent: (surfaceId, channel, payload) => {
+      playersBySurface.get(surfaceId)?.hostEvent(channel, payload);
+    },
+    onNavigate: (url) => { location.href = url; },
+  });
+
+  shellPlayer = await createPlayer(shellSlot, {
+    wasm: wasmModule,
+    wasmImports: WASM_IMPORTS,
+    embedded: true,
+    host: {
+      call: (name, args) => webHost.handleShellCall(name, args),
+    },
+  });
+
+  shellPlayer.registerComponent(PLUGIN_SURFACE_COMPONENT, createPluginSurfaceComponent);
+
+  startJsBundle(shellPlayer, shellSource, shellCaps, {
+    theme: webHost.initialTheme(),
+    shell_state: webHost.initialShellState(),
+  });
+
+  await webHost.boot();
+}
+
+boot().catch((err) => {
+  console.error("Canopy boot error:", err);
+});
+</script>
+</body>
+</html>

@@ -98,6 +98,15 @@ impl std::fmt::Debug for StartedAuthorization {
     }
 }
 
+/// Outcome of starting an OAuth authorization request.
+#[derive(Debug)]
+pub enum AuthorizationStart {
+    /// First-party client auto-approved for an already signed-in user.
+    Approved(AuthorizationRedirect),
+    /// Pending authorization awaiting login and/or explicit user consent.
+    Pending(StartedAuthorization),
+}
+
 /// Consent screen details for an authenticated user reviewing a pending OAuth request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsentDetails {
@@ -112,6 +121,7 @@ pub struct ConsentDetails {
     pub tenant_slug: String,
     pub user_display_name: String,
     pub user_email: String,
+    pub redirect_url: Option<String>,
 }
 
 /// Redirect target produced after approving an OAuth consent request.
@@ -156,7 +166,8 @@ impl OAuthConsentService {
     pub async fn start_authorization(
         &self,
         request: CanopyAuthorizationRequest,
-    ) -> Result<StartedAuthorization, OAuthConsentError> {
+        subject: Option<CanopyOAuthSubject>,
+    ) -> Result<AuthorizationStart, OAuthConsentError> {
         let client_name = request
             .prepare_client(
                 &self.config,
@@ -167,15 +178,27 @@ impl OAuthConsentService {
 
         let validated = request.validate(&self.config, self.server.as_ref()).await?;
 
-        let now = Utc::now();
-        let expires_at = now + Duration::seconds(self.config.pending_authorization_ttl_seconds);
-        let browser_binding = generate_secret();
-
-        let scopes = validated
+        let scopes: Vec<String> = validated
             .scope
             .iter()
             .map(|scope| scope.as_str().to_owned())
             .collect();
+
+        if RequestClient::from(validated.client_id.as_str()).auto_approves()
+            && let Some(subject) = subject
+        {
+            let ActiveAccount { user, .. } = self.verify_account(subject).await?;
+
+            validate_role_for_scopes(user.role, &scopes)?;
+
+            let redirect = self.issue_approved_redirect(&validated, subject).await?;
+
+            return Ok(AuthorizationStart::Approved(redirect));
+        }
+
+        let now = Utc::now();
+        let expires_at = now + Duration::seconds(self.config.pending_authorization_ttl_seconds);
+        let browser_binding = generate_secret();
 
         let pending = PendingOAuthAuthorization {
             id: Uuid::new_v4(),
@@ -200,11 +223,11 @@ impl OAuthConsentService {
             .create_pending_authorization(pending)
             .await?;
 
-        Ok(StartedAuthorization {
+        Ok(AuthorizationStart::Pending(StartedAuthorization {
             transaction_id: created.id,
             browser_binding,
             expires_at: created.expires_at,
-        })
+        }))
     }
 
     pub async fn get_consent_details(
@@ -226,6 +249,48 @@ impl OAuthConsentService {
 
         validate_role_for_scopes(user.role, &pending.scopes)?;
 
+        let client_host = match RequestClient::from(pending.client_id.as_str()) {
+            RequestClient::FirstParty(_) => "Native application".to_owned(),
+            RequestClient::Metadata(url) => host_display(url),
+        };
+
+        let (redirect_host, redirect_is_loopback) = redirect_display(&pending.redirect_uri);
+        let user_email = user.email().unwrap_or_default().to_owned();
+
+        if RequestClient::from(pending.client_id.as_str()).auto_approves() {
+            let consumed = self
+                .pending_repository
+                .delete_pending_authorization(transaction_id)
+                .await?
+                .ok_or(OAuthConsentError::InvalidTransaction)?;
+
+            let client_id = consumed.client_id.clone();
+            let client_name = consumed.client_name.clone();
+            let resource = consumed.resource.clone();
+            let scopes = consumed.scopes.clone();
+
+            let validated = CanopyAuthorizationRequest::from(consumed)
+                .validate(&self.config, self.server.as_ref())
+                .await?;
+
+            let redirect = self.issue_approved_redirect(&validated, subject).await?;
+
+            return Ok(ConsentDetails {
+                transaction_id,
+                client_id,
+                client_name,
+                client_host,
+                redirect_host,
+                redirect_is_loopback,
+                resource,
+                scopes,
+                tenant_slug: tenant.slug.into(),
+                user_display_name: user.display_name,
+                user_email,
+                redirect_url: Some(redirect.location),
+            });
+        }
+
         self.pending_repository
             .bind_pending_authorization_account(
                 transaction_id,
@@ -234,15 +299,6 @@ impl OAuthConsentService {
                 session_id,
             )
             .await?;
-
-        let client_host = match RequestClient::from(pending.client_id.as_str()) {
-            RequestClient::Cli => "Native application".to_owned(),
-            RequestClient::Metadata(url) => host_display(url),
-        };
-
-        let (redirect_host, redirect_is_loopback) = redirect_display(&pending.redirect_uri);
-
-        let user_email = user.email().unwrap_or_default().to_owned();
 
         Ok(ConsentDetails {
             transaction_id: pending.id,
@@ -256,6 +312,7 @@ impl OAuthConsentService {
             tenant_slug: tenant.slug.into(),
             user_display_name: user.display_name,
             user_email,
+            redirect_url: None,
         })
     }
 
@@ -296,6 +353,14 @@ impl OAuthConsentService {
             .validate(&self.config, self.server.as_ref())
             .await?;
 
+        self.issue_approved_redirect(&validated, subject).await
+    }
+
+    async fn issue_approved_redirect(
+        &self,
+        validated: &oauth_as::ValidatedAuthorizationRequest,
+        subject: CanopyOAuthSubject,
+    ) -> Result<AuthorizationRedirect, OAuthConsentError> {
         let subject_str = subject.to_string();
 
         self.server
@@ -309,7 +374,7 @@ impl OAuthConsentService {
 
         let response = self
             .server
-            .issue_authorization_code(&validated, &subject_str)
+            .issue_authorization_code(validated, &subject_str)
             .await?;
 
         Ok(AuthorizationRedirect {

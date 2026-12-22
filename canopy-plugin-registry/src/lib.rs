@@ -4,12 +4,10 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use tokio::io::AsyncRead;
 
-mod plugin_file_path;
-
-pub use canopy_protocol::plugin::{
-    InvalidName, InvalidVersion, PluginIdentity, PluginName, PluginVersion,
+pub use canopy_protocol::{
+    InvalidFilePath, InvalidName, InvalidVersion, PluginFilePath, PluginIdentity, PluginName,
+    PluginVersion,
 };
-pub use plugin_file_path::{InvalidFilePath, PluginFilePath};
 
 #[cfg(feature = "oci")]
 pub mod oci;

@@ -3,14 +3,10 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-for tool in docker cargo rustup dx wasm-tools python3; do
+for tool in docker cargo python3; do
     command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 1; }
 done
 docker compose version >/dev/null
-if ! rustup target list --installed | grep -qx 'wasm32-unknown-unknown'; then
-    echo 'Install the browser target: rustup target add wasm32-unknown-unknown' >&2
-    exit 1
-fi
 
 # Job control gives each command its own process group. Forward shutdown to the
 # whole group, including Cargo's compiler and Dioxus subprocesses on macOS/Linux.
@@ -105,34 +101,30 @@ export CANOPY_SERVER_DATABASE_URL="${CANOPY_SERVER_DATABASE_URL:-sqlite://$dev_d
 
 echo 'Applying database schema and seeding the acme tenant...'
 run cargo run --locked -p canopy-server-repositories-seaorm --example seed_dev
-run cargo run --locked -p canopy-cli -- plugin build \
-    --manifest-path plugins/todo/Cargo.toml --name canopy/todo --output "$dev_dir/todo.plugin"
-run cargo run --locked -p canopy-cli -- plugin push \
+run cargo run -p canopy-cli -- plugin build \
+    --manifest-path plugins/todo/canopy-plugin.toml --name canopy/todo --output "$dev_dir/todo.plugin"
+run cargo run -p canopy-cli -- plugin push \
     "$dev_dir/todo.plugin" 127.0.0.1:5000/canopy/todo:1.0.0 --plain-http
-run cargo run --locked -p canopy-cli -- plugin build \
-    --manifest-path plugins/workspace/Cargo.toml --name canopy/workspace --output "$dev_dir/workspace.plugin"
-run cargo run --locked -p canopy-cli -- plugin push \
+run cargo run -p canopy-cli -- plugin build \
+    --manifest-path plugins/workspace/canopy-plugin.toml --name canopy/workspace --output "$dev_dir/workspace.plugin"
+run cargo run -p canopy-cli -- plugin push \
     "$dev_dir/workspace.plugin" 127.0.0.1:5000/canopy/workspace:1.0.0 --plain-http
 
+if [[ ! -f target/nsh-web/index.html ]] \
+    || [[ ! -f target/nsh-web/shell.js ]] \
+    || [[ ! -f target/nsh-web/nsh.wasm ]] \
+    || [[ ! -f target/nsh-web/nsh.js ]] \
+    || [[ ! -f target/nsh-web/canopy_app_web_bridge.js ]] \
+    || [[ ! -f target/nsh-web/canopy_app_web_bridge_bg.wasm ]]; then
+    run bash scripts/build-web.sh
+fi
+
 export CANOPY_SERVER_CONFIG="$dev_dir/canopy.toml"
-echo 'Starting Canopy Workspace at http://localhost:3000/ (Ctrl-C to stop).'
-echo 'Sign in with tenant acme, Keycloak user alice, password alice-dev-password.'
-CANOPY_SERVER_LISTEN=127.0.0.1:3001 cargo run --locked -p canopy-server &
+export CANOPY_NSH_WEB_DIR="target/nsh-web"
+echo 'Starting Canopy Server at http://localhost:3000/ (Ctrl-C to stop).'
+echo 'Browser: open http://localhost:3000/ (tenant acme, user alice, password alice-dev-password).'
+echo 'TUI / Desktop: `canopy auth login --server http://localhost:3000`, then `canopy tui` or `cargo run -p canopy-app-native`.'
+CANOPY_SERVER_LISTEN=127.0.0.1:3000 cargo run -p canopy-server &
 server_pid=$!
 
-# Suppress proxy logs containing OAuth callback query parameters.
-export DIOXUS_LOG="${DIOXUS_LOG:-error,dx=info,dioxus_cli=info},dx::serve::proxy=off,dioxus_cli::serve::proxy=off"
-dx serve --web --package canopy-web \
-    --addr 127.0.0.1 --port 3000 --open false --interactive false "$@" &
-child_pid=$!
-
-# Stop both process groups when either server exits.
-while kill -0 "$server_pid" 2>/dev/null && kill -0 "$child_pid" 2>/dev/null; do
-    sleep 1
-done
-
-if ! kill -0 "$server_pid" 2>/dev/null; then
-    wait "$server_pid"
-else
-    wait "$child_pid"
-fi
+wait "$server_pid"

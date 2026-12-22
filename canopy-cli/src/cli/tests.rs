@@ -42,10 +42,10 @@ fn cli_contract() {
         "canopy",
         "plugin",
         "build",
+        "--manifest-path",
+        "plugins/todo",
         "--name",
         "test/demo",
-        "-p",
-        "demo",
         "-o",
         "demo.plugin",
     ])
@@ -55,12 +55,29 @@ fn cli_contract() {
         Command::Plugin {
             command: PluginCommand::Build(args),
         } => {
-            assert_eq!(args.name.as_str(), "test/demo");
-            assert_eq!(args.package.as_deref(), Some("demo"));
+            assert_eq!(args.manifest_path, Some(PathBuf::from("plugins/todo")));
+            assert_eq!(
+                args.name.as_ref().map(|n| n.as_str()),
+                Some("test/demo")
+            );
             assert_eq!(args.output, Some(PathBuf::from("demo.plugin")));
         }
         _ => panic!("expected build command"),
     }
+
+    let tui = Cli::try_parse_from([
+        "canopy",
+        "tui",
+        "--server",
+        "http://127.0.0.1:8080",
+        "--token",
+        "tok",
+    ])
+    .unwrap();
+
+    assert!(matches!(tui.command, Command::Tui));
+    assert!(tui.server.is_some());
+    assert!(tui.token.is_some());
 }
 
 #[test]
@@ -82,7 +99,7 @@ fn profiles_are_global_and_validated() {
         assert_eq!(cli.profile.unwrap().to_string(), "work");
     }
 
-    assert!(Cli::try_parse_from(["canopy", "profile", "use", "../bad"]).is_err());
+    assert!(Cli::try_parse_from(["canopy", "--profile", "../bad", "whoami"]).is_err());
 }
 
 #[test]

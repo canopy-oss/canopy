@@ -1,11 +1,22 @@
 use std::path::PathBuf;
 
+use canopy_client::{
+    AccessToken, AuthorizeOptions, ClientError, LoginError, ProfileName, ProfileStoreError,
+    ServerOrigin,
+    api_types::{
+        AgentTransportKeyValueWire, AgentTransportRequest, CreateAgentRequest,
+        CreateApiTokenRequest, CreateServiceAccountRequest, ServiceAccountRoleWire,
+        ServiceAccountStatusWire, UpdateAgentRequest, UpdateServiceAccountRequest,
+    },
+};
 use canopy_plugin_registry::PluginName;
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    build::{BuildRequest, PluginBuildError, PluginBuildService, ProjectRequest},
+    build::{BuildRequest, PluginBuildError, PluginBuildService},
+    client::{CliClientError, CliContext},
     publish::{PluginPublishError, PluginPublishService, PublishReference, PublishRequest},
+    tui::TuiError,
 };
 
 #[cfg(test)]
@@ -15,9 +26,15 @@ mod tests;
 #[derive(Debug, Parser)]
 #[command(name = "canopy", version, about = "Canopy workspace and plugin tools")]
 pub struct Cli {
-    /// Use a profile for this command.
+    /// Use a saved profile for this command.
     #[arg(long, global = true, env = "CANOPY_CLI_PROFILE")]
-    pub profile: Option<crate::auth::ProfileName>,
+    pub profile: Option<ProfileName>,
+    /// Optional server origin override.
+    #[arg(long, global = true, env = "CANOPY_CLI_SERVER")]
+    pub server: Option<ServerOrigin>,
+    /// Optional bearer token override.
+    #[arg(long, global = true, env = "CANOPY_CLI_ACCESS_TOKEN")]
+    pub token: Option<AccessToken>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -55,14 +72,14 @@ pub enum Command {
         #[command(subcommand)]
         command: PluginCommand,
     },
+    /// Launch the interactive terminal UI for the Canopy plugin graph.
+    Tui,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum ProfileCommand {
-    /// Show saved profiles and mark the active one.
+    /// Show saved profiles.
     List,
-    /// Set the active profile.
-    Use { name: crate::auth::ProfileName },
 }
 
 #[derive(Debug, Subcommand)]
@@ -77,7 +94,7 @@ pub enum AccountRoleArg {
     Admin,
 }
 
-impl From<AccountRoleArg> for canopy_api_client::types::ServiceAccountRoleWire {
+impl From<AccountRoleArg> for ServiceAccountRoleWire {
     fn from(value: AccountRoleArg) -> Self {
         match value {
             AccountRoleArg::Member => Self::Member,
@@ -92,7 +109,7 @@ pub enum AccountStatusArg {
     Inactive,
 }
 
-impl From<AccountStatusArg> for canopy_api_client::types::ServiceAccountStatusWire {
+impl From<AccountStatusArg> for ServiceAccountStatusWire {
     fn from(value: AccountStatusArg) -> Self {
         match value {
             AccountStatusArg::Active => Self::Active,
@@ -129,7 +146,7 @@ impl std::str::FromStr for KeyValueArg {
     }
 }
 
-impl From<KeyValueArg> for canopy_api_client::types::AgentTransportKeyValueWire {
+impl From<KeyValueArg> for AgentTransportKeyValueWire {
     fn from(value: KeyValueArg) -> Self {
         Self {
             name: value.name,
@@ -208,7 +225,7 @@ pub enum AgentCommand {
         #[arg(long = "env", requires = "command")]
         env: Vec<KeyValueArg>,
         #[arg(long)]
-        mcp_token_ttl_seconds: Option<i64>,
+        mcp_token_ttl_seconds: Option<u64>,
         #[arg(long, value_enum, default_value = "member")]
         role: AccountRoleArg,
     },
@@ -243,7 +260,7 @@ pub enum AgentCommand {
         #[arg(long = "env", requires = "command")]
         env: Vec<KeyValueArg>,
         #[arg(long, requires = "transport_target")]
-        mcp_token_ttl_seconds: Option<i64>,
+        mcp_token_ttl_seconds: Option<u64>,
         #[arg(long, value_enum)]
         role: Option<AccountRoleArg>,
         #[arg(long, value_enum)]
@@ -281,7 +298,7 @@ pub enum AuthCommand {
     /// Sign in through your browser.
     Login {
         #[arg(long)]
-        server: crate::auth::ServerOrigin,
+        server: ServerOrigin,
         /// Print the sign-in URL instead of opening the browser.
         #[arg(long)]
         no_browser: bool,
@@ -308,7 +325,7 @@ pub enum PluginCommand {
         #[arg(long, default_value = "{}", value_parser = parse_json)]
         data: serde_json::Value,
     },
-    /// Build browser assets and an async server component into a plugin directory.
+    /// Build an NSH frontend bundle and optional QuickJS server module into a plugin directory.
     Build(BuildArgs),
     /// Publish a built plugin directory to an OCI registry.
     Push(PushArgs),
@@ -320,16 +337,13 @@ fn parse_json(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
 
 #[derive(Debug, Args)]
 pub struct BuildArgs {
+    /// Path to `canopy-plugin.toml` or its containing directory.
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
-    #[arg(short, long, value_name = "NAME")]
-    pub package: Option<String>,
-    #[arg(long, value_name = "NAME")]
-    pub bin: Option<String>,
-    /// Plugin identity, such as canopy/hello_world.
+    /// Optional plugin identity override, such as canopy/todo.
     #[arg(long)]
-    pub name: PluginName,
-    /// New output directory (default: <target>/<package>-<version>.plugin).
+    pub name: Option<PluginName>,
+    /// New output directory (default: <project>/dist/<name>-<version>.plugin).
     #[arg(short, long, value_name = "DIRECTORY")]
     pub output: Option<PathBuf>,
 }
@@ -337,11 +351,7 @@ pub struct BuildArgs {
 impl From<BuildArgs> for BuildRequest {
     fn from(args: BuildArgs) -> Self {
         Self {
-            project: ProjectRequest {
-                manifest_path: args.manifest_path,
-                package: args.package,
-                bin: args.bin,
-            },
+            manifest_path: args.manifest_path,
             name: args.name,
             output: args.output,
         }
@@ -371,51 +381,43 @@ impl From<PushArgs> for PublishRequest {
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error(transparent)]
-    Auth(#[from] crate::auth::AuthError),
+    Profiles(#[from] ProfileStoreError),
     #[error(transparent)]
-    Api(Box<canopy_api_client::Error<canopy_api_client::types::ErrorResponse>>),
-    #[error("plugin RPC error ({code:?}): {message}")]
-    PluginRpc {
-        code: canopy_protocol::rpc::RpcCode,
-        message: String,
-    },
+    Login(#[from] LoginError),
+    #[error(transparent)]
+    Resolve(#[from] CliClientError),
+    #[error(transparent)]
+    Client(#[from] ClientError),
+    #[error(transparent)]
+    PluginRpc(#[from] canopy_protocol::rpc::RpcError),
     #[error(transparent)]
     Build(#[from] PluginBuildError),
     #[error(transparent)]
     Publish(#[from] PluginPublishError),
+    #[error(transparent)]
+    Tui(#[from] TuiError),
 }
 
-impl From<canopy_api_client::Error<canopy_api_client::types::ErrorResponse>> for CliError {
-    fn from(value: canopy_api_client::Error<canopy_api_client::types::ErrorResponse>) -> Self {
-        Self::Api(Box::new(value))
+impl From<canopy_client::api::Error<canopy_client::api_types::ErrorResponse>> for CliError {
+    fn from(err: canopy_client::api::Error<canopy_client::api_types::ErrorResponse>) -> Self {
+        Self::Client(err.into())
     }
 }
 
 pub async fn run(
     cli: Cli,
-    auth: &crate::auth::AuthService,
+    ctx: &CliContext,
     build_service: &PluginBuildService,
     publish_service: &PluginPublishService,
 ) -> Result<(), CliError> {
+    let connect = || ctx.connect(cli.profile.as_ref(), cli.server.clone(), cli.token.clone());
+
     match cli.command {
-        Command::Profile {
-            command: ProfileCommand::Use { name },
-        } => {
-            auth.select(name)?;
-        }
         Command::Profile {
             command: ProfileCommand::List,
         } => {
-            let config = auth.profiles()?;
-
-            for (name, profile) in config.profiles {
-                let marker = if name == config.active_profile {
-                    "*"
-                } else {
-                    " "
-                };
-
-                println!("{marker} {name}  {}", profile.server.as_str());
+            for profile in ctx.profiles()? {
+                println!("{}  {}", profile.name, profile.server.as_str());
             }
         }
         Command::Auth {
@@ -426,14 +428,19 @@ pub async fn run(
                     admin,
                 },
         } => {
-            auth.login(cli.profile, &server, no_browser, admin).await?;
+            let name = cli.profile.unwrap_or_default();
+
+            ctx.login(&name, &server, AuthorizeOptions { no_browser, admin })
+                .await?;
 
             println!("Signed in to {}", server.as_str());
         }
         Command::Auth {
             command: AuthCommand::Logout,
         } => {
-            auth.logout(cli.profile.as_ref()).await?;
+            let client = connect()?;
+
+            client.logout().await?;
 
             println!("Signed out");
         }
@@ -441,9 +448,8 @@ pub async fn run(
             command: AuthCommand::Status,
         }
         | Command::Whoami => {
-            let client = auth.api_client(cli.profile.as_ref()).await?;
-
-            let profile = client.me().await?.into_inner();
+            let client = connect()?;
+            let profile = client.api().me().await?.into_inner();
 
             match profile.email {
                 Some(email) => println!("{} <{email}>", profile.display_name),
@@ -453,16 +459,14 @@ pub async fn run(
         Command::Group {
             command: GroupCommand::List,
         } => {
-            let client = auth.api_client(cli.profile.as_ref()).await?;
+            let client = connect()?;
 
-            let groups = client.list_groups().await?.into_inner();
-
-            for group in groups.groups {
+            for group in client.api().list_groups().await?.into_inner().groups {
                 println!("{}  {}", group.id, group.name);
             }
         }
         Command::ServiceAccount { command } => {
-            let client = auth.api_client(cli.profile.as_ref()).await?;
+            let client = connect()?;
 
             match command {
                 ServiceAccountCommand::Create {
@@ -470,13 +474,13 @@ pub async fn run(
                     description,
                     role,
                 } => {
-                    let body = canopy_api_client::types::CreateServiceAccountRequest {
+                    let body = CreateServiceAccountRequest {
                         display_name: name,
                         description,
                         role: role.into(),
                     };
 
-                    let created = client.create_service_account(&body).await?.into_inner();
+                    let created = client.api().create_service_account(&body).await?.into_inner();
 
                     println!(
                         "{}",
@@ -485,9 +489,13 @@ pub async fn run(
                     );
                 }
                 ServiceAccountCommand::List => {
-                    let list = client.list_service_accounts().await?.into_inner();
-
-                    for account in list.service_accounts {
+                    for account in client
+                        .api()
+                        .list_service_accounts()
+                        .await?
+                        .into_inner()
+                        .service_accounts
+                    {
                         println!(
                             "{}  {}  {:?}  {:?}",
                             account.id, account.display_name, account.role, account.status
@@ -495,7 +503,7 @@ pub async fn run(
                     }
                 }
                 ServiceAccountCommand::Get { id } => {
-                    let account = client.get_service_account(&id).await?.into_inner();
+                    let account = client.api().get_service_account(&id).await?.into_inner();
 
                     println!(
                         "{}",
@@ -511,15 +519,16 @@ pub async fn run(
                     role,
                     status,
                 } => {
-                    let body = canopy_api_client::types::UpdateServiceAccountRequest {
+                    let body = UpdateServiceAccountRequest {
                         display_name: name,
                         description,
-                        clear_description: Some(clear_description),
+                        clear_description: clear_description.then_some(true),
                         role: role.map(Into::into),
                         status: status.map(Into::into),
                     };
 
                     let updated = client
+                        .api()
                         .update_service_account(&id, &body)
                         .await?
                         .into_inner();
@@ -531,7 +540,7 @@ pub async fn run(
                     );
                 }
                 ServiceAccountCommand::Delete { id } => {
-                    client.delete_service_account(&id).await?;
+                    client.api().delete_service_account(&id).await?;
 
                     println!("Deleted service account {id}");
                 }
@@ -544,13 +553,14 @@ pub async fn run(
                             expires_at,
                         },
                 } => {
-                    let body = canopy_api_client::types::CreateApiTokenRequest {
+                    let body = CreateApiTokenRequest {
                         name,
                         scopes: scopes.into_iter().map(String::from).collect(),
                         expires_at,
                     };
 
                     let created = client
+                        .api()
                         .create_service_account_token(&service_account_id, &body)
                         .await?
                         .into_inner();
@@ -564,14 +574,17 @@ pub async fn run(
                 ServiceAccountCommand::Token {
                     command: ServiceAccountTokenCommand::List { service_account_id },
                 } => {
-                    let list = client
+                    let tokens = client
+                        .api()
                         .list_service_account_tokens(&service_account_id)
                         .await?
-                        .into_inner();
+                        .into_inner()
+                        .tokens;
 
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(&list).expect("token list serializes to JSON")
+                        serde_json::to_string_pretty(&tokens)
+                            .expect("token list serializes to JSON")
                     );
                 }
                 ServiceAccountCommand::Token {
@@ -582,6 +595,7 @@ pub async fn run(
                         },
                 } => {
                     client
+                        .api()
                         .revoke_service_account_token(&service_account_id, &token_id)
                         .await?;
 
@@ -590,7 +604,7 @@ pub async fn run(
             }
         }
         Command::Agent { command } => {
-            let client = auth.api_client(cli.profile.as_ref()).await?;
+            let client = connect()?;
 
             match command {
                 AgentCommand::Create {
@@ -606,27 +620,26 @@ pub async fn run(
                     mcp_token_ttl_seconds,
                     role,
                 } => {
+                    let mcp_token_ttl_seconds =
+                        mcp_token_ttl_seconds.map(|ttl| i64::try_from(ttl).unwrap_or(i64::MAX));
+
                     let transport = match (endpoint_url, command) {
-                        (Some(endpoint_url), None) => {
-                            canopy_api_client::types::AgentTransportRequest::AcpHttp {
-                                endpoint_url,
-                                bearer_token,
-                                headers: headers.into_iter().map(Into::into).collect(),
-                                mcp_token_ttl_seconds,
-                            }
-                        }
-                        (None, Some(command)) => {
-                            canopy_api_client::types::AgentTransportRequest::AcpStdio {
-                                command,
-                                args,
-                                env: env.into_iter().map(Into::into).collect(),
-                                mcp_token_ttl_seconds,
-                            }
-                        }
+                        (Some(endpoint_url), None) => AgentTransportRequest::AcpHttp {
+                            endpoint_url,
+                            bearer_token,
+                            headers: headers.into_iter().map(Into::into).collect(),
+                            mcp_token_ttl_seconds,
+                        },
+                        (None, Some(command)) => AgentTransportRequest::AcpStdio {
+                            command,
+                            args,
+                            env: env.into_iter().map(Into::into).collect(),
+                            mcp_token_ttl_seconds,
+                        },
                         _ => unreachable!("clap enforces exactly one of endpoint_url or command"),
                     };
 
-                    let body = canopy_api_client::types::CreateAgentRequest {
+                    let body = CreateAgentRequest {
                         display_name: name,
                         description,
                         system_prompt,
@@ -634,7 +647,7 @@ pub async fn run(
                         transport,
                     };
 
-                    let created = client.create_agent(&body).await?.into_inner();
+                    let created = client.api().create_agent(&body).await?.into_inner();
 
                     println!(
                         "{}",
@@ -642,9 +655,7 @@ pub async fn run(
                     );
                 }
                 AgentCommand::List => {
-                    let list = client.list_agents().await?.into_inner();
-
-                    for agent in list.agents {
+                    for agent in client.api().list_agents().await?.into_inner().agents {
                         println!(
                             "{}  {}  {:?}  {:?}",
                             agent.id, agent.display_name, agent.role, agent.status
@@ -652,7 +663,7 @@ pub async fn run(
                     }
                 }
                 AgentCommand::Get { id } => {
-                    let agent = client.get_agent(&id).await?.into_inner();
+                    let agent = client.api().get_agent(&id).await?.into_inner();
 
                     println!(
                         "{}",
@@ -676,38 +687,37 @@ pub async fn run(
                     role,
                     status,
                 } => {
+                    let mcp_token_ttl_seconds =
+                        mcp_token_ttl_seconds.map(|ttl| i64::try_from(ttl).unwrap_or(i64::MAX));
+
                     let transport = match (endpoint_url, command) {
-                        (Some(endpoint_url), None) => {
-                            Some(canopy_api_client::types::AgentTransportRequest::AcpHttp {
-                                endpoint_url,
-                                bearer_token,
-                                headers: headers.into_iter().map(Into::into).collect(),
-                                mcp_token_ttl_seconds,
-                            })
-                        }
-                        (None, Some(command)) => {
-                            Some(canopy_api_client::types::AgentTransportRequest::AcpStdio {
-                                command,
-                                args,
-                                env: env.into_iter().map(Into::into).collect(),
-                                mcp_token_ttl_seconds,
-                            })
-                        }
+                        (Some(endpoint_url), None) => Some(AgentTransportRequest::AcpHttp {
+                            endpoint_url,
+                            bearer_token,
+                            headers: headers.into_iter().map(Into::into).collect(),
+                            mcp_token_ttl_seconds,
+                        }),
+                        (None, Some(command)) => Some(AgentTransportRequest::AcpStdio {
+                            command,
+                            args,
+                            env: env.into_iter().map(Into::into).collect(),
+                            mcp_token_ttl_seconds,
+                        }),
                         _ => None,
                     };
 
-                    let body = canopy_api_client::types::UpdateAgentRequest {
+                    let body = UpdateAgentRequest {
                         display_name: name,
                         description,
-                        clear_description: Some(clear_description),
+                        clear_description: clear_description.then_some(true),
                         system_prompt,
-                        clear_system_prompt: Some(clear_system_prompt),
+                        clear_system_prompt: clear_system_prompt.then_some(true),
                         transport,
                         role: role.map(Into::into),
                         status: status.map(Into::into),
                     };
 
-                    let updated = client.update_agent(&id, &body).await?.into_inner();
+                    let updated = client.api().update_agent(&id, &body).await?.into_inner();
 
                     println!(
                         "{}",
@@ -715,7 +725,7 @@ pub async fn run(
                     );
                 }
                 AgentCommand::Delete { id } => {
-                    client.delete_agent(&id).await?;
+                    client.api().delete_agent(&id).await?;
 
                     println!("Deleted agent {id}");
                 }
@@ -724,23 +734,16 @@ pub async fn run(
         Command::Plugin {
             command: PluginCommand::Discover,
         } => {
-            let client = auth.api_client(cli.profile.as_ref()).await?;
+            let client = connect()?;
+            let root = client.api().client_bootstrap().await?.into_inner().root_plugin;
 
-            let bootstrap = client.client_bootstrap().await?.into_inner();
-
-            println!(
-                "{}  {} {}",
-                bootstrap.root_plugin.instance_id,
-                bootstrap.root_plugin.name,
-                bootstrap.root_plugin.version,
-            );
+            println!("{}  {} {}", root.instance_id, root.name, root.version);
         }
         Command::Plugin {
             command: PluginCommand::Describe { instance_id },
         } => {
-            let client = auth.api_client(cli.profile.as_ref()).await?;
-
-            let description = client.describe_plugin(&instance_id).await?.into_inner();
+            let client = connect()?;
+            let description = client.api().describe_plugin(&instance_id).await?.into_inner();
 
             println!(
                 "{}",
@@ -756,37 +759,9 @@ pub async fn run(
                     data,
                 },
         } => {
-            let client = auth.api_client(cli.profile.as_ref()).await?;
-
-            let request = canopy_api_client::types::RpcRequest {
-                request_id: uuid::Uuid::new_v4(),
-                function,
-                data,
-            };
-
-            let response = client.invoke_plugin(&instance_id, &request).await?;
-
-            let rpc_status = response
-                .headers()
-                .get(canopy_protocol::rpc::RPC_STATUS_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|raw| raw.parse::<u8>().ok())
-                .and_then(|code| canopy_protocol::rpc::RpcCode::try_from(code).ok());
-
-            if let Some(code) = rpc_status
-                && code != canopy_protocol::rpc::RpcCode::Ok
-            {
-                let message = response
-                    .headers()
-                    .get(canopy_protocol::rpc::RPC_MESSAGE_HEADER)
-                    .and_then(|value| value.to_str().ok())
-                    .unwrap_or("plugin RPC failed")
-                    .to_owned();
-
-                return Err(CliError::PluginRpc { code, message });
-            }
-
-            let result = response.into_inner();
+            let client = connect()?;
+            let request = canopy_client::RpcRequest::new(function, data);
+            let result = client.invoke_rpc(instance_id.into(), request).await?;
 
             println!(
                 "{}",
@@ -797,7 +772,7 @@ pub async fn run(
             command: PluginCommand::Build(args),
         } => {
             let request = BuildRequest::from(args);
-            let output = build_service.build(&request)?;
+            let output = build_service.build(&request).await?;
 
             println!("Built {}", output.path);
         }
@@ -809,6 +784,11 @@ pub async fn run(
             publish_service.publish(&request).await?;
 
             println!("Published {}", request.reference);
+        }
+        Command::Tui => {
+            let controller = ctx.host_controller(tokio::runtime::Handle::current());
+
+            crate::tui::run_tui(controller).await?;
         }
     }
 

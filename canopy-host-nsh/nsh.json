@@ -1,0 +1,8 @@
+{
+  "resolve": {
+    "alias": {
+      "@canopy/plugin-sdk/client": "../canopy-plugin/ts/client.ts",
+      "@canopy/plugin-sdk/server": "../canopy-plugin/ts/server.ts"
+    }
+  }
+}
