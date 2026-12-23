@@ -1,14 +1,20 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use canopy_client::{
-    CanopyClient, HostBusEvent, HostLinkState, IdempotencyKey, Profile, ProfileName, ServerOrigin,
-    api_types,
+    CanopyClient, HostBusEvent, HostLinkState, IdempotencyKey, InstanceUserQuery, Profile,
+    ProfileName, ServerOrigin, api_types,
 };
-use canopy_plugin::host::{
-    HOST_EVENT_LINK_STATE, HOST_EVENT_PLUGIN, HostLinkStatePayload, HostLinkStateWire,
-    PluginEventPayload,
+use canopy_plugin::{
+    host::{
+        GetUsersRequest, GetUsersResponse, HOST_EVENT_LINK_STATE, HOST_EVENT_PLUGIN,
+        HostLinkStatePayload, HostLinkStateWire, PluginEventPayload,
+    },
+    user::{
+        UserCursorWire, UserKindWire, UserPageWire, UserProfileWire, UserQueryRequest,
+        UserRoleWire, UserStatusWire,
+    },
 };
-use canopy_protocol::{PluginIdentity, PluginInstanceId, PluginName, PluginVersion};
+use canopy_protocol::{PluginIdentity, PluginInstanceId, PluginName, PluginVersion, UserId};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -52,25 +58,51 @@ pub struct ConsentPrompt {
     pub scopes: Vec<String>,
 }
 
+/// Active session resources guaranteed present once a profile finishes bootstrap.
+pub struct ConnectedProfile {
+    pub client: CanopyClient,
+    pub current_user: UserProfileWire,
+    pub root_meta: MountedPluginMeta,
+    pub root_surface_id: String,
+}
+
+/// Lifecycle state of a [`ProfileSession`].
+pub enum ProfileSessionState {
+    Loading,
+    SignedOut { error: Option<String> },
+    Ready(ConnectedProfile),
+}
+
 /// Per-profile session state shared across native and web NSH hosts.
 pub struct ProfileSession {
     pub profile: Profile,
-    pub status: ShellProfileStatus,
-    pub error: Option<String>,
-    pub client: Option<CanopyClient>,
-    pub root_meta: Option<MountedPluginMeta>,
-    pub root_surface_id: Option<String>,
+    pub state: ProfileSessionState,
 }
 
 impl ProfileSession {
-    pub fn new(profile: Profile, status: ShellProfileStatus) -> Self {
-        Self {
-            profile,
-            status,
-            error: None,
-            client: None,
-            root_meta: None,
-            root_surface_id: None,
+    pub fn new(profile: Profile, state: ProfileSessionState) -> Self {
+        Self { profile, state }
+    }
+
+    pub fn status(&self) -> ShellProfileStatus {
+        match &self.state {
+            ProfileSessionState::Loading => ShellProfileStatus::Loading,
+            ProfileSessionState::SignedOut { .. } => ShellProfileStatus::SignedOut,
+            ProfileSessionState::Ready(_) => ShellProfileStatus::Ready,
+        }
+    }
+
+    pub fn connected(&self) -> Option<&ConnectedProfile> {
+        match &self.state {
+            ProfileSessionState::Ready(connected) => Some(connected),
+            ProfileSessionState::Loading | ProfileSessionState::SignedOut { .. } => None,
+        }
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        match &self.state {
+            ProfileSessionState::SignedOut { error } => error.as_deref(),
+            ProfileSessionState::Loading | ProfileSessionState::Ready(_) => None,
         }
     }
 
@@ -85,7 +117,7 @@ impl ProfileSession {
             name: self.profile.name.to_string(),
             server: self.profile.server.as_str().to_owned(),
             label,
-            status: self.status,
+            status: self.status(),
         }
     }
 }
@@ -144,7 +176,7 @@ impl<S> HostCore<S> {
             self.profile_order.push(name.clone());
             self.sessions.insert(
                 name,
-                ProfileSession::new(profile, ShellProfileStatus::Loading),
+                ProfileSession::new(profile, ProfileSessionState::Loading),
             );
         }
 
@@ -162,7 +194,7 @@ impl<S> HostCore<S> {
         self.remove_profile_surfaces(&name);
         self.sessions.insert(
             name.clone(),
-            ProfileSession::new(profile, ShellProfileStatus::Loading),
+            ProfileSession::new(profile, ProfileSessionState::Loading),
         );
         self.selected_profile = Some(name);
         self.add_profile_error = None;
@@ -193,11 +225,7 @@ impl<S> HostCore<S> {
             return false;
         };
 
-        session.status = ShellProfileStatus::SignedOut;
-        session.error = error;
-        session.client = None;
-        session.root_meta = None;
-        session.root_surface_id = None;
+        session.state = ProfileSessionState::SignedOut { error };
 
         self.remove_profile_surfaces(name);
         true
@@ -207,12 +235,15 @@ impl<S> HostCore<S> {
         let name = self.selected_profile.clone()?;
         let session = self.sessions.get_mut(&name)?;
 
-        let client = session.client.take();
+        let previous = std::mem::replace(
+            &mut session.state,
+            ProfileSessionState::SignedOut { error: None },
+        );
 
-        session.status = ShellProfileStatus::SignedOut;
-        session.error = None;
-        session.root_meta = None;
-        session.root_surface_id = None;
+        let client = match previous {
+            ProfileSessionState::Ready(connected) => Some(connected.client),
+            ProfileSessionState::Loading | ProfileSessionState::SignedOut { .. } => None,
+        };
 
         self.remove_profile_surfaces(&name);
 
@@ -248,13 +279,22 @@ impl<S> HostCore<S> {
             .get(surface_id)
             .ok_or("unknown plugin surface")?;
 
-        let client = self
+        let connected = self
             .sessions
             .get(&surface.profile)
-            .and_then(|session| session.client.clone())
+            .and_then(ProfileSession::connected)
             .ok_or("profile is not connected")?;
 
-        Ok((client, surface.meta.instance_id))
+        Ok((connected.client.clone(), surface.meta.instance_id))
+    }
+
+    pub fn current_user_for_surface(&self, surface_id: &str) -> Option<&UserProfileWire> {
+        let surface = self.surfaces.get(surface_id)?;
+
+        self.sessions
+            .get(&surface.profile)
+            .and_then(ProfileSession::connected)
+            .map(|connected| &connected.current_user)
     }
 
     pub fn child_mount_client(
@@ -266,19 +306,20 @@ impl<S> HostCore<S> {
             .get(parent_surface_id)
             .ok_or("parent surface no longer exists")?;
 
-        let client = self
+        let connected = self
             .sessions
             .get(&parent.profile)
-            .and_then(|session| session.client.clone())
+            .and_then(ProfileSession::connected)
             .ok_or("profile is not connected")?;
 
-        Ok((parent.profile.clone(), client))
+        Ok((parent.profile.clone(), connected.client.clone()))
     }
 
     pub fn install_root_surface(
         &mut self,
         name: &ProfileName,
         client: CanopyClient,
+        current_user: api_types::UserProfile,
         meta: MountedPluginMeta,
         surface_id: String,
         payload: S,
@@ -300,11 +341,13 @@ impl<S> HostCore<S> {
         );
 
         let session = self.sessions.get_mut(name).expect("checked above");
-        session.root_surface_id = Some(surface_id);
-        session.client = Some(client);
-        session.root_meta = Some(meta);
-        session.status = ShellProfileStatus::Ready;
-        session.error = None;
+
+        session.state = ProfileSessionState::Ready(ConnectedProfile {
+            client,
+            current_user: user_profile_to_wire(current_user),
+            root_meta: meta,
+            root_surface_id: surface_id,
+        });
 
         true
     }
@@ -403,7 +446,7 @@ impl<S> HostCore<S> {
                 self.add_profile_error.clone(),
             ),
             Some(session) => {
-                let mode = match session.status {
+                let mode = match session.status() {
                     ShellProfileStatus::Loading => ShellMode::Loading,
                     ShellProfileStatus::Ready => ShellMode::Ready,
                     ShellProfileStatus::SignedOut => ShellMode::Login,
@@ -419,7 +462,7 @@ impl<S> HostCore<S> {
                     session.profile.server.as_str().to_owned()
                 };
 
-                (mode, label, session.error.clone())
+                (mode, label, session.error().map(ToOwned::to_owned))
             }
         };
 
@@ -429,8 +472,8 @@ impl<S> HostCore<S> {
         shell.selected_profile = self.selected_profile.as_ref().map(ToString::to_string);
         shell.error = error;
 
-        if let Some(session) = selected {
-            shell.root_surface_id = session.root_surface_id.clone();
+        if let Some(connected) = selected.and_then(ProfileSession::connected) {
+            shell.root_surface_id = Some(connected.root_surface_id.clone());
         }
 
         shell
@@ -475,16 +518,137 @@ pub async fn dispatch_rpc(
         .map_err(|err| err.to_string())
 }
 
-/// Builds the initial `host.params` map injected into a mounted plugin surface (`theme` and `linkState`).
+/// Converts an [`api_types::UserProfile`] into a plugin [`UserProfileWire`].
+pub fn user_profile_to_wire(user: api_types::UserProfile) -> UserProfileWire {
+    UserProfileWire {
+        id: user.user_id.to_string(),
+        kind: match user.kind {
+            api_types::UserKind::Human => UserKindWire::Human,
+            api_types::UserKind::ServiceAccount => UserKindWire::ServiceAccount,
+            api_types::UserKind::Agent => UserKindWire::Agent,
+        },
+        role: match user.role {
+            api_types::UserRole::Member => UserRoleWire::Member,
+            api_types::UserRole::Admin => UserRoleWire::Admin,
+            api_types::UserRole::Owner => UserRoleWire::Owner,
+        },
+        status: match user.status {
+            api_types::UserStatus::Active => UserStatusWire::Active,
+            api_types::UserStatus::Inactive => UserStatusWire::Inactive,
+        },
+        display_name: user.display_name,
+        email: user.email,
+        description: user.description,
+    }
+}
+
+/// Resolves a `canopy.users.get` host call payload via [`CanopyClient::get_users`].
+pub async fn dispatch_get_users(client: &CanopyClient, payload: &Value) -> Result<Value, String> {
+    let request: GetUsersRequest = serde_json::from_value(payload.clone())
+        .map_err(|err| format!("INVALID_ARGUMENT: invalid canopy.users.get payload: {err}"))?;
+
+    let ids: BTreeSet<UserId> = request
+        .ids
+        .into_iter()
+        .map(|raw| {
+            raw.parse::<UserId>()
+                .map_err(|err| format!("INVALID_ARGUMENT: invalid user id '{raw}': {err}"))
+        })
+        .collect::<Result<_, _>>()?;
+
+    let users = client
+        .get_users(&ids)
+        .await
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(user_profile_to_wire)
+        .collect();
+
+    let response = GetUsersResponse { users };
+
+    serde_json::to_value(response).map_err(|err| err.to_string())
+}
+
+/// Resolves a `canopy.users.list` host call payload via [`CanopyClient::list_users`].
+pub async fn dispatch_list_users(
+    client: &CanopyClient,
+    instance_id: PluginInstanceId,
+    payload: &Value,
+) -> Result<Value, String> {
+    let request: UserQueryRequest = if payload.is_null() {
+        UserQueryRequest::default()
+    } else {
+        serde_json::from_value(payload.clone())
+            .map_err(|err| format!("INVALID_ARGUMENT: invalid canopy.users.list payload: {err}"))?
+    };
+
+    let (after_display_name, after_id) = match request.after {
+        Some(cursor) => {
+            let id = cursor
+                .id
+                .parse::<Uuid>()
+                .map_err(|err| format!("INVALID_ARGUMENT: invalid cursor id: {err}"))?;
+
+            (Some(cursor.display_name), Some(id))
+        }
+        None => (None, None),
+    };
+
+    let kinds = request
+        .kinds
+        .unwrap_or_default()
+        .into_iter()
+        .map(|kind| match kind {
+            UserKindWire::Human => api_types::UserKind::Human,
+            UserKindWire::ServiceAccount => api_types::UserKind::ServiceAccount,
+            UserKindWire::Agent => api_types::UserKind::Agent,
+        })
+        .collect();
+
+    let query = InstanceUserQuery {
+        query: request.query,
+        kinds,
+        include_inactive: request.include_inactive,
+        after_display_name,
+        after_id,
+        limit: request.limit,
+    };
+
+    let response = client
+        .list_users(instance_id, query)
+        .await
+        .map_err(|err| err.to_string())?;
+
+    let page = UserPageWire {
+        users: response
+            .users
+            .into_iter()
+            .map(user_profile_to_wire)
+            .collect(),
+        next: response.next.map(|cursor| UserCursorWire {
+            display_name: cursor.display_name,
+            id: cursor.id.to_string(),
+        }),
+    };
+
+    serde_json::to_value(page).map_err(|err| err.to_string())
+}
+
+/// Builds the initial `host.params` map injected into a mounted plugin surface (`theme`, `linkState`, and `currentUser`).
 pub fn plugin_host_params(
     theme: HostThemePreset,
     link_state: HostLinkStateWire,
+    current_user: &UserProfileWire,
 ) -> Map<String, Value> {
     let mut params = Map::new();
     params.insert("theme".into(), theme.to_json());
     params.insert(
         "linkState".into(),
         serde_json::to_value(link_state).expect("HostLinkStateWire serializes"),
+    );
+    params.insert(
+        "currentUser".into(),
+        serde_json::to_value(current_user).expect("UserProfileWire serializes"),
     );
 
     params

@@ -3,11 +3,17 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use canopy_plugin::server::{
-    AccessPolicyWire, AcpEventSubscriptionWire, ChildCursorWire, ChildPageWire, ChildQueryRequest,
-    CompositeKeyWire, NewAgentSessionRequest, NewPluginInstanceRequest, ObjectCursorWire,
-    ObjectPageWire, ObjectQueryRequest, PluginIdentityWire, PluginInstanceRecord, PutObjectRequest,
-    QueryDirection, RangeFilterWire, StoredObjectWire,
+use canopy_plugin::{
+    server::{
+        AccessPolicyWire, AcpEventSubscriptionWire, ChildCursorWire, ChildPageWire,
+        ChildQueryRequest, CompositeKeyWire, NewAgentSessionRequest, NewPluginInstanceRequest,
+        ObjectCursorWire, ObjectPageWire, ObjectQueryRequest, PluginIdentityWire,
+        PluginInstanceRecord, PutObjectRequest, QueryDirection, RangeFilterWire, StoredObjectWire,
+    },
+    user::{
+        UserCursorWire, UserKindWire, UserPageWire, UserProfileWire, UserQueryRequest,
+        UserRoleWire, UserStatusWire,
+    },
 };
 use canopy_plugin_cache::{PluginIdentity, PluginName, PluginVersion};
 use canopy_protocol::{JsonObject, PluginInstanceId, PluginPolicy, UserId};
@@ -18,7 +24,10 @@ use canopy_server_repositories::plugin::{
 };
 use canopy_services::{
     acp::{AcpEventSubscription, NewAgentSession},
-    rpc::{CanopyPluginRuntime, EmittedPluginEvent, PluginRuntimeError},
+    rpc::{
+        CanopyPluginRuntime, EmittedPluginEvent, InstanceUserCursor, InstanceUserProfilePage,
+        InstanceUserQuery, PluginRuntimeError, UserKind, UserProfile, UserRole, UserStatus,
+    },
 };
 use rquickjs::{Ctx, Function, Object, Value, function::Async};
 use serde::{Deserialize, Serialize};
@@ -247,6 +256,99 @@ fn parse_new_agent_session(session: NewAgentSessionRequest) -> Result<NewAgentSe
             .map(parse_acp_subscription)
             .collect(),
     })
+}
+
+const DEFAULT_USER_QUERY_LIMIT: u16 = 50;
+
+fn wire_user_kind(kind: UserKind) -> UserKindWire {
+    match kind {
+        UserKind::Human => UserKindWire::Human,
+        UserKind::ServiceAccount => UserKindWire::ServiceAccount,
+        UserKind::Agent => UserKindWire::Agent,
+    }
+}
+
+fn parse_user_kind(kind: UserKindWire) -> UserKind {
+    match kind {
+        UserKindWire::Human => UserKind::Human,
+        UserKindWire::ServiceAccount => UserKind::ServiceAccount,
+        UserKindWire::Agent => UserKind::Agent,
+    }
+}
+
+fn wire_user_role(role: UserRole) -> UserRoleWire {
+    match role {
+        UserRole::Member => UserRoleWire::Member,
+        UserRole::Admin => UserRoleWire::Admin,
+        UserRole::Owner => UserRoleWire::Owner,
+    }
+}
+
+fn wire_user_status(status: UserStatus) -> UserStatusWire {
+    match status {
+        UserStatus::Active => UserStatusWire::Active,
+        UserStatus::Inactive => UserStatusWire::Inactive,
+    }
+}
+
+fn wire_user_profile(profile: UserProfile) -> UserProfileWire {
+    UserProfileWire {
+        id: profile.user_id.to_string(),
+        kind: wire_user_kind(profile.kind),
+        role: wire_user_role(profile.role),
+        status: wire_user_status(profile.status),
+        display_name: profile.display_name,
+        email: profile.email,
+        description: profile.description,
+    }
+}
+
+fn wire_user_cursor(cursor: InstanceUserCursor) -> UserCursorWire {
+    UserCursorWire {
+        display_name: cursor.display_name,
+        id: cursor.id.to_string(),
+    }
+}
+
+fn parse_user_cursor(cursor: UserCursorWire) -> Result<InstanceUserCursor, String> {
+    let id = cursor
+        .id
+        .parse::<UserId>()
+        .map_err(|err| format!("invalid cursor id: {err}"))?;
+
+    Ok(InstanceUserCursor {
+        display_name: cursor.display_name,
+        id,
+    })
+}
+
+fn parse_user_query(query: UserQueryRequest) -> Result<InstanceUserQuery, String> {
+    let limit = NonZeroU16::new(query.limit.unwrap_or(DEFAULT_USER_QUERY_LIMIT))
+        .ok_or_else(|| "user query limit must be positive".to_owned())?;
+
+    let kinds = query
+        .kinds
+        .unwrap_or_default()
+        .into_iter()
+        .map(parse_user_kind)
+        .collect();
+
+    let after = query.after.map(parse_user_cursor).transpose()?;
+
+    Ok(InstanceUserQuery {
+        query: query.query,
+        kinds,
+        include_inactive: query.include_inactive.unwrap_or(false),
+        after,
+        limit,
+    })
+}
+
+fn wire_user_page(page: InstanceUserProfilePage) -> UserPageWire {
+    UserPageWire {
+        users: page.users.into_iter().map(wire_user_profile).collect(),
+        next: page.next.map(wire_user_cursor),
+    }
 }
 
 fn runtime_err(ctx: &Ctx<'_>, message: impl Into<String>) -> rquickjs::Error {
@@ -620,7 +722,7 @@ pub(crate) fn build_runtime_object<'js>(
     }
 
     {
-        let rt = runtime;
+        let rt = runtime.clone();
 
         obj.set(
             "createAgentSession",
@@ -641,6 +743,102 @@ pub(crate) fn build_runtime_object<'js>(
                             .map_err(|err| from_runtime_err(&ctx, err))?;
 
                         Ok::<String, rquickjs::Error>(session_id.to_string())
+                    }
+                }),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime.clone();
+
+        obj.set(
+            "getUser",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>, id: String| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let id = id
+                            .parse::<UserId>()
+                            .map_err(|err| runtime_err(&ctx, format!("invalid user id: {err}")))?;
+
+                        let user = rt
+                            .get_user(id)
+                            .await
+                            .map_err(|err| from_runtime_err(&ctx, err))?;
+
+                        json_to_value(&ctx, &user.map(wire_user_profile))
+                    }
+                }),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime.clone();
+
+        obj.set(
+            "getUsers",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>, raw: Value<'js>| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let raw_ids: Vec<String> = parse_arg(&ctx, raw)?;
+
+                        let ids = raw_ids
+                            .into_iter()
+                            .map(|id| {
+                                id.parse::<UserId>()
+                                    .map_err(|err| runtime_err(&ctx, format!("invalid user id: {err}")))
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+
+                        let users = rt
+                            .get_users(ids)
+                            .await
+                            .map_err(|err| from_runtime_err(&ctx, err))?;
+
+                        let wired: Vec<UserProfileWire> =
+                            users.into_iter().map(wire_user_profile).collect();
+
+                        json_to_value(&ctx, &wired)
+                    }
+                }),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime;
+
+        obj.set(
+            "listUsers",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>, raw: rquickjs::function::Opt<Value<'js>>| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let parsed: UserQueryRequest = match raw.0 {
+                            Some(val) if !val.is_null() && !val.is_undefined() => {
+                                parse_arg(&ctx, val)?
+                            }
+                            _ => UserQueryRequest::default(),
+                        };
+
+                        let query =
+                            parse_user_query(parsed).map_err(|msg| runtime_err(&ctx, msg))?;
+
+                        let page = rt
+                            .list_users(query)
+                            .await
+                            .map_err(|err| from_runtime_err(&ctx, err))?;
+
+                        json_to_value(&ctx, &wire_user_page(page))
                     }
                 }),
             )?,

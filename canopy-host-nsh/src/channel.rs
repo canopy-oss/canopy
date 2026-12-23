@@ -1,9 +1,12 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use canopy_client::CanopyClient;
-use canopy_plugin::host::{
-    HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC, HOST_CALL_UNMOUNT_SURFACE, HostAck, HostLinkStateWire,
-    MountSurfaceResponse,
+use canopy_plugin::{
+    host::{
+        HOST_CALL_GET_USERS, HOST_CALL_LIST_USERS, HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC,
+        HOST_CALL_UNMOUNT_SURFACE, HostAck, HostLinkStateWire, MountSurfaceResponse,
+    },
+    user::UserProfileWire,
 };
 use futures::StreamExt;
 use nsh_engine::{Bundle, HostChannel};
@@ -11,8 +14,8 @@ use nsh_engine::{Bundle, HostChannel};
 use crate::{
     DEFAULT_PLUGIN_CAPABILITIES, HostThemePreset, MountedPluginMeta, capabilities_json,
     core::{
-        dispatch_rpc, encode_host_bus_event, parse_mount_surface_payload,
-        parse_unmount_surface_payload, plugin_host_params,
+        dispatch_get_users, dispatch_list_users, dispatch_rpc, encode_host_bus_event,
+        parse_mount_surface_payload, parse_unmount_surface_payload, plugin_host_params,
     },
 };
 
@@ -46,16 +49,21 @@ pub fn build_plugin_bundle(source: String) -> anyhow::Result<Bundle> {
         .map_err(|err| anyhow::anyhow!("failed to configure plugin bundle: {err}"))
 }
 
-/// Mounts Canopy host params, RPC routing, nested surface mounting, and live event forwarding onto an NSH [`HostChannel`].
+/// Mounts Canopy host params, RPC routing, user directory, nested surface mounting, and live event forwarding onto an NSH [`HostChannel`].
 pub fn configure_host_channel(
     channel: &HostChannel,
     meta: &MountedPluginMeta,
     theme: HostThemePreset,
+    current_user: &UserProfileWire,
     client: CanopyClient,
     runtime: tokio::runtime::Handle,
     registrar: Arc<dyn SurfaceRegistrar>,
 ) -> PluginEventHandle {
-    channel.set_params(plugin_host_params(theme, HostLinkStateWire::Disconnected));
+    channel.set_params(plugin_host_params(
+        theme,
+        HostLinkStateWire::Disconnected,
+        current_user,
+    ));
 
     {
         let instance_id = meta.instance_id;
@@ -118,6 +126,41 @@ pub fn configure_host_channel(
         registrar.unmount_surface(surface_id);
         call.resolve(serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"));
     });
+
+    {
+        let users_client = client.clone();
+        let runtime = runtime.clone();
+
+        channel.handle(HOST_CALL_GET_USERS, move |call| {
+            let payload = call.data().clone();
+            let users_client = users_client.clone();
+
+            runtime.spawn(async move {
+                match dispatch_get_users(&users_client, &payload).await {
+                    Ok(value) => call.resolve(value),
+                    Err(err) => call.reject(err),
+                }
+            });
+        });
+    }
+
+    {
+        let instance_id = meta.instance_id;
+        let users_client = client.clone();
+        let runtime = runtime.clone();
+
+        channel.handle(HOST_CALL_LIST_USERS, move |call| {
+            let payload = call.data().clone();
+            let users_client = users_client.clone();
+
+            runtime.spawn(async move {
+                match dispatch_list_users(&users_client, instance_id, &payload).await {
+                    Ok(value) => call.resolve(value),
+                    Err(err) => call.reject(err),
+                }
+            });
+        });
+    }
 
     let mut subscription = client.subscribe(meta.instance_id);
     let channel_clone = channel.clone();

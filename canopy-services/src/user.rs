@@ -1,14 +1,14 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, num::NonZeroU16, sync::Arc};
 
 use canopy_protocol::{AcpSessionId, ApiTokenId, Scope, TenantId};
 use canopy_server_repositories::users::{
-    ApiToken, User, UserDetails, UserId, UserRepository, UserRepositoryError, UserStatus,
+    ApiToken, User, UserDetails, UserId, UserQuery, UserRepository, UserRepositoryError,
 };
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub use canopy_server_repositories::users::{UserKind, UserRole};
+pub use canopy_server_repositories::users::{UserKind, UserRole, UserStatus};
 
 use crate::{
     authn::{
@@ -24,38 +24,38 @@ mod tests;
 
 pub use api_token_name::{ApiTokenName, InvalidApiTokenName};
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Maximum number of user IDs accepted in a single batch lookup.
+pub const MAX_USER_BATCH_SIZE: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UserProfile {
     pub user_id: UserId,
     pub kind: UserKind,
     pub role: UserRole,
+    pub status: UserStatus,
     pub display_name: String,
     pub email: Option<String>,
-    pub email_verified: bool,
-    pub avatar_url: Option<String>,
+    pub description: Option<String>,
 }
 
 impl From<User> for UserProfile {
     fn from(user: User) -> Self {
         let kind = user.kind();
 
-        let (email, email_verified, avatar_url) = match user.details {
-            UserDetails::Human(details) => (
-                Some(details.email),
-                details.email_verified,
-                details.avatar_url,
-            ),
-            UserDetails::ServiceAccount(_) | UserDetails::Agent(_) => (None, false, None),
+        let (email, description) = match user.details {
+            UserDetails::Human(details) => (Some(details.email), None),
+            UserDetails::ServiceAccount(details) => (None, details.description),
+            UserDetails::Agent(details) => (None, details.description),
         };
 
         Self {
             user_id: user.id,
             kind,
             role: user.role,
+            status: user.status,
             display_name: user.display_name,
             email,
-            email_verified,
-            avatar_url,
+            description,
         }
     }
 }
@@ -130,6 +130,8 @@ pub enum UserServiceError {
     InvalidExpiration,
     #[error("api token was not found")]
     TokenNotFound,
+    #[error("batch size exceeds maximum of {MAX_USER_BATCH_SIZE}")]
+    BatchTooLarge,
     #[error("internal user error: {0}")]
     Internal(#[source] anyhow::Error),
 }
@@ -184,6 +186,58 @@ impl UserService {
         }
 
         Ok(user.into())
+    }
+
+    /// Reads one user profile by ID within the authenticated tenant.
+    pub async fn get_user(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        user_id: UserId,
+    ) -> Result<Option<UserProfile>, UserServiceError> {
+        let user = self
+            .user_repository
+            .get(principal.tenant_id, user_id)
+            .await?;
+
+        Ok(user.map(Into::into))
+    }
+
+    /// Reads profiles for a batch of user IDs within the authenticated tenant.
+    pub async fn get_users(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        ids: &BTreeSet<UserId>,
+    ) -> Result<Vec<UserProfile>, UserServiceError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        if ids.len() > MAX_USER_BATCH_SIZE {
+            return Err(UserServiceError::BatchTooLarge);
+        }
+
+        let unique: Vec<UserId> = ids.iter().copied().collect();
+
+        let limit = NonZeroU16::new(u16::try_from(unique.len()).unwrap_or(u16::MAX))
+            .expect("unique is non-empty");
+
+        let page = self
+            .user_repository
+            .query(
+                principal.tenant_id,
+                UserQuery {
+                    ids: Some(unique),
+                    membership: None,
+                    search: None,
+                    kinds: Vec::new(),
+                    include_inactive: true,
+                    after: None,
+                    limit,
+                },
+            )
+            .await?;
+
+        Ok(page.users.into_iter().map(Into::into).collect())
     }
 
     /// Creates a personal access token for an interactive human session.

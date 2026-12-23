@@ -24,7 +24,7 @@ use super::{
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
-enum UserKind {
+pub(super) enum UserKind {
     Human,
     ServiceAccount,
     Agent,
@@ -42,7 +42,7 @@ impl From<canopy_services::user::UserKind> for UserKind {
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
-enum UserRole {
+pub(super) enum UserRole {
     Member,
     Admin,
     Owner,
@@ -59,18 +59,34 @@ impl From<canopy_services::user::UserRole> for UserRole {
 }
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum UserStatus {
+    Active,
+    Inactive,
+}
+
+impl From<canopy_services::user::UserStatus> for UserStatus {
+    fn from(value: canopy_services::user::UserStatus) -> Self {
+        match value {
+            canopy_services::user::UserStatus::Active => Self::Active,
+            canopy_services::user::UserStatus::Inactive => Self::Inactive,
+        }
+    }
+}
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub(super) struct UserProfile {
     user_id: uuid::Uuid,
     kind: UserKind,
     role: UserRole,
+    status: UserStatus,
     display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     email: Option<String>,
-    email_verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    avatar_url: Option<String>,
+    description: Option<String>,
 }
 
 impl From<canopy_services::user::UserProfile> for UserProfile {
@@ -79,12 +95,23 @@ impl From<canopy_services::user::UserProfile> for UserProfile {
             user_id: value.user_id.into(),
             kind: value.kind.into(),
             role: value.role.into(),
+            status: value.status.into(),
             display_name: value.display_name,
             email: value.email,
-            email_verified: value.email_verified,
-            avatar_url: value.avatar_url,
+            description: value.description,
         }
     }
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BatchUsersRequest {
+    pub user_ids: Vec<uuid::Uuid>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(super) struct UserListResponse {
+    pub users: Vec<UserProfile>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -195,6 +222,8 @@ where
     no_store(
         OpenApiRouter::default()
             .routes(routes!(me))
+            .routes(routes!(get_user))
+            .routes(routes!(batch_users))
             .routes(routes!(list_personal_tokens, create_personal_token))
             .routes(routes!(revoke_personal_token)),
     )
@@ -221,6 +250,67 @@ async fn me(
     let profile = users.get_profile(&principal).await?;
 
     Ok(Json(profile.into()))
+}
+
+/// Read a user profile by ID within the signed-in tenant.
+#[utoipa::path(
+    get,
+    path = "/api/users/{id}",
+    tag = "user",
+    operation_id = "get_user",
+    params(("id" = Uuid, Path, description = "User identifier")),
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 200, description = "User profile", body = UserProfile),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Access denied", body = ErrorResponse),
+        (status = 404, description = "User not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+async fn get_user(
+    principal: ApiPrincipal<ApiRead>,
+    State(users): State<Arc<UserService>>,
+    WithRejection(Path(id), _): WithRejection<Path<UserId>, ApiError>,
+) -> Result<Json<UserProfile>, ApiError> {
+    let profile = users
+        .get_user(&principal, id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "User not found"))?;
+
+    Ok(Json(profile.into()))
+}
+
+/// Fetch user profiles by ID within the signed-in tenant.
+#[utoipa::path(
+    post,
+    path = "/api/users/batch",
+    tag = "user",
+    operation_id = "batch_users",
+    request_body = BatchUsersRequest,
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 200, description = "Matched user profiles", body = UserListResponse),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Access denied", body = ErrorResponse),
+        (status = 415, description = "Expected JSON", body = ErrorResponse),
+        (status = 422, description = "Invalid request fields", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+async fn batch_users(
+    principal: ApiPrincipal<ApiRead>,
+    State(users): State<Arc<UserService>>,
+    WithRejection(Json(body), _): WithRejection<Json<BatchUsersRequest>, ApiError>,
+) -> Result<Json<UserListResponse>, ApiError> {
+    let ids: BTreeSet<UserId> = body.user_ids.into_iter().map(Into::into).collect();
+    let profiles = users.get_users(&principal, &ids).await?;
+
+    Ok(Json(UserListResponse {
+        users: profiles.into_iter().map(Into::into).collect(),
+    }))
 }
 
 /// List personal access tokens for the signed-in user.
@@ -327,6 +417,9 @@ impl From<UserServiceError> for ApiError {
                 "Token expiration must be in the future",
             ),
             UserServiceError::TokenNotFound => Self::new(StatusCode::NOT_FOUND, "Not found"),
+            UserServiceError::BatchTooLarge => {
+                Self::new(StatusCode::BAD_REQUEST, "Batch size exceeds maximum")
+            }
             UserServiceError::Internal(error) => {
                 tracing::error!(%error, "user request failed");
 

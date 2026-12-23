@@ -9,12 +9,10 @@ use super::{
     no_store,
     rpc::PluginInstance,
     tenant::TenantInfo,
-    user::UserProfile,
 };
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 struct ClientBootstrap {
-    user_profile: UserProfile,
     tenant_info: TenantInfo,
     root_plugin: PluginInstance,
 }
@@ -22,7 +20,6 @@ struct ClientBootstrap {
 impl From<canopy_services::bootstrap::ClientBootstrap> for ClientBootstrap {
     fn from(value: canopy_services::bootstrap::ClientBootstrap) -> Self {
         Self {
-            user_profile: value.user_profile.into(),
             tenant_info: value.tenant_info.into(),
             root_plugin: value.root_plugin.into(),
         }

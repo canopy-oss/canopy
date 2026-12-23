@@ -200,6 +200,9 @@ impl From<PluginServiceError> for WebhookServiceError {
     fn from(error: PluginServiceError) -> Self {
         match error {
             PluginServiceError::PluginInstanceNotFound => Self::PluginInstanceNotFound,
+            PluginServiceError::InvalidRequest(message) => {
+                Self::Internal(anyhow::anyhow!("{message}"))
+            }
             PluginServiceError::MissingServerModule => Self::MissingServerModule,
             PluginServiceError::PayloadTooLarge => Self::PayloadTooLarge,
             PluginServiceError::IdempotencyConflict => Self::IdempotencyConflict,

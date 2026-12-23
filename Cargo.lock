@@ -1427,6 +1427,8 @@ dependencies = [
  "canopy-protocol",
  "futures",
  "gloo-net",
+ "hashlink",
+ "js-sys",
  "keyring",
  "mockall",
  "oauth2",

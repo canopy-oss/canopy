@@ -442,7 +442,7 @@ struct PolicyNode {
 }
 
 pub(super) async fn effective_policy(
-    db: &DatabaseTransaction,
+    db: &impl ConnectionTrait,
     tenant: TenantId,
     id: PluginInstanceId,
 ) -> Result<PluginPolicy, Error> {

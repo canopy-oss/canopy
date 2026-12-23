@@ -98,10 +98,10 @@ async fn reads_only_the_requested_user_within_the_verified_tenant() {
             user_id: user().id,
             kind: UserKind::Human,
             role: user().role,
+            status: UserStatus::Active,
             display_name: "Alice".into(),
             email: Some("alice@example.com".into()),
-            email_verified: true,
-            avatar_url: None,
+            description: None,
         }
     );
 }

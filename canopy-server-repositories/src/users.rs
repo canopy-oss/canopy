@@ -1,6 +1,8 @@
+use std::num::NonZeroU16;
+
 use crate::tenant::TenantId;
 use async_trait::async_trait;
-pub use canopy_protocol::{AcpSessionId, ApiScope, ApiTokenId, McpScope, Scope, UserId};
+pub use canopy_protocol::{AcpSessionId, ApiScope, ApiTokenId, GroupId, McpScope, Scope, UserId};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -255,6 +257,48 @@ impl std::fmt::Debug for ApiToken {
     }
 }
 
+/// Exclusive position in a user listing ordered by display name and user ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserCursor {
+    pub display_name: String,
+    pub id: UserId,
+}
+
+impl From<&User> for UserCursor {
+    fn from(user: &User) -> Self {
+        Self {
+            display_name: user.display_name.clone(),
+            id: user.id,
+        }
+    }
+}
+
+/// Optional membership restriction matching users directly or via group membership.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserMembershipFilter {
+    pub users: Vec<UserId>,
+    pub groups: Vec<GroupId>,
+}
+
+/// Filter and pagination options for querying users within a tenant.
+#[derive(Debug, Clone)]
+pub struct UserQuery {
+    pub ids: Option<Vec<UserId>>,
+    pub membership: Option<UserMembershipFilter>,
+    pub search: Option<String>,
+    pub kinds: Vec<UserKind>,
+    pub include_inactive: bool,
+    pub after: Option<UserCursor>,
+    pub limit: NonZeroU16,
+}
+
+/// One page of users and its next pagination cursor.
+#[derive(Debug, Clone)]
+pub struct UserPage {
+    pub users: Vec<User>,
+    pub next: Option<UserCursor>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum UserRepositoryError {
     #[error("external identity conflicts with an existing association")]
@@ -265,6 +309,8 @@ pub enum UserRepositoryError {
     NotFound,
     #[error("user transaction conflicted")]
     TransactionConflict,
+    #[error("invalid user repository request: {0}")]
+    InvalidRequest(#[source] anyhow::Error),
     #[error("database engine error: {0}")]
     EngineError(#[source] anyhow::Error),
 }
@@ -290,6 +336,13 @@ pub trait UserRepository: Send + Sync {
         tenant_id: TenantId,
         kind: Option<UserKind>,
     ) -> Result<Vec<User>, UserRepositoryError>;
+
+    /// Query users in `tenant_id` using generic ID, membership, search, kind, and cursor filters.
+    async fn query(
+        &self,
+        tenant_id: TenantId,
+        query: UserQuery,
+    ) -> Result<UserPage, UserRepositoryError>;
 
     /// Find a user based on their current OIDC identity
     async fn find_by_identity(

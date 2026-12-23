@@ -1,4 +1,7 @@
-use std::{num::NonZeroUsize, sync::Arc};
+use std::{
+    num::{NonZeroU16, NonZeroUsize},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use canopy_plugin_cache::PluginIdentity;
@@ -14,7 +17,7 @@ use canopy_server_repositories::{
         PluginRepositoryTransaction, Put, Query,
     },
     tenant::TenantId,
-    users::{UserId, UserRepositoryError},
+    users::{UserId, UserMembershipFilter, UserQuery, UserRepository, UserRepositoryError},
 };
 use chrono::Utc;
 use moka::future::Cache as MokaCache;
@@ -30,9 +33,11 @@ use crate::{
     tasks::into_new_task,
 };
 
+pub use crate::user::UserProfile;
 pub use canopy_server_repositories::{
     idempotency::InvalidIdempotencyKey,
     plugin::{PluginDescription, PluginInstanceId},
+    users::{UserCursor as InstanceUserCursor, UserKind, UserRole, UserStatus},
 };
 
 mod idempotency_key;
@@ -47,6 +52,23 @@ use validation::ValidatePayload;
 
 const DEFAULT_MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 const DEFAULT_MANIFEST_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
+
+/// Filter and pagination options for listing users with access to a plugin instance.
+#[derive(Debug, Clone)]
+pub struct InstanceUserQuery {
+    pub query: Option<String>,
+    pub kinds: Vec<UserKind>,
+    pub include_inactive: bool,
+    pub after: Option<InstanceUserCursor>,
+    pub limit: NonZeroU16,
+}
+
+/// One page of sanitized instance-accessible user profiles and its next cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceUserProfilePage {
+    pub users: Vec<UserProfile>,
+    pub next: Option<InstanceUserCursor>,
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DescribedPluginInstance {
@@ -148,7 +170,31 @@ impl From<AuthorizationError> for PluginRuntimeError {
 
 impl From<UserRepositoryError> for PluginRuntimeError {
     fn from(error: UserRepositoryError) -> Self {
-        Self::Engine(error.into())
+        match error {
+            UserRepositoryError::InvalidRequest(error) => Self::InvalidArgument(error.to_string()),
+            other => Self::Engine(other.into()),
+        }
+    }
+}
+
+impl From<UserRepositoryError> for PluginServiceError {
+    fn from(error: UserRepositoryError) -> Self {
+        match error {
+            UserRepositoryError::InvalidRequest(error) => Self::InvalidRequest(error.to_string()),
+            other => Self::InternalEngineError(other.into()),
+        }
+    }
+}
+
+pub(super) fn membership_filter_for_policy(
+    policy: PluginPolicy,
+) -> Result<Option<UserMembershipFilter>, anyhow::Error> {
+    match policy {
+        PluginPolicy::Public => Ok(None),
+        PluginPolicy::Membership { users, groups } => {
+            Ok(Some(UserMembershipFilter { users, groups }))
+        }
+        PluginPolicy::Inherited => anyhow::bail!("resolved policy cannot be inherited"),
     }
 }
 
@@ -202,6 +248,15 @@ pub trait CanopyPluginRuntime: Send + Sync {
         &self,
         session: NewAgentSession,
     ) -> Result<AcpSessionId, PluginRuntimeError>;
+
+    async fn get_user(&self, id: UserId) -> Result<Option<UserProfile>, PluginRuntimeError>;
+
+    async fn get_users(&self, ids: Vec<UserId>) -> Result<Vec<UserProfile>, PluginRuntimeError>;
+
+    async fn list_users(
+        &self,
+        query: InstanceUserQuery,
+    ) -> Result<InstanceUserProfilePage, PluginRuntimeError>;
 }
 
 /// Errors returned by a [`PluginExecutor`] implementation.
@@ -223,6 +278,8 @@ pub enum PluginExecutorError {
 pub enum PluginServiceError {
     #[error("plugin instance not found")]
     PluginInstanceNotFound,
+    #[error("{0}")]
+    InvalidRequest(String),
     #[error("plugin does not contain server module")]
     MissingServerModule,
     #[error("RPC payload exceeds maximum allowed size")]
@@ -245,6 +302,7 @@ impl PluginServiceError {
     fn clone_shared(shared: &Arc<Self>) -> Self {
         match shared.as_ref() {
             Self::PluginInstanceNotFound => Self::PluginInstanceNotFound,
+            Self::InvalidRequest(message) => Self::InvalidRequest(message.clone()),
             Self::MissingServerModule => Self::MissingServerModule,
             Self::PayloadTooLarge => Self::PayloadTooLarge,
             Self::IdempotencyConflict => Self::IdempotencyConflict,
@@ -284,7 +342,11 @@ impl From<PluginExecutorError> for PluginServiceError {
 
 impl From<PluginRepositoryError> for PluginServiceError {
     fn from(value: PluginRepositoryError) -> Self {
-        Self::InternalEngineError(value.into())
+        match value {
+            PluginRepositoryError::NotFound => Self::PluginInstanceNotFound,
+            PluginRepositoryError::InvalidRequest(error) => Self::InvalidRequest(error.to_string()),
+            other => Self::InternalEngineError(other.into()),
+        }
     }
 }
 
@@ -383,6 +445,7 @@ impl From<PluginServiceError>
 pub struct PluginService {
     plugins: Arc<dyn PluginRepository>,
     idempotency: Arc<dyn IdempotencyRepository>,
+    users: Arc<dyn UserRepository>,
     authorization: Arc<AuthorizationService>,
     executor: Arc<dyn PluginExecutor>,
     task_wakeup: Option<Arc<Notify>>,
@@ -394,6 +457,7 @@ impl PluginService {
     pub fn new(
         plugins: Arc<dyn PluginRepository>,
         idempotency: Arc<dyn IdempotencyRepository>,
+        users: Arc<dyn UserRepository>,
         authorization: Arc<AuthorizationService>,
         executor: Arc<dyn PluginExecutor>,
         task_wakeup: Option<Arc<Notify>>,
@@ -404,6 +468,7 @@ impl PluginService {
         Self {
             plugins,
             idempotency,
+            users,
             authorization,
             executor,
             task_wakeup,
@@ -448,6 +513,46 @@ impl PluginService {
                 Arc::try_unwrap(error)
                     .unwrap_or_else(|shared| PluginServiceError::clone_shared(&shared))
             })
+    }
+
+    /// Lists sanitized profiles for users permitted by the effective policy of `instance_id`.
+    pub async fn list_instance_users(
+        &self,
+        principal: &crate::authn::AuthenticatedPrincipal,
+        instance_id: PluginInstanceId,
+        query: InstanceUserQuery,
+    ) -> Result<InstanceUserProfilePage, PluginServiceError> {
+        self.load_authorized_instance(principal, instance_id)
+            .await?;
+
+        let policy = self
+            .plugins
+            .effective_policy(principal.tenant_id, instance_id)
+            .await?;
+
+        let membership =
+            membership_filter_for_policy(policy).map_err(PluginServiceError::InternalEngineError)?;
+
+        let page = self
+            .users
+            .query(
+                principal.tenant_id,
+                UserQuery {
+                    ids: None,
+                    membership,
+                    search: query.query,
+                    kinds: query.kinds,
+                    include_inactive: query.include_inactive,
+                    after: query.after,
+                    limit: query.limit,
+                },
+            )
+            .await?;
+
+        Ok(InstanceUserProfilePage {
+            users: page.users.into_iter().map(Into::into).collect(),
+            next: page.next,
+        })
     }
 
     pub async fn execute_rpc(

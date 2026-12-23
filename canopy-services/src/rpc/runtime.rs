@@ -1,5 +1,7 @@
 //! Transaction-backed [`CanopyPluginRuntime`] enforcing parent/child authorization policy.
 
+use std::num::NonZeroU16;
+
 use async_trait::async_trait;
 use canopy_protocol::{AcpSessionId, JsonObject};
 use canopy_server_repositories::{
@@ -9,14 +11,17 @@ use canopy_server_repositories::{
         PluginInstance, PluginInstanceId, PluginPolicy, PluginRepositoryError,
         PluginRepositoryTransaction, Put, Query,
     },
-    users::{UserDetails, UserStatus},
+    users::{UserDetails, UserId, UserQuery, UserStatus},
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::{acp::NewAgentSession, authz::AuthorizationService};
 
-use super::{CanopyPluginRuntime, PluginRuntimeError};
+use super::{
+    CanopyPluginRuntime, InstanceUserProfilePage, InstanceUserQuery, PluginRuntimeError,
+    UserProfile, membership_filter_for_policy,
+};
 
 /// Initial ACP prompt buffered during a plugin transaction until commit succeeds.
 pub(super) struct PendingAgentSession {
@@ -280,6 +285,71 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
             });
 
         Ok(session_id)
+    }
+
+    async fn get_user(&self, id: UserId) -> Result<Option<UserProfile>, PluginRuntimeError> {
+        let user = self.transaction.lock().await.get_user(id).await?;
+
+        Ok(user.map(Into::into))
+    }
+
+    async fn get_users(&self, ids: Vec<UserId>) -> Result<Vec<UserProfile>, PluginRuntimeError> {
+        let mut unique = Vec::with_capacity(ids.len());
+
+        for id in ids {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+
+        if unique.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut transaction = self.transaction.lock().await;
+
+        let limit = NonZeroU16::new(u16::try_from(unique.len()).unwrap_or(u16::MAX))
+            .expect("unique is non-empty");
+
+        let page = transaction
+            .query_users(UserQuery {
+                ids: Some(unique),
+                membership: None,
+                search: None,
+                kinds: Vec::new(),
+                include_inactive: true,
+                after: None,
+                limit,
+            })
+            .await?;
+
+        Ok(page.users.into_iter().map(Into::into).collect())
+    }
+
+    async fn list_users(
+        &self,
+        query: InstanceUserQuery,
+    ) -> Result<InstanceUserProfilePage, PluginRuntimeError> {
+        let mut transaction = self.transaction.lock().await;
+        let policy = transaction.effective_policy(self.instance_id).await?;
+        let membership = membership_filter_for_policy(policy).map_err(PluginRuntimeError::Engine)?;
+
+        let page = transaction
+            .query_users(UserQuery {
+                ids: None,
+                membership,
+                search: query.query,
+                kinds: query.kinds,
+                include_inactive: query.include_inactive,
+                after: query.after,
+                limit: query.limit,
+            })
+            .await?;
+
+        Ok(InstanceUserProfilePage {
+            users: page.users.into_iter().map(Into::into).collect(),
+            next: page.next,
+        })
     }
 }
 

@@ -1,13 +1,14 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
 use canopy_api_client::{AuthHeaderProvider, AuthHook, CanopyApi, types as api_types};
-use canopy_protocol::{PluginFilePath, PluginIdentity, PluginInstanceId};
+use canopy_protocol::{PluginFilePath, PluginIdentity, PluginInstanceId, UserId};
 
 use crate::services::{
     auth::{ServerOrigin, TenantBaseUrl, TokenError, TokenProvider},
     events::{EventConnector, EventSubscription, PluginHostBridge},
     plugin_files::{PluginFileClient, PluginFileError, http::HttpPluginFileClient},
+    users::{InstanceUserQuery, UserProfileCache, UserService},
 };
 
 /// Errors returned by [`CanopyClient`] operations.
@@ -55,6 +56,7 @@ pub struct CanopyClient {
     files: Arc<dyn PluginFileClient>,
     tokens: Option<Arc<dyn TokenProvider>>,
     bridge: Arc<PluginHostBridge>,
+    users: UserService,
 }
 
 impl CanopyClient {
@@ -64,12 +66,14 @@ impl CanopyClient {
         files: Arc<dyn PluginFileClient>,
         tokens: Option<Arc<dyn TokenProvider>>,
         events: Arc<dyn EventConnector>,
+        user_cache: Arc<dyn UserProfileCache>,
     ) -> Self {
         Self {
             api,
             files,
             tokens,
             bridge: Arc::new(PluginHostBridge::with_connector(events)),
+            users: UserService::new(user_cache),
         }
     }
 
@@ -77,6 +81,7 @@ impl CanopyClient {
     pub fn connect(
         server: ServerOrigin,
         tokens: Arc<dyn TokenProvider>,
+        build_cache: impl FnOnce(Arc<dyn CanopyApi>) -> Arc<dyn UserProfileCache>,
     ) -> Result<Self, ClientError> {
         let http = crate::http::build_http_client().map_err(|err| ClientError::Api(err.into()))?;
         let auth = AuthHook::new(Arc::new(TokenAuthHeaderProvider(Arc::clone(&tokens))));
@@ -97,11 +102,16 @@ impl CanopyClient {
             ),
         );
 
-        Ok(Self::new(api, files, Some(tokens), events))
+        let user_cache = build_cache(Arc::clone(&api));
+
+        Ok(Self::new(api, files, Some(tokens), events, user_cache))
     }
 
     /// Connects a path-scoped cookie-authenticated [`CanopyClient`] for a validated [`TenantBaseUrl`].
-    pub fn connect_tenant_cookies(tenant: TenantBaseUrl) -> Result<Self, ClientError> {
+    pub fn connect_tenant_cookies(
+        tenant: TenantBaseUrl,
+        build_cache: impl FnOnce(Arc<dyn CanopyApi>) -> Arc<dyn UserProfileCache>,
+    ) -> Result<Self, ClientError> {
         let http = crate::http::build_http_client().map_err(|err| ClientError::Api(err.into()))?;
 
         let api: Arc<dyn CanopyApi> = Arc::new(canopy_api_client::Client::new_with_client(
@@ -119,12 +129,44 @@ impl CanopyClient {
             ),
         );
 
-        Ok(Self::new(api, files, None, events))
+        let user_cache = build_cache(Arc::clone(&api));
+
+        Ok(Self::new(api, files, None, events, user_cache))
     }
 
     /// Returns the underlying [`CanopyApi`] client.
     pub fn api(&self) -> &dyn CanopyApi {
         self.api.as_ref()
+    }
+
+    /// Fetches the signed-in user's profile via [`UserService::current_user`].
+    pub async fn current_user(&self) -> Result<api_types::UserProfile, ClientError> {
+        self.users.current_user().await
+    }
+
+    /// Fetches one user profile by ID via [`UserService::get_user`].
+    pub async fn get_user(
+        &self,
+        id: UserId,
+    ) -> Result<Option<api_types::UserProfile>, ClientError> {
+        self.users.get_user(id).await
+    }
+
+    /// Resolves `ids` via [`UserService::get_users`].
+    pub async fn get_users(
+        &self,
+        ids: &BTreeSet<UserId>,
+    ) -> Result<Vec<api_types::UserProfile>, ClientError> {
+        self.users.get_users(ids).await
+    }
+
+    /// Lists or searches users for `instance_id` via the client's [`UserService`].
+    pub async fn list_users(
+        &self,
+        instance_id: PluginInstanceId,
+        query: InstanceUserQuery,
+    ) -> Result<api_types::InstanceUserPageResponse, ClientError> {
+        self.users.list_users(instance_id, query).await
     }
 
     /// Downloads a static asset belonging to a plugin identity, returning `None` on HTTP 404.
@@ -189,6 +231,7 @@ mod tests {
     use super::*;
     use crate::services::{
         auth::MockTokenProvider, events::MockEventConnector, plugin_files::MockPluginFileClient,
+        users::MockUserProfileCache,
     };
 
     #[tokio::test]
@@ -208,6 +251,7 @@ mod tests {
             Arc::new(MockPluginFileClient::new()),
             None,
             Arc::new(MockEventConnector::new()),
+            Arc::new(MockUserProfileCache::new()),
         );
 
         cookie_client.logout().await.unwrap();
@@ -220,6 +264,7 @@ mod tests {
             Arc::new(MockPluginFileClient::new()),
             Some(Arc::new(tokens)),
             Arc::new(MockEventConnector::new()),
+            Arc::new(MockUserProfileCache::new()),
         );
 
         bearer_client.logout().await.unwrap();
@@ -245,6 +290,7 @@ mod tests {
             Arc::new(files),
             None,
             Arc::new(MockEventConnector::new()),
+            Arc::new(MockUserProfileCache::new()),
         );
 
         let source = client.get_plugin_frontend(&identity).await.unwrap();

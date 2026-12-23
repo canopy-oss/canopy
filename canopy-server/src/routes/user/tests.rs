@@ -75,15 +75,15 @@ fn profile_conversion_only_exposes_the_public_fields() {
         user_id: uuid::Uuid::from_u128(2).into(),
         kind: canopy_server_repositories::users::UserKind::Human,
         role: canopy_services::user::UserRole::Admin,
+        status: canopy_services::user::UserStatus::Active,
         display_name: "Alice".into(),
         email: Some("alice@example.com".into()),
-        email_verified: true,
-        avatar_url: None,
+        description: None,
     });
 
     assert_eq!(
         serde_json::to_value(response).unwrap(),
-        json!({"user_id":"00000000-0000-0000-0000-000000000002","kind":"human","role":"admin","display_name":"Alice","email":"alice@example.com","email_verified":true})
+        json!({"user_id":"00000000-0000-0000-0000-000000000002","kind":"human","role":"admin","status":"active","display_name":"Alice","email":"alice@example.com"})
     );
 }
 
@@ -241,4 +241,148 @@ async fn personal_token_crud_enforces_validation_and_role_scopes() {
         router.oneshot(revoke).await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
+}
+
+#[tokio::test]
+async fn get_user_and_batch_users_return_sanitized_profiles() {
+    let now = Utc::now();
+    let alice_id = UserId::from(Uuid::from_u128(10));
+    let agent_id = UserId::from(Uuid::from_u128(11));
+    let missing_id = UserId::from(Uuid::from_u128(12));
+
+    let alice = User {
+        id: alice_id,
+        display_name: "Alice".into(),
+        status: UserStatus::Active,
+        role: UserRole::Member,
+        revision: 1,
+        details: UserDetails::Human(HumanDetails {
+            email: "alice@example.com".into(),
+            email_verified: true,
+            avatar_url: None,
+        }),
+        created_at: now,
+    };
+
+    let agent = User {
+        id: agent_id,
+        display_name: "Reviewer".into(),
+        status: UserStatus::Active,
+        role: UserRole::Member,
+        revision: 1,
+        details: UserDetails::Agent(canopy_server_repositories::users::AgentDetails {
+            description: Some("Code reviewer".into()),
+            system_prompt: Some("secret prompt".into()),
+            transport: canopy_server_repositories::users::AgentTransportConfig::AcpHttp {
+                endpoint_url: "https://internal.local".into(),
+                bearer_token: Some("secret-token".into()),
+                headers: vec![],
+                mcp_token_ttl_seconds: None,
+            },
+            created_by: Some(alice_id),
+        }),
+        created_at: now,
+    };
+
+    let mut users = MockUserRepository::new();
+
+    {
+        let alice = alice.clone();
+        users.expect_get().returning(move |_, id| {
+            if id == alice_id {
+                Ok(Some(alice.clone()))
+            } else {
+                Ok(None)
+            }
+        });
+    }
+
+    {
+        let alice = alice.clone();
+        let agent = agent.clone();
+        users
+            .expect_query()
+            .times(1)
+            .withf(move |_, query| {
+                query.ids.as_deref() == Some(&[alice_id, agent_id][..])
+                    && query.membership.is_none()
+                    && query.include_inactive
+            })
+            .returning(move |_, _| {
+                Ok(canopy_server_repositories::users::UserPage {
+                    users: vec![alice.clone(), agent.clone()],
+                    next: None,
+                })
+            });
+    }
+
+    let users = Arc::new(users);
+    let accounts = AccountVerifier::new(
+        users.clone(),
+        Arc::new(MockTenantRepository::new()),
+    );
+
+    let service = Arc::new(UserService::new(
+        users,
+        accounts,
+        Arc::new(canopy_services::token::TokenGenerator),
+    ));
+
+    let router = axum::Router::from(super::router().with_state(service))
+        .layer(Extension(session::verifier()));
+
+    let cookie = session::cookie(Uuid::from_u128(2));
+
+    let get_ok = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/users/{}", Uuid::from(alice_id)))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = router.clone().oneshot(get_ok).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+
+    let body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+
+    assert_eq!(body["display_name"], json!("Alice"));
+    assert_eq!(body["email"], json!("alice@example.com"));
+
+    let get_missing = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/users/{}", Uuid::from(missing_id)))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+
+    assert_eq!(
+        router.clone().oneshot(get_missing).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let batch = Request::builder()
+        .method(Method::POST)
+        .uri("/api/users/batch")
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "user_ids": [Uuid::from(alice_id), Uuid::from(agent_id)] }).to_string(),
+        ))
+        .unwrap();
+
+    let batch_resp = router.oneshot(batch).await.unwrap();
+
+    assert_eq!(batch_resp.status(), StatusCode::OK);
+
+    let batch_body: serde_json::Value =
+        serde_json::from_slice(&batch_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+
+    assert_eq!(batch_body["users"].as_array().unwrap().len(), 2);
+    assert_eq!(batch_body["users"][1]["kind"], json!("agent"));
+    assert_eq!(batch_body["users"][1]["description"], json!("Code reviewer"));
+    assert!(batch_body["users"][1].get("system_prompt").is_none());
 }

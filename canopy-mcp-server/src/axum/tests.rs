@@ -281,6 +281,7 @@ fn build_app() -> Router {
     let rpc = Arc::new(PluginService::new(
         plugins,
         Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
         authorization,
         Arc::new(executor),
         None,
@@ -785,6 +786,7 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
     let rpc = Arc::new(PluginService::new(
         plugins,
         Arc::new(MockIdempotencyRepository::new()),
+        Arc::new(MockUserRepository::new()),
         authorization,
         Arc::new(MockPluginExecutor::new()),
         None,
@@ -984,6 +986,7 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
     let rpc = Arc::new(PluginService::new(
         plugins,
         Arc::new(MockIdempotencyRepository::new()),
+        Arc::new(MockUserRepository::new()),
         authorization,
         Arc::new(MockPluginExecutor::new()),
         None,

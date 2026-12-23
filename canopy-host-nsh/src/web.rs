@@ -1,14 +1,15 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use canopy_client::{
-    CanopyClient, Profile, ProfileName, ProfileStore, ServerOrigin, TenantBaseUrl,
+    CanopyClient, InMemoryUserCache, InMemoryUserCacheConfig, PassthroughUserCache, Profile,
+    ProfileName, ProfileStore, ServerOrigin, SystemClock, TenantBaseUrl,
     api::{AuthHook, Client as ApiClient, Error as ApiError},
     api_types,
     services::profiles::browser::BrowserProfileStore,
 };
 use canopy_plugin::host::{
-    HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC, HOST_CALL_UNMOUNT_SURFACE, HostAck, HostLinkStateWire,
-    MountSurfaceResponse,
+    HOST_CALL_GET_USERS, HOST_CALL_LIST_USERS, HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC,
+    HOST_CALL_UNMOUNT_SURFACE, HostAck, HostLinkStateWire, MountSurfaceResponse,
 };
 use futures::{
     StreamExt,
@@ -22,8 +23,9 @@ use wasm_bindgen::{JsCast, prelude::*};
 use crate::{
     ConsentPrompt, HostCore, MountedPluginMeta, ThemeId,
     core::{
-        dispatch_rpc, encode_host_bus_event, fetch_plugin_source, parse_mount_surface_payload,
-        parse_unmount_surface_payload, plugin_host_params,
+        dispatch_get_users, dispatch_list_users, dispatch_rpc, encode_host_bus_event,
+        fetch_plugin_source, parse_mount_surface_payload, parse_unmount_surface_payload,
+        plugin_host_params,
     },
 };
 
@@ -248,9 +250,14 @@ impl WebHost {
             return Ok(JsValue::NULL);
         };
 
+        let Some(current_user) = inner.core.current_user_for_surface(&surface_id) else {
+            return Ok(JsValue::NULL);
+        };
+
         let params = Value::Object(plugin_host_params(
             inner.core.theme_id.preset(),
             HostLinkStateWire::Disconnected,
+            current_user,
         ));
 
         to_js_json(&JsPreparedSurface {
@@ -389,6 +396,34 @@ impl WebHost {
                     .map_err(JsValue::from_str)?;
 
                 let result = dispatch_rpc(&client, instance_id, &payload)
+                    .await
+                    .map_err(|err| JsValue::from_str(&err))?;
+
+                to_js_json(&result)
+            }
+            HOST_CALL_GET_USERS => {
+                let (client, _) = self
+                    .inner
+                    .borrow()
+                    .core
+                    .rpc_target(&surface_id)
+                    .map_err(JsValue::from_str)?;
+
+                let result = dispatch_get_users(&client, &payload)
+                    .await
+                    .map_err(|err| JsValue::from_str(&err))?;
+
+                to_js_json(&result)
+            }
+            HOST_CALL_LIST_USERS => {
+                let (client, instance_id) = self
+                    .inner
+                    .borrow()
+                    .core
+                    .rpc_target(&surface_id)
+                    .map_err(JsValue::from_str)?;
+
+                let result = dispatch_list_users(&client, instance_id, &payload)
                     .await
                     .map_err(|err| JsValue::from_str(&err))?;
 
@@ -568,7 +603,13 @@ impl WebHost {
             return;
         };
 
-        let client = match CanopyClient::connect_tenant_cookies(tenant) {
+        let client = match CanopyClient::connect_tenant_cookies(tenant, |api| {
+            Arc::new(InMemoryUserCache::new(
+                api,
+                InMemoryUserCacheConfig::default(),
+                Arc::new(SystemClock),
+            ))
+        }) {
             Ok(client) => client,
             Err(_) => {
                 self.mark_signed_out(&name, None);
@@ -576,9 +617,19 @@ impl WebHost {
             }
         };
 
-        let bootstrap = match client.api().client_bootstrap().await {
-            Ok(bootstrap) => bootstrap.into_inner(),
-            Err(_) => {
+        let (bootstrap, current_user) = match futures::try_join!(
+            async {
+                client
+                    .api()
+                    .client_bootstrap()
+                    .await
+                    .map(|resp| resp.into_inner())
+                    .map_err(|_| ())
+            },
+            async { client.current_user().await.map_err(|_| ()) },
+        ) {
+            Ok(pair) => pair,
+            Err(()) => {
                 self.mark_signed_out(&name, None);
                 return;
             }
@@ -606,6 +657,7 @@ impl WebHost {
         let installed = self.inner.borrow_mut().core.install_root_surface(
             &name,
             client,
+            current_user,
             meta,
             surface_id,
             WebSurface {
@@ -704,7 +756,9 @@ impl WebHost {
             }
             None => {
                 if let Ok(tenant) = TenantBaseUrl::new(origin, name.as_str())
-                    && let Ok(client) = CanopyClient::connect_tenant_cookies(tenant)
+                    && let Ok(client) = CanopyClient::connect_tenant_cookies(tenant, |api| {
+                        Arc::new(PassthroughUserCache::new(api))
+                    })
                 {
                     let _ = client.logout().await;
                 }

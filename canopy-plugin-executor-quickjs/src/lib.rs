@@ -1158,4 +1158,115 @@ mod tests {
         assert_eq!(value["sliceHasNonZero"], json!(true));
         assert_eq!(value["digestByteLength"], json!(32));
     }
+
+    #[tokio::test]
+    async fn invoke_supports_user_profile_and_roster_bindings() {
+        let script = r#"
+            export async function invoke(ctx, _name, args) {
+                const single = await ctx.runtime.getUser(args.humanId);
+                const batch = await ctx.runtime.getUsers([args.humanId, args.agentId]);
+                const page = await ctx.runtime.listUsers({
+                    query: "al",
+                    kinds: ["human", "agent"],
+                    limit: 10,
+                });
+
+                return { single, batch, page };
+            }
+        "#;
+
+        let human_id = canopy_protocol::UserId::from(Uuid::new_v4());
+        let agent_id = canopy_protocol::UserId::from(Uuid::new_v4());
+
+        let human = canopy_services::rpc::UserProfile {
+            user_id: human_id,
+            kind: canopy_services::rpc::UserKind::Human,
+            role: canopy_services::rpc::UserRole::Member,
+            status: canopy_services::rpc::UserStatus::Active,
+            display_name: "Alice".to_owned(),
+            email: Some("alice@example.com".to_owned()),
+            description: None,
+        };
+
+        let agent = canopy_services::rpc::UserProfile {
+            user_id: agent_id,
+            kind: canopy_services::rpc::UserKind::Agent,
+            role: canopy_services::rpc::UserRole::Member,
+            status: canopy_services::rpc::UserStatus::Active,
+            display_name: "Al Bot".to_owned(),
+            email: None,
+            description: Some("Triage assistant".to_owned()),
+        };
+
+        let mut runtime = MockCanopyPluginRuntime::new();
+
+        {
+            let human = human.clone();
+            runtime
+                .expect_get_user()
+                .once()
+                .withf(move |id| *id == human_id)
+                .returning(move |_| Ok(Some(human.clone())));
+        }
+
+        {
+            let human = human.clone();
+            let agent = agent.clone();
+            runtime
+                .expect_get_users()
+                .once()
+                .withf(move |ids| ids == &[human_id, agent_id])
+                .returning(move |_| Ok(vec![human.clone(), agent.clone()]));
+        }
+
+        {
+            let human = human.clone();
+            let agent = agent.clone();
+            runtime
+                .expect_list_users()
+                .once()
+                .withf(|query| {
+                    query.query.as_deref() == Some("al")
+                        && query.kinds
+                            == vec![
+                                canopy_services::rpc::UserKind::Human,
+                                canopy_services::rpc::UserKind::Agent,
+                            ]
+                        && query.limit.get() == 10
+                        && !query.include_inactive
+                })
+                .returning(move |_| {
+                    Ok(canopy_services::rpc::InstanceUserProfilePage {
+                        users: vec![agent.clone(), human.clone()],
+                        next: None,
+                    })
+                });
+        }
+
+        let executor =
+            QuickJsPluginExecutor::new(cache_with_script(script), QuickJsExecutorConfig::default());
+
+        let output = executor
+            .invoke(
+                test_invocation(
+                    "users",
+                    json!({
+                        "humanId": human_id.to_string(),
+                        "agentId": agent_id.to_string(),
+                    }),
+                ),
+                Arc::new(runtime),
+            )
+            .await
+            .unwrap();
+
+        let value = &output.data.value;
+
+        assert_eq!(value["single"]["displayName"], json!("Alice"));
+        assert_eq!(value["single"]["email"], json!("alice@example.com"));
+        assert_eq!(value["batch"].as_array().unwrap().len(), 2);
+        assert_eq!(value["batch"][1]["kind"], json!("agent"));
+        assert_eq!(value["batch"][1]["description"], json!("Triage assistant"));
+        assert_eq!(value["page"]["users"].as_array().unwrap().len(), 2);
+    }
 }

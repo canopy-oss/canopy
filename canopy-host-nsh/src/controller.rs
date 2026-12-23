@@ -5,20 +5,22 @@ use std::{
 };
 
 use canopy_client::{
-    AuthorizeOptions, CanopyClient, CredentialStore, LoginService, OAuthClient, ProfileName,
-    ProfileStore, RefreshingTokenProvider, ServerOrigin, TokenProvider,
+    AuthorizeOptions, CanopyClient, CredentialStore, InMemoryUserCache, InMemoryUserCacheConfig,
+    LoginService, OAuthClient, ProfileName, ProfileStore, RefreshingTokenProvider, ServerOrigin,
+    SystemClock, TokenProvider, api_types,
 };
-use canopy_plugin::host::HOST_EVENT_THEME;
+use canopy_plugin::{host::HOST_EVENT_THEME, user::UserProfileWire};
 use nsh_core::platform::Appearance;
 use nsh_engine::{Bundle, HostChannel};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    HostCore, HostThemePreset, MountedPluginMeta, PluginEventHandle, SHELL_CAPABILITIES, SHELL_JS,
-    ShellProfileStatus, ShellState, SurfaceRegistrar, ThemeId, capabilities_json,
+    HostCore, HostThemePreset, MountedPluginMeta, PluginEventHandle, ProfileSession,
+    ProfileSessionState, SHELL_CAPABILITIES, SHELL_JS, ShellState, SurfaceRegistrar, ThemeId,
+    capabilities_json,
     channel::{build_plugin_bundle, configure_host_channel},
-    core::{derive_profile_name, fetch_plugin_source},
+    core::{derive_profile_name, fetch_plugin_source, user_profile_to_wire},
 };
 
 fn theme_appearance(preset: HostThemePreset) -> Appearance {
@@ -199,7 +201,13 @@ impl HostController {
                 return;
             }
 
-            match CanopyClient::connect(server, tokens) {
+            match CanopyClient::connect(server, tokens, |api| {
+                Arc::new(InMemoryUserCache::new(
+                    api,
+                    InMemoryUserCacheConfig::default(),
+                    Arc::new(SystemClock),
+                ))
+            }) {
                 Ok(client) => controller.begin_bootstrap(name, client),
                 Err(error) => {
                     controller.mark_profile_signed_out(&name, Some(error.to_string()));
@@ -377,7 +385,10 @@ impl HostController {
             if let Some(selected_name) = core.selected_profile.clone()
                 && let Some(session) = core.sessions.get_mut(&selected_name)
             {
-                session.error = None;
+                if let ProfileSessionState::SignedOut { error } = &mut session.state {
+                    *error = None;
+                }
+
                 let server = session.profile.server.clone();
                 let label = session.profile.label.clone();
                 self.push_shell_state(&core);
@@ -440,8 +451,9 @@ impl HostController {
                     if is_new {
                         core.add_profile_error = Some(error.to_string());
                     } else if let Some(session) = core.sessions.get_mut(&name) {
-                        session.status = ShellProfileStatus::SignedOut;
-                        session.error = Some(error.to_string());
+                        session.state = ProfileSessionState::SignedOut {
+                            error: Some(error.to_string()),
+                        };
                     }
 
                     controller.push_shell_state(&core);
@@ -484,8 +496,7 @@ impl HostController {
             let mut core = self.core.lock();
 
             if let Some(session) = core.sessions.get_mut(&name) {
-                session.status = ShellProfileStatus::Loading;
-                session.error = None;
+                session.state = ProfileSessionState::Loading;
                 self.push_shell_state(&core);
             }
         }
@@ -493,8 +504,18 @@ impl HostController {
         let controller = Arc::clone(self);
 
         self.runtime.spawn(async move {
-            let bootstrap = match client.api().client_bootstrap().await {
-                Ok(bootstrap) => bootstrap.into_inner(),
+            let (bootstrap, current_user) = match futures::try_join!(
+                async {
+                    client
+                        .api()
+                        .client_bootstrap()
+                        .await
+                        .map(|resp| resp.into_inner())
+                        .map_err(|err| err.to_string())
+                },
+                async { client.current_user().await.map_err(|err| err.to_string()) },
+            ) {
+                Ok(pair) => pair,
                 Err(error) => {
                     controller
                         .mark_profile_signed_out(&name, Some(format!("Bootstrap failed: {error}")));
@@ -535,7 +556,7 @@ impl HostController {
                 }
             };
 
-            controller.mount_root(&name, client, meta, bundle);
+            controller.mount_root(&name, client, current_user, meta, bundle);
         });
     }
 
@@ -543,6 +564,7 @@ impl HostController {
         self: &Arc<Self>,
         surface_id: &str,
         client: &CanopyClient,
+        current_user: &UserProfileWire,
         meta: &MountedPluginMeta,
         bundle: Bundle,
         theme: HostThemePreset,
@@ -558,6 +580,7 @@ impl HostController {
             &host_channel,
             meta,
             theme,
+            current_user,
             client.clone(),
             self.runtime.clone(),
             registrar,
@@ -581,6 +604,7 @@ impl HostController {
         self: &Arc<Self>,
         name: &ProfileName,
         client: CanopyClient,
+        current_user: api_types::UserProfile,
         meta: MountedPluginMeta,
         bundle: Bundle,
     ) -> Option<String> {
@@ -592,9 +616,25 @@ impl HostController {
         }
 
         let theme = core.theme_id.preset();
-        let payload = self.prepare_surface(&surface_id, &client, &meta, bundle, theme);
+        let current_user_wire = user_profile_to_wire(current_user.clone());
 
-        if core.install_root_surface(name, client, meta, surface_id.clone(), payload) {
+        let payload = self.prepare_surface(
+            &surface_id,
+            &client,
+            &current_user_wire,
+            &meta,
+            bundle,
+            theme,
+        );
+
+        if core.install_root_surface(
+            name,
+            client,
+            current_user,
+            meta,
+            surface_id.clone(),
+            payload,
+        ) {
             self.push_shell_state(&core);
             Some(surface_id)
         } else {
@@ -620,7 +660,22 @@ impl HostController {
 
         let mut core = self.core.lock();
         let theme = core.theme_id.preset();
-        let payload = self.prepare_surface(&surface_id, &client, &meta, bundle, theme);
+
+        let current_user = core
+            .sessions
+            .get(&profile)
+            .and_then(ProfileSession::connected)
+            .map(|connected| connected.current_user.clone())
+            .ok_or_else(|| "profile is not connected".to_owned())?;
+
+        let payload = self.prepare_surface(
+            &surface_id,
+            &client,
+            &current_user,
+            &meta,
+            bundle,
+            theme,
+        );
 
         core.install_child_surface(
             &profile,
@@ -650,7 +705,7 @@ mod tests {
     use nsh_engine::Bundle;
 
     use super::*;
-    use crate::ShellMode;
+    use crate::{ShellMode, ShellProfileStatus};
     use canopy_client::{
         api::MockCanopyApi,
         services::{
@@ -767,6 +822,7 @@ mod tests {
             Arc::new(files),
             Some(Arc::new(MockTokenProvider::new())),
             Arc::new(events),
+            Arc::new(canopy_client::services::users::MockUserProfileCache::new()),
         );
 
         let root_meta = MountedPluginMeta {
@@ -775,10 +831,21 @@ mod tests {
             version: PluginVersion::try_from("1.0.0".to_owned()).unwrap(),
         };
 
+        let current_user = api_types::UserProfile {
+            user_id: uuid::Uuid::new_v4(),
+            kind: api_types::UserKind::Human,
+            role: api_types::UserRole::Owner,
+            status: api_types::UserStatus::Active,
+            display_name: "Test User".to_owned(),
+            email: Some("test@example.com".to_owned()),
+            description: None,
+        };
+
         let root_key = controller
             .mount_root(
                 &work_name,
                 client,
+                current_user,
                 root_meta,
                 Bundle::source("export default () => null;".to_owned()),
             )

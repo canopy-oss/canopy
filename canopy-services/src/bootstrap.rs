@@ -7,11 +7,10 @@ use canopy_server_repositories::{
 };
 use futures::future::OptionFuture;
 
-use crate::{rpc::PluginDescription, tenant::TenantInfo, user::UserProfile};
+use crate::{rpc::PluginDescription, tenant::TenantInfo};
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ClientBootstrap {
-    pub user_profile: UserProfile,
     pub tenant_info: TenantInfo,
     pub root_plugin: PluginDescription,
 }
@@ -79,7 +78,7 @@ impl BootstrapService {
             .await?
             .ok_or(BootstrapServiceError::TenantNotFound)?;
 
-        let user = self
+        let _user = self
             .user_repository
             .get(tenant_id, user_id)
             .await?
@@ -97,7 +96,6 @@ impl BootstrapService {
         .ok_or(BootstrapServiceError::TenantMissingSetup)?;
 
         Ok(ClientBootstrap {
-            user_profile: user.into(),
             tenant_info: tenant.into(),
             root_plugin,
         })

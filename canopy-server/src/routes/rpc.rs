@@ -1,8 +1,8 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, num::NonZeroU16, sync::Arc};
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -11,8 +11,11 @@ use canopy_protocol::{
     PluginInstanceId,
     rpc::{PluginStatus, RpcRequest},
 };
-use canopy_services::rpc::{PluginService, PluginServiceError};
-use serde::Serialize;
+use canopy_services::rpc::{
+    InstanceUserCursor, InstanceUserProfilePage, InstanceUserQuery, PluginService,
+    PluginServiceError, UserKind,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{Number as SerdeNumber, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -23,6 +26,7 @@ use super::{
         idempotency::RequiredIdempotencyKey,
         session::{ApiPrincipal, ApiRead, ApiWrite},
     },
+    user::UserProfile,
 };
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -248,13 +252,129 @@ enum RpcResponse {
     Error { error: PluginStatus },
 }
 
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+struct InstanceUserCursorResponse {
+    display_name: String,
+    id: Uuid,
+}
+
+impl From<InstanceUserCursor> for InstanceUserCursorResponse {
+    fn from(value: InstanceUserCursor) -> Self {
+        Self {
+            display_name: value.display_name,
+            id: value.id.into(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+struct InstanceUserPageResponse {
+    users: Vec<UserProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    next: Option<InstanceUserCursorResponse>,
+}
+
+impl From<InstanceUserProfilePage> for InstanceUserPageResponse {
+    fn from(value: InstanceUserProfilePage) -> Self {
+        Self {
+            users: value.users.into_iter().map(Into::into).collect(),
+            next: value.next.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ListInstanceUsersParams {
+    /// Case-insensitive substring filter matching display name or email.
+    q: Option<String>,
+    /// Comma-separated account kinds to include (`human`, `service_account`, `agent`).
+    kinds: Option<String>,
+    /// Whether to include inactive accounts in results.
+    include_inactive: Option<bool>,
+    /// Cursor display name from the previous page.
+    after_display_name: Option<String>,
+    /// Cursor user ID from the previous page.
+    after_id: Option<Uuid>,
+    /// Maximum number of users to return (default 50).
+    limit: Option<u16>,
+}
+
+const DEFAULT_USER_PAGE_LIMIT: u16 = 50;
+
+fn parse_user_kinds(raw: Option<String>) -> Result<Vec<UserKind>, ApiError> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+
+    let mut kinds = Vec::new();
+
+    for segment in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let kind = match segment {
+            "human" => UserKind::Human,
+            "service_account" => UserKind::ServiceAccount,
+            "agent" => UserKind::Agent,
+            _ => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid user kind filter",
+                ));
+            }
+        };
+
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+
+    Ok(kinds)
+}
+
+impl TryFrom<ListInstanceUsersParams> for InstanceUserQuery {
+    type Error = ApiError;
+
+    fn try_from(params: ListInstanceUsersParams) -> Result<Self, Self::Error> {
+        let kinds = parse_user_kinds(params.kinds)?;
+
+        let after = match (params.after_display_name, params.after_id) {
+            (Some(display_name), Some(id)) => Some(InstanceUserCursor {
+                display_name,
+                id: id.into(),
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "Both after_display_name and after_id are required for pagination",
+                ));
+            }
+        };
+
+        let limit = NonZeroU16::new(params.limit.unwrap_or(DEFAULT_USER_PAGE_LIMIT))
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "limit must be positive"))?;
+
+        Ok(Self {
+            query: params.q,
+            kinds,
+            include_inactive: params.include_inactive.unwrap_or(false),
+            after,
+            limit,
+        })
+    }
+}
+
 /// Registers the authenticated plugin RPC endpoints.
 pub fn router<S>() -> OpenApiRouter<S>
 where
     S: Clone + Send + Sync + 'static,
     Arc<PluginService>: axum::extract::FromRef<S>,
 {
-    super::no_store(OpenApiRouter::default().routes(routes!(handle_describe, handle_rpc)))
+    super::no_store(
+        OpenApiRouter::default()
+            .routes(routes!(handle_describe, handle_rpc))
+            .routes(routes!(handle_list_instance_users)),
+    )
 }
 
 /// Describe a plugin instance and its RPC API manifest.
@@ -330,6 +450,53 @@ async fn handle_rpc(
     }
 }
 
+/// List or search users with access to a plugin instance.
+#[utoipa::path(
+    get,
+    path = "/api/rpc/{instance_id}/users",
+    tag = "plugins",
+    operation_id = "list_instance_users",
+    params(
+        ("instance_id" = Uuid, Path, description = "Plugin instance identifier"),
+        ListInstanceUsersParams
+    ),
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 200, description = "Page of instance-accessible users", body = InstanceUserPageResponse),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Insufficient scope", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+async fn handle_list_instance_users(
+    principal: ApiPrincipal<ApiRead>,
+    State(service): State<Arc<PluginService>>,
+    WithRejection(Path(instance_id), _): WithRejection<Path<PluginInstanceId>, ApiError>,
+    WithRejection(Query(params), _): WithRejection<Query<ListInstanceUsersParams>, ApiError>,
+) -> Result<Json<InstanceUserPageResponse>, ApiError> {
+    let query = InstanceUserQuery::try_from(params)?;
+
+    let page = service
+        .list_instance_users(&principal, instance_id, query)
+        .await
+        .map_err(|error| match error {
+            PluginServiceError::PluginInstanceNotFound => {
+                ApiError::new(StatusCode::BAD_REQUEST, "Plugin instance not found")
+            }
+            PluginServiceError::InvalidRequest(_) => {
+                ApiError::new(StatusCode::BAD_REQUEST, "Invalid request")
+            }
+            other => {
+                tracing::error!(%other, "failed to list instance users");
+
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+            }
+        })?;
+
+    Ok(Json(page.into()))
+}
+
 struct RpcHttpError(PluginServiceError);
 
 impl From<PluginServiceError> for RpcHttpError {
@@ -346,6 +513,9 @@ impl IntoResponse for RpcHttpError {
             }
             PluginServiceError::PluginInstanceNotFound => {
                 ApiError::new(StatusCode::BAD_REQUEST, "Plugin instance not found").into_response()
+            }
+            PluginServiceError::InvalidRequest(_) => {
+                ApiError::new(StatusCode::BAD_REQUEST, "Invalid request").into_response()
             }
             PluginServiceError::MissingServerModule => {
                 ApiError::new(StatusCode::BAD_REQUEST, "Plugin has no server module")

@@ -8,7 +8,7 @@ use canopy_server_repositories::{
     idempotency::{IdempotencyResponse, IdempotencyScope},
     plugin::*,
     tenant::TenantId,
-    users::{User, UserId, UserRepositoryError},
+    users::{User, UserId, UserPage, UserQuery, UserRepositoryError},
 };
 use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
@@ -17,6 +17,16 @@ use crate::{connection::begin_transaction, error::plugin_error};
 mod queries;
 
 const DEFAULT_MAX_PAGE_SIZE: NonZeroU16 = NonZeroU16::new(100).unwrap();
+
+fn map_user_error(error: UserRepositoryError) -> PluginRepositoryError {
+    match error {
+        UserRepositoryError::NotFound => PluginRepositoryError::NotFound,
+        UserRepositoryError::TransactionConflict => PluginRepositoryError::TransactionConflict,
+        UserRepositoryError::InvalidRequest(error) => PluginRepositoryError::InvalidRequest(error),
+        UserRepositoryError::EngineError(error) => PluginRepositoryError::EngineError(error),
+        other => PluginRepositoryError::EngineError(other.into()),
+    }
+}
 
 pub struct SeaOrmPluginRepository {
     db: DatabaseConnection,
@@ -143,6 +153,14 @@ impl PluginRepository for SeaOrmPluginRepository {
         queries::delete_object(&self.db, tenant_id, instance_id, key).await
     }
 
+    async fn effective_policy(
+        &self,
+        tenant_id: TenantId,
+        id: PluginInstanceId,
+    ) -> Result<PluginPolicy, PluginRepositoryError> {
+        queries::effective_policy(&self.db, tenant_id, id).await
+    }
+
     async fn begin_transaction(
         &self,
         tenant_id: TenantId,
@@ -188,16 +206,13 @@ impl PluginRepositoryTransaction for SeaOrmPluginTransaction {
     async fn get_user(&mut self, user_id: UserId) -> Result<Option<User>, PluginRepositoryError> {
         crate::user::queries::get(&self.tx, self.tenant_id, user_id)
             .await
-            .map_err(|error| match error {
-                UserRepositoryError::NotFound => PluginRepositoryError::NotFound,
-                UserRepositoryError::TransactionConflict => {
-                    PluginRepositoryError::TransactionConflict
-                }
-                UserRepositoryError::EngineError(error) => {
-                    PluginRepositoryError::EngineError(error)
-                }
-                other => PluginRepositoryError::EngineError(other.into()),
-            })
+            .map_err(map_user_error)
+    }
+
+    async fn query_users(&mut self, query: UserQuery) -> Result<UserPage, PluginRepositoryError> {
+        crate::user::queries::query(&self.tx, self.tenant_id, query, self.max_page_size)
+            .await
+            .map_err(map_user_error)
     }
 
     async fn effective_policy(

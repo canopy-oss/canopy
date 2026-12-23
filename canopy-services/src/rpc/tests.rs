@@ -97,6 +97,7 @@ async fn describe_instance_caches_manifest_from_executor() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(MockIdempotencyRepository::new()),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -147,6 +148,7 @@ async fn describe_instance_rejects_unauthorized_caller() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(MockIdempotencyRepository::new()),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -254,6 +256,7 @@ async fn execute_rpc_resolves_inherited_events_commits_and_publishes() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -339,6 +342,7 @@ async fn execute_rpc_rolls_back_and_skips_events_on_plugin_error() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -423,6 +427,7 @@ async fn execute_rpc_rejects_oversized_plugin_error_details_as_plugin_fault() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -463,6 +468,7 @@ async fn execute_rpc_rejects_oversized_payload_before_authorization() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(MockIdempotencyRepository::new()),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -562,6 +568,7 @@ async fn execute_rpc_does_not_publish_events_when_commit_fails() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -642,6 +649,7 @@ async fn execute_rpc_rejects_oversized_executor_response_and_rolls_back() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -735,6 +743,7 @@ async fn execute_rpc_enqueues_event_tasks_inside_transaction_before_commit() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -817,6 +826,7 @@ async fn execute_rpc_replays_cached_ok_without_executing_or_emitting_events() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -897,6 +907,7 @@ async fn execute_rpc_replays_cached_plugin_error_without_executing() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -983,6 +994,7 @@ async fn execute_rpc_returns_conflict_when_idempotency_key_is_in_flight() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,
@@ -1058,6 +1070,7 @@ async fn execute_rpc_returns_key_mismatch_for_different_payload() {
     let service = PluginService::new(
         plugins.clone(),
         Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
         None,

@@ -280,6 +280,7 @@ impl AppState {
         let rpc = Arc::new(PluginRpcService::new(
             plugin_repository.clone(),
             idempotency_repository.clone(),
+            user_repository.clone(),
             authorization.clone(),
             plugin_executor,
             task_wakeup.clone(),

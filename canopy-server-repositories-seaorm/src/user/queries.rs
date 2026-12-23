@@ -1,16 +1,18 @@
+use std::num::NonZeroU16;
+
 use canopy_server_repositories::{
     tenant::TenantId,
     users::{
         AgentDetails, AgentTransportConfig, HumanDetails, NewUser, OIDCInfo, ServiceAccountDetails,
-        User, UserDetails, UserDetailsPatch, UserId, UserIdentity, UserKind, UserPatch,
-        UserRepositoryError as Error, UserRole, UserStatus,
+        User, UserDetails, UserDetailsPatch, UserId, UserIdentity, UserKind, UserPage, UserPatch,
+        UserQuery, UserRepositoryError as Error, UserRole, UserStatus,
     },
 };
 use chrono::Utc;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter, QueryOrder, Set,
-    UpdateMany,
-    sea_query::{Expr, ExprTrait},
+    ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter,
+    QueryOrder, QuerySelect, QueryTrait, Set, UpdateMany,
+    sea_query::{Expr, ExprTrait, Func, LikeExpr},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -18,6 +20,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         user::{ActiveModel, Column, Entity, Kind, Model, Role, Status},
+        user_group_member,
         user_identity as identity,
     },
     error::user_error,
@@ -300,6 +303,157 @@ pub(super) async fn list(
         .map(TryInto::try_into)
         .collect::<anyhow::Result<Vec<_>>>()
         .map_err(Error::EngineError)
+}
+
+fn escape_like(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            other => escaped.push(other),
+        }
+    }
+
+    escaped
+}
+
+pub(crate) async fn query(
+    db: &impl ConnectionTrait,
+    tenant_id: TenantId,
+    request: UserQuery,
+    max_page_size: NonZeroU16,
+) -> Result<UserPage, Error> {
+    if request.limit > max_page_size {
+        return Err(Error::InvalidRequest(anyhow::anyhow!(
+            "page limit {} exceeds configured maximum of {}",
+            request.limit,
+            max_page_size,
+        )));
+    }
+
+    if let Some(ids) = &request.ids {
+        if ids.len() > usize::from(max_page_size.get()) {
+            return Err(Error::InvalidRequest(anyhow::anyhow!(
+                "requested {} users which exceeds configured maximum of {}",
+                ids.len(),
+                max_page_size,
+            )));
+        }
+
+        if ids.is_empty() {
+            return Ok(UserPage {
+                users: Vec::new(),
+                next: None,
+            });
+        }
+    }
+
+    let tenant = Uuid::from(tenant_id);
+    let limit = request.limit.get();
+
+    let mut select = Entity::find().filter(Column::TenantId.eq(tenant));
+
+    if let Some(ids) = request.ids {
+        let uuids: Vec<Uuid> = ids.into_iter().map(Uuid::from).collect();
+        select = select.filter(Column::Id.is_in(uuids));
+    }
+
+    if let Some(membership) = request.membership {
+        if membership.users.is_empty() && membership.groups.is_empty() {
+            return Ok(UserPage {
+                users: Vec::new(),
+                next: None,
+            });
+        }
+
+        let mut cond = Condition::any();
+
+        if !membership.users.is_empty() {
+            let member_ids: Vec<Uuid> = membership.users.into_iter().map(Uuid::from).collect();
+            cond = cond.add(Column::Id.is_in(member_ids));
+        }
+
+        if !membership.groups.is_empty() {
+            let group_ids: Vec<Uuid> = membership.groups.into_iter().map(Uuid::from).collect();
+
+            let via_groups = user_group_member::Entity::find()
+                .select_only()
+                .column(user_group_member::Column::UserId)
+                .filter(user_group_member::Column::TenantId.eq(tenant))
+                .filter(user_group_member::Column::GroupId.is_in(group_ids))
+                .into_query();
+
+            cond = cond.add(Column::Id.in_subquery(via_groups));
+        }
+
+        select = select.filter(cond);
+    }
+
+    if !request.include_inactive {
+        select = select.filter(Column::Status.eq(Status::Active));
+    }
+
+    if !request.kinds.is_empty() {
+        let kinds: Vec<Kind> = request.kinds.into_iter().map(Into::into).collect();
+        select = select.filter(Column::Kind.is_in(kinds));
+    }
+
+    if let Some(raw) = request.search {
+        let trimmed = raw.trim();
+
+        if !trimmed.is_empty() {
+            let pattern = format!("%{}%", escape_like(&trimmed.to_lowercase()));
+
+            select = select.filter(
+                Condition::any()
+                    .add(
+                        Expr::expr(Func::lower(Expr::col(Column::DisplayName)))
+                            .like(LikeExpr::new(pattern.clone()).escape('\\')),
+                    )
+                    .add(
+                        Expr::expr(Func::lower(Expr::col(Column::Email)))
+                            .like(LikeExpr::new(pattern).escape('\\')),
+                    ),
+            );
+        }
+    }
+
+    if let Some(cursor) = request.after {
+        let same_name = Condition::all()
+            .add(Column::DisplayName.eq(cursor.display_name.clone()))
+            .add(Column::Id.gt(Uuid::from(cursor.id)));
+
+        select = select.filter(
+            Condition::any()
+                .add(Column::DisplayName.gt(cursor.display_name))
+                .add(same_name),
+        );
+    }
+
+    let mut rows = select
+        .order_by_asc(Column::DisplayName)
+        .order_by_asc(Column::Id)
+        .limit(u64::from(limit) + 1)
+        .all(db)
+        .await
+        .map_err(user_error)?;
+
+    let has_more = rows.len() > usize::from(limit);
+    rows.truncate(usize::from(limit));
+
+    let users = rows
+        .into_iter()
+        .map(TryInto::try_into)
+        .collect::<anyhow::Result<Vec<User>>>()
+        .map_err(Error::EngineError)?;
+
+    let next = users.last().filter(|_| has_more).map(Into::into);
+
+    Ok(UserPage { users, next })
 }
 
 pub(super) async fn update(

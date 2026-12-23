@@ -101,6 +101,9 @@ impl From<PluginServiceError> for McpToolError {
             PluginServiceError::PluginInstanceNotFound => {
                 Self::tool(RpcCode::NotFound, error.to_string())
             }
+            PluginServiceError::InvalidRequest(message) => {
+                Self::tool(RpcCode::InvalidArgument, message)
+            }
             PluginServiceError::MissingServerModule => {
                 Self::tool(RpcCode::Conflict, error.to_string())
             }

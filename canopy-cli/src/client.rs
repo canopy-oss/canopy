@@ -180,7 +180,11 @@ impl CliClient {
         if let (Some(server), Some(token)) = (&server_override, &token_override) {
             let tokens: Arc<dyn TokenProvider> = Arc::new(StaticTokenProvider::new(token.clone()));
 
-            return Ok(Self(CanopyClient::connect(server.clone(), tokens)?));
+            return Ok(Self(CanopyClient::connect(
+                server.clone(),
+                tokens,
+                |api| Arc::new(canopy_client::PassthroughUserCache::new(api)),
+            )?));
         }
 
         let default_name = ProfileName::default();
@@ -206,7 +210,9 @@ impl CliClient {
             )),
         };
 
-        Ok(Self(CanopyClient::connect(server, tokens)?))
+        Ok(Self(CanopyClient::connect(server, tokens, |api| {
+            Arc::new(canopy_client::PassthroughUserCache::new(api))
+        })?))
     }
 }
 

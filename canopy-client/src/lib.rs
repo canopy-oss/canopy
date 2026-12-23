@@ -20,4 +20,8 @@ pub use services::{
     oauth::{AuthorizeOptions, OAuthAuthorizationRequest, OAuthBrowser, OAuthClient, OAuthError},
     plugin_files::{PluginFileClient, PluginFileError},
     profiles::{Profile, ProfileStore, ProfileStoreError},
+    users::{
+        Clock, InMemoryUserCache, InMemoryUserCacheConfig, InstanceUserQuery, PassthroughUserCache,
+        SystemClock, UserProfileCache, UserService,
+    },
 };

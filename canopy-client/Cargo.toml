@@ -17,6 +17,7 @@ axum = { version = "0.8", optional = true }
 canopy-api-client = { path = "../canopy-api-client" }
 canopy-protocol = { path = "../canopy-protocol" }
 futures = "0.3"
+hashlink = "0.11"
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"], optional = true }
 mockall = { version = "0.15", optional = true }
 open = { version = "5", optional = true }
@@ -39,6 +40,7 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = ["c
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 backon = { version = "1", default-features = false, features = ["gloo-timers-sleep"] }
 gloo-net = { version = "0.6", default-features = false, features = ["websocket"] }
+js-sys = "0.3"
 uuid = { version = "1", features = ["v4", "js"] }
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Storage"] }

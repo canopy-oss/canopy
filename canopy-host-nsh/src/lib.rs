@@ -19,7 +19,10 @@ pub use channel::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use controller::{HostController, PreparedSurface};
-pub use core::{ConsentPrompt, HostCore, MountedPluginMeta, ProfileSession, SurfaceEntry};
+pub use core::{
+    ConnectedProfile, ConsentPrompt, HostCore, MountedPluginMeta, ProfileSession,
+    ProfileSessionState, SurfaceEntry,
+};
 pub use shell_state::{ShellMode, ShellProfileStatus, ShellProfileSummary, ShellState};
 pub use theme::{HOST_THEMES, HostThemePreset, ThemeId, UnknownThemeError};
 

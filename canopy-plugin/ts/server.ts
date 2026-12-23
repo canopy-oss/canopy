@@ -25,6 +25,13 @@ import {
   type RangeFilterWire,
   type RpcCodeValue,
   type StoredObjectWire,
+  type UserCursorWire,
+  type UserKindWire,
+  type UserPageWire,
+  type UserProfileWire,
+  type UserQueryRequest,
+  type UserRoleWire,
+  type UserStatusWire,
 } from "./generated";
 
 export {
@@ -46,6 +53,13 @@ export {
   type QueryDirection,
   type RangeFilterWire as RangeFilter,
   type RpcCodeValue,
+  type UserCursorWire as UserCursor,
+  type UserKindWire as UserKind,
+  type UserPageWire as UserPage,
+  type UserProfileWire as UserProfile,
+  type UserQueryRequest as UserQuery,
+  type UserRoleWire as UserRole,
+  type UserStatusWire as UserStatus,
 };
 
 // Minimal Reflect.metadata shim so `emitDecoratorMetadata` works in QuickJS with zero dependencies.
@@ -443,6 +457,9 @@ export interface CanopyRuntime {
     policy: AccessPolicyWire,
   ): Promise<PluginInstanceRecord>;
   createAgentSession(session: NewAgentSessionRequest): Promise<string>;
+  getUser(id: string): Promise<UserProfileWire | null>;
+  getUsers(ids: string[]): Promise<UserProfileWire[]>;
+  listUsers(query?: UserQueryRequest): Promise<UserPageWire>;
 }
 
 export interface RpcContext<Config = Record<string, unknown>> {

@@ -179,6 +179,9 @@ impl From<UserServiceError> for TenantServiceError {
             UserServiceError::NotFound => Self::NotFound,
             UserServiceError::InactiveUser => Self::InactiveServiceAccount,
             UserServiceError::SessionRequired => Self::Forbidden,
+            UserServiceError::BatchTooLarge => {
+                Self::Internal(anyhow::anyhow!("unexpected user batch error"))
+            }
             UserServiceError::Internal(error) => Self::Internal(error),
         }
     }

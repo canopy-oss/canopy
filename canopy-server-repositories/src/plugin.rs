@@ -90,7 +90,7 @@ use crate::{
     acp_session::{AcpSession, NewAcpSession, NewAcpSessionSubscription},
     idempotency::{IdempotencyResponse, IdempotencyScope},
     tenant::TenantId,
-    users::{User, UserId},
+    users::{User, UserId, UserPage, UserQuery},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +204,13 @@ pub trait PluginRepository: Send + Sync {
         key: CompositeKey,
     ) -> Result<Option<Object>, PluginRepositoryError>;
 
+    /// Returns the resolved explicit access policy for `id`, walking inherited ancestors.
+    async fn effective_policy(
+        &self,
+        tenant_id: TenantId,
+        id: PluginInstanceId,
+    ) -> Result<PluginPolicy, PluginRepositoryError>;
+
     async fn begin_transaction(
         &self,
         tenant_id: TenantId,
@@ -232,6 +239,9 @@ pub trait PluginRepositoryTransaction: Send {
 
     /// Fetches a user within the transaction's tenant.
     async fn get_user(&mut self, user_id: UserId) -> Result<Option<User>, PluginRepositoryError>;
+
+    /// Queries users within the transaction's tenant using generic filters.
+    async fn query_users(&mut self, query: UserQuery) -> Result<UserPage, PluginRepositoryError>;
 
     /// Returns the resolved explicit access policy for `id`, walking inherited ancestors.
     async fn effective_policy(

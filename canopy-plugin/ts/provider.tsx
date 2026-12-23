@@ -1,11 +1,24 @@
-import { cleanup, context, host, setTheme, signal, type Accessor, type JSX } from "nsh";
+import {
+  cleanup,
+  context,
+  effect,
+  host,
+  setTheme,
+  signal,
+  type Accessor,
+  type JSX,
+} from "nsh";
 import {
   HOST_CHANNELS,
   type CanopyHostParams,
   type CanopyTheme,
+  type GetUsersResponse,
   type HostLinkStatePayload,
   type HostLinkStateWire,
   type PluginEventPayload,
+  type UserPageWire,
+  type UserProfileWire,
+  type UserQueryRequest,
 } from "./generated";
 
 /** Maps every public method on a `CanopyPlugin` subclass to an async RPC call. */
@@ -37,14 +50,26 @@ export interface CanopyHook<S> {
   readonly rpc: ServiceClient<S>;
   readonly linkState: Accessor<HostLinkStateWire>;
   readonly theme: Accessor<CanopyTheme | null>;
+  readonly currentUser: Accessor<UserProfileWire | null>;
   onEvent(handler: ((event: ServiceEvent<S>) => void) | ServiceEventHandlers<S>): () => void;
+  getUsers(ids: readonly string[]): Promise<Record<string, UserProfileWire>>;
+  listUsers(query?: UserQueryRequest): Promise<UserPageWire>;
+  useUser(
+    id: Accessor<string | null | undefined> | string | null | undefined,
+  ): Accessor<UserProfileWire | null>;
+  useUsers(
+    ids: Accessor<readonly string[]> | readonly string[],
+  ): Accessor<Record<string, UserProfileWire>>;
 }
 
 interface CanopyContextValue {
   readonly linkState: Accessor<HostLinkStateWire>;
   readonly theme: Accessor<CanopyTheme | null>;
+  readonly currentUser: Accessor<UserProfileWire | null>;
   call(fn: string, args: unknown[]): Promise<unknown>;
   subscribe(handler: (event: PluginEventPayload) => void): () => void;
+  getUsers(ids: readonly string[]): Promise<Record<string, UserProfileWire>>;
+  listUsers(query?: UserQueryRequest): Promise<UserPageWire>;
 }
 
 const CanopyContext = context<CanopyContextValue | null>(null);
@@ -86,12 +111,39 @@ export interface CanopyProviderProps {
   children?: JSX.Element;
 }
 
-/** Provides Canopy host RPC, link state, theme synchronization, and live events to child components. */
+/** Provides Canopy host RPC, link state, theme synchronization, user directory, and live events to child components. */
 export function CanopyProvider(props: CanopyProviderProps): JSX.Element {
   const params = (host.params ?? {}) as CanopyHostParams;
   const linkState = signal<HostLinkStateWire>(initialLinkState(params));
   const theme = signal<CanopyTheme | null>(params.theme ?? null);
+  const currentUser = signal<UserProfileWire | null>(params.currentUser ?? null);
   const listeners = new Set<(event: PluginEventPayload) => void>();
+
+  const getUsers = async (ids: readonly string[]): Promise<Record<string, UserProfileWire>> => {
+    const unique = Array.from(new Set(ids.filter((id) => id.length > 0)));
+
+    if (unique.length === 0) {
+      return {};
+    }
+
+    const response = (await host.call(HOST_CHANNELS.getUsers, {
+      ids: unique,
+    })) as GetUsersResponse;
+
+    const map: Record<string, UserProfileWire> = {};
+
+    if (response?.users) {
+      for (const user of response.users) {
+        map[user.id] = user;
+      }
+    }
+
+    return map;
+  };
+
+  const listUsers = async (query?: UserQueryRequest): Promise<UserPageWire> => {
+    return (await host.call(HOST_CHANNELS.listUsers, query ?? {})) as UserPageWire;
+  };
 
   if (params.theme) {
     applyHostTheme(params.theme);
@@ -130,6 +182,7 @@ export function CanopyProvider(props: CanopyProviderProps): JSX.Element {
   const value: CanopyContextValue = {
     linkState,
     theme,
+    currentUser,
     call: (fn, args) =>
       host.call(HOST_CHANNELS.rpc, {
         function: fn,
@@ -142,12 +195,14 @@ export function CanopyProvider(props: CanopyProviderProps): JSX.Element {
         listeners.delete(handler);
       };
     },
+    getUsers,
+    listUsers,
   };
 
   return <CanopyContext.Provider value={value}>{props.children}</CanopyContext.Provider>;
 }
 
-/** Returns typed RPC, link state, theme, and auto-cleaned event subscription helpers from `<CanopyProvider>`. */
+/** Returns typed RPC, link state, theme, user directory, and auto-cleaned event helpers from `<CanopyProvider>`. */
 export function useCanopy<S = unknown>(): CanopyHook<S> {
   const ctx = CanopyContext();
 
@@ -176,10 +231,79 @@ export function useCanopy<S = unknown>(): CanopyHook<S> {
     return unsubscribe;
   };
 
+  const useUser = (
+    idOrAccessor: Accessor<string | null | undefined> | string | null | undefined,
+  ): Accessor<UserProfileWire | null> => {
+    const resolved = signal<UserProfileWire | null>(null);
+
+    effect(() => {
+      const id = typeof idOrAccessor === "function" ? idOrAccessor() : idOrAccessor;
+
+      if (!id) {
+        resolved.set(null);
+        return;
+      }
+
+      let active = true;
+
+      cleanup(() => {
+        active = false;
+      });
+
+      void ctx
+        .getUsers([id])
+        .then((users) => {
+          if (active) {
+            resolved.set(users[id] ?? null);
+          }
+        })
+        .catch(() => {});
+    });
+
+    return resolved;
+  };
+
+  const useUsers = (
+    idsOrAccessor: Accessor<readonly string[]> | readonly string[],
+  ): Accessor<Record<string, UserProfileWire>> => {
+    const resolved = signal<Record<string, UserProfileWire>>({});
+
+    effect(() => {
+      const ids = typeof idsOrAccessor === "function" ? idsOrAccessor() : idsOrAccessor;
+
+      if (ids.length === 0) {
+        resolved.set({});
+        return;
+      }
+
+      let active = true;
+
+      cleanup(() => {
+        active = false;
+      });
+
+      void ctx
+        .getUsers(ids)
+        .then((users) => {
+          if (active) {
+            resolved.set(users);
+          }
+        })
+        .catch(() => {});
+    });
+
+    return resolved;
+  };
+
   return {
     rpc,
     linkState: ctx.linkState,
     theme: ctx.theme,
+    currentUser: ctx.currentUser,
     onEvent,
+    getUsers: ctx.getUsers,
+    listUsers: ctx.listUsers,
+    useUser,
+    useUsers,
   };
 }

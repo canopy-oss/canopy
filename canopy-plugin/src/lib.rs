@@ -4,3 +4,4 @@
 pub mod codegen;
 pub mod host;
 pub mod server;
+pub mod user;

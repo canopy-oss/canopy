@@ -65,6 +65,7 @@ fn app_with_idempotency(
     let rpc = PluginService::new(
         plugins,
         Arc::new(idempotency),
+        users,
         authz,
         Arc::new(executor),
         None,
@@ -707,4 +708,127 @@ async fn rpc_maps_idempotency_conflict_and_payload_mismatch() {
     .await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn instance_user_batch_and_list_endpoints_return_sanitized_profiles() {
+    use canopy_protocol::PluginPolicy;
+    use canopy_server_repositories::users::{
+        HumanDetails, MockUserRepository, User, UserDetails, UserPage, UserRole, UserStatus,
+    };
+
+    let instance_id = Uuid::new_v4();
+    let human_id = canopy_protocol::UserId::from(Uuid::new_v4());
+    let now = chrono::Utc::now();
+
+    let human = User {
+        id: human_id,
+        display_name: "Alice".to_owned(),
+        status: UserStatus::Active,
+        role: UserRole::Owner,
+        revision: 1,
+        details: UserDetails::Human(HumanDetails {
+            email: "alice@example.com".to_owned(),
+            email_verified: true,
+            avatar_url: Some("https://example.com/avatar.png".to_owned()),
+        }),
+        created_at: now,
+    };
+
+    let mut plugins = MockPluginRepository::new();
+
+    plugins.expect_access_path().returning(|_, _, id| {
+        Ok(vec![InstanceAccess {
+            id,
+            mode: AccessMode::Public,
+            member: false,
+        }])
+    });
+
+    plugins.expect_get_instance().returning(move |_, id| {
+        Ok(Some(canopy_server_repositories::plugin::PluginInstance {
+            id,
+            identity: canopy_protocol::PluginIdentity::new(
+                canopy_protocol::PluginName::new("canopy/chat").unwrap(),
+                canopy_protocol::PluginVersion::new("1.0.0").unwrap(),
+            ),
+            parent: None,
+            config: Default::default(),
+            metadata: Default::default(),
+            created_at: now,
+            updated_at: now,
+            created_by: USER_ID.into(),
+            updated_by: USER_ID.into(),
+        }))
+    });
+
+    plugins
+        .expect_effective_policy()
+        .times(1)
+        .returning(|_, _| Ok(PluginPolicy::Public));
+
+    let mut users = MockUserRepository::new();
+
+    {
+        let human = human.clone();
+        users
+            .expect_query()
+            .times(1)
+            .withf(|_, query| {
+                query.ids.is_none()
+                    && query.membership.is_none()
+                    && query.search.as_deref() == Some("ali")
+                    && query.kinds == vec![UserKind::Human, UserKind::Agent]
+                    && query.limit.get() == 25
+            })
+            .returning(move |_, _| {
+                Ok(UserPage {
+                    users: vec![human.clone()],
+                    next: None,
+                })
+            });
+    }
+
+    let plugins = Arc::new(plugins);
+    let users = Arc::new(users);
+
+    let authz = Arc::new(canopy_services::authz::AuthorizationService::new(
+        users.clone(),
+        Arc::new(canopy_server_repositories::tenant::MockTenantRepository::new()),
+        plugins.clone(),
+    ));
+
+    let rpc = PluginService::new(
+        plugins,
+        Arc::new(MockIdempotencyRepository::new()),
+        users,
+        authz,
+        Arc::new(MockPluginExecutor::new()),
+        None,
+        PluginServiceConfig::default(),
+    );
+
+    let router = axum::Router::from(router().with_state(Arc::new(rpc))).layer(Extension(verifier()));
+
+    let list_req = Request::builder()
+        .method("GET")
+        .uri(format!(
+            "/api/rpc/{instance_id}/users?q=ali&kinds=human,agent&limit=25"
+        ))
+        .header(header::COOKIE, token(USER_ID))
+        .body(Body::empty())
+        .unwrap();
+
+    let list_resp = router.oneshot(list_req).await.unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+
+    let list_body: Value = serde_json::from_slice(
+        &list_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+
+    assert_eq!(list_body["users"].as_array().unwrap().len(), 1);
+    assert_eq!(list_body["users"][0]["display_name"], json!("Alice"));
+    assert_eq!(list_body["users"][0]["email"], json!("alice@example.com"));
+    assert!(list_body["users"][0].get("avatar_url").is_none());
 }

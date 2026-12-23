@@ -102,11 +102,6 @@ async fn bootstrap_uses_the_signed_in_tenant() {
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let bootstrap: types::ClientBootstrap = serde_json::from_slice(&body).unwrap();
 
-    assert_eq!(bootstrap.user_profile.display_name, "Alice Example");
-    assert!(bootstrap.user_profile.avatar_url.is_none());
-
-    assert_eq!(bootstrap.user_profile.role, types::UserRole::Owner);
-
     assert_eq!(bootstrap.tenant_info.slug, "test-tenant");
 
     assert_eq!(

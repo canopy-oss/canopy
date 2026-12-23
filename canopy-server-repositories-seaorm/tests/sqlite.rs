@@ -410,3 +410,303 @@ async fn tasks_queue_fifo_leasing_and_cleanup() {
 
     common::suite::tasks_queue_fifo_leasing_and_cleanup(&db).await;
 }
+
+#[tokio::test]
+async fn user_query_and_effective_policy_support_membership_search_and_pagination() {
+    use std::num::NonZeroU16;
+
+    use canopy_server_repositories::{
+        plugin::{
+            NewPluginInstance, PluginIdentity, PluginName, PluginPolicy, PluginRepository,
+            PluginVersion,
+        },
+        tenant::{AuthConfig, NewTenant, NewUserGroup, TenantRepository},
+        users::{
+            AgentDetails, AgentTransportConfig, HumanDetails, NewUser, ServiceAccountDetails,
+            UserDetails, UserKind, UserMembershipFilter, UserPatch, UserQuery, UserRepository,
+            UserRole, UserStatus,
+        },
+    };
+    use canopy_server_repositories_seaorm::{SeaOrmTenantRepository, SeaOrmUserRepository};
+
+    let db = sqlite_db().await;
+    let tenants = SeaOrmTenantRepository::new(db.clone());
+    let users = SeaOrmUserRepository::new(db.clone());
+    let plugins = SeaOrmPluginRepository::new(db.clone());
+
+    let tenant = tenants
+        .create(NewTenant {
+            slug: "acme".parse().unwrap(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    let alice = users
+        .create(
+            tenant.id,
+            NewUser {
+                display_name: "Alice".to_owned(),
+                role: UserRole::Owner,
+                details: UserDetails::Human(HumanDetails {
+                    email: "alice@example.com".to_owned(),
+                    email_verified: true,
+                    avatar_url: None,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+    let bob = users
+        .create(
+            tenant.id,
+            NewUser {
+                display_name: "Bob".to_owned(),
+                role: UserRole::Member,
+                details: UserDetails::Human(HumanDetails {
+                    email: "bob@example.com".to_owned(),
+                    email_verified: true,
+                    avatar_url: None,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+    let agent = users
+        .create(
+            tenant.id,
+            NewUser {
+                display_name: "Cipher Agent".to_owned(),
+                role: UserRole::Member,
+                details: UserDetails::Agent(AgentDetails {
+                    description: Some("Reviews PRs".to_owned()),
+                    system_prompt: Some("secret prompt".to_owned()),
+                    transport: AgentTransportConfig::AcpStdio {
+                        command: "agent".to_owned(),
+                        args: vec![],
+                        env: vec![("SECRET".to_owned(), "value".to_owned())],
+                        mcp_token_ttl_seconds: None,
+                    },
+                    created_by: Some(alice.id),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+    let svc = users
+        .create(
+            tenant.id,
+            NewUser {
+                display_name: "Deploy Bot".to_owned(),
+                role: UserRole::Member,
+                details: UserDetails::ServiceAccount(ServiceAccountDetails {
+                    description: Some("CI deploys".to_owned()),
+                    created_by: Some(alice.id),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+    let inactive = users
+        .create(
+            tenant.id,
+            NewUser {
+                display_name: "Dormant".to_owned(),
+                role: UserRole::Member,
+                details: UserDetails::Human(HumanDetails {
+                    email: "dormant@example.com".to_owned(),
+                    email_verified: true,
+                    avatar_url: None,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+    users
+        .update(
+            tenant.id,
+            inactive.id,
+            UserPatch {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let group = tenants
+        .create_group(
+            tenant.id,
+            alice.id,
+            NewUserGroup {
+                name: "bots".to_owned(),
+                users: vec![agent.id],
+            },
+        )
+        .await
+        .unwrap();
+
+    let identity = PluginIdentity::new(
+        PluginName::new("canopy/chat").unwrap(),
+        PluginVersion::new("1.0.0").unwrap(),
+    );
+
+    let root = plugins
+        .create_instance(
+            tenant.id,
+            alice.id,
+            NewPluginInstance {
+                plugin: identity.clone(),
+                parent: None,
+                config: Default::default(),
+                metadata: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let restricted = plugins
+        .create_instance(
+            tenant.id,
+            alice.id,
+            NewPluginInstance {
+                plugin: identity.clone(),
+                parent: Some(root.id),
+                config: Default::default(),
+                metadata: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let inherited_child = plugins
+        .create_instance(
+            tenant.id,
+            alice.id,
+            NewPluginInstance {
+                plugin: identity,
+                parent: Some(restricted.id),
+                config: Default::default(),
+                metadata: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut tx = plugins.begin_transaction(tenant.id, alice.id).await.unwrap();
+
+    tx.update_access_policy(
+        restricted.id,
+        PluginPolicy::Membership {
+            users: vec![alice.id, svc.id],
+            groups: vec![group.id],
+        },
+    )
+    .await
+    .unwrap();
+
+    tx.commit().await.unwrap();
+
+    // Public root policy resolves to Public, and generic user query paginates all active users.
+    assert_eq!(
+        plugins.effective_policy(tenant.id, root.id).await.unwrap(),
+        PluginPolicy::Public,
+    );
+
+    let public_page = users
+        .query(
+            tenant.id,
+            UserQuery {
+                ids: None,
+                membership: None,
+                search: None,
+                kinds: vec![],
+                include_inactive: false,
+                after: None,
+                limit: NonZeroU16::new(2).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(public_page.users.len(), 2);
+    assert_eq!(public_page.users[0].display_name, "Alice");
+    assert_eq!(public_page.users[1].display_name, "Bob");
+    assert!(public_page.next.is_some());
+
+    let page_two = users
+        .query(
+            tenant.id,
+            UserQuery {
+                ids: None,
+                membership: None,
+                search: None,
+                kinds: vec![],
+                include_inactive: false,
+                after: public_page.next,
+                limit: NonZeroU16::new(10).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(page_two.users.len(), 2);
+    assert_eq!(page_two.users[0].display_name, "Cipher Agent");
+    assert_eq!(page_two.users[1].display_name, "Deploy Bot");
+    assert!(page_two.next.is_none());
+
+    // Inherited child resolves the restricted ancestor's Membership policy; UserRepository::query applies it generically.
+    let policy = plugins
+        .effective_policy(tenant.id, inherited_child.id)
+        .await
+        .unwrap();
+
+    let membership = match policy {
+        PluginPolicy::Membership { users, groups } => Some(UserMembershipFilter { users, groups }),
+        other => panic!("expected membership policy, got {other:?}"),
+    };
+
+    let scoped = users
+        .query(
+            tenant.id,
+            UserQuery {
+                ids: Some(vec![alice.id, bob.id, agent.id, svc.id]),
+                membership: membership.clone(),
+                search: None,
+                kinds: vec![],
+                include_inactive: true,
+                after: None,
+                limit: NonZeroU16::new(10).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let scoped_ids: Vec<_> = scoped.users.iter().map(|u| u.id).collect();
+    assert_eq!(scoped_ids, vec![alice.id, agent.id, svc.id]);
+
+    // Case-insensitive search matches email as well as display name, and supports kind filter.
+    let by_email = users
+        .query(
+            tenant.id,
+            UserQuery {
+                ids: None,
+                membership,
+                search: Some("ALICE@EXAMPLE".to_owned()),
+                kinds: vec![UserKind::Human],
+                include_inactive: false,
+                after: None,
+                limit: NonZeroU16::new(10).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(by_email.users.len(), 1);
+    assert_eq!(by_email.users[0].id, alice.id);
+}

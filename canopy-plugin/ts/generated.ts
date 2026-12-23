@@ -5,6 +5,8 @@ export const HOST_CHANNELS = {
   rpc: "canopy.rpc",
   mountSurface: "canopy.mountSurface",
   unmountSurface: "canopy.unmountSurface",
+  getUsers: "canopy.users.get",
+  listUsers: "canopy.users.list",
   theme: "canopy.theme",
   event: "canopy.event",
   linkState: "canopy.linkState",
@@ -57,6 +59,20 @@ export type AcpEventSubscriptionWire = { eventName?: string, filter?: Record<str
 
 export type NewAgentSessionRequest = { agentId: string, prompt: string, context?: unknown, subscriptions?: Array<AcpEventSubscriptionWire>, };
 
+export type UserKindWire = "human" | "service_account" | "agent";
+
+export type UserRoleWire = "member" | "admin" | "owner";
+
+export type UserStatusWire = "active" | "inactive";
+
+export type UserProfileWire = { id: string, kind: UserKindWire, role: UserRoleWire, status: UserStatusWire, displayName: string, email?: string, description?: string, };
+
+export type UserCursorWire = { displayName: string, id: string, };
+
+export type UserQueryRequest = { query?: string, kinds?: Array<UserKindWire>, includeInactive?: boolean, after?: UserCursorWire, limit?: number, };
+
+export type UserPageWire = { users: Array<UserProfileWire>, next?: UserCursorWire, };
+
 export type HostLinkStateWire = "connected" | "disconnected";
 
 export type HostLinkStatePayload = { state: HostLinkStateWire, };
@@ -67,13 +83,17 @@ export type CanopyThemeCssVars = { theme: { [key in string]: string }, light: { 
 
 export type CanopyTheme = { name: string, appearance: ThemeAppearance, cssVars: CanopyThemeCssVars, };
 
-export type CanopyHostParams = { theme?: CanopyTheme, linkState?: HostLinkStateWire, };
+export type CanopyHostParams = { theme?: CanopyTheme, linkState?: HostLinkStateWire, currentUser?: UserProfileWire, };
 
 export type MountSurfaceRequest = { instanceId: string, name: string, version: string, };
 
 export type MountSurfaceResponse = { surfaceId: string, };
 
 export type UnmountSurfaceRequest = { surfaceId: string, };
+
+export type GetUsersRequest = { ids: Array<string>, };
+
+export type GetUsersResponse = { users: Array<UserProfileWire>, };
 
 export type RpcCallRequest = { function: string, data?: unknown, };
 

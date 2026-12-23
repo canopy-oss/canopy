@@ -1,3 +1,5 @@
+use std::num::NonZeroU16;
+
 use async_trait::async_trait;
 use canopy_server_repositories::{tenant::TenantId, users::*};
 use chrono::{DateTime, Utc};
@@ -8,13 +10,25 @@ use crate::{connection::begin_transaction, error::user_error};
 mod api_tokens;
 pub(crate) mod queries;
 
+const DEFAULT_MAX_PAGE_SIZE: NonZeroU16 = NonZeroU16::new(100).unwrap();
+
 pub struct SeaOrmUserRepository {
     db: DatabaseConnection,
+    max_page_size: NonZeroU16,
 }
 
 impl SeaOrmUserRepository {
     pub fn new(db: DatabaseConnection) -> Self {
-        Self { db }
+        Self {
+            db,
+            max_page_size: DEFAULT_MAX_PAGE_SIZE,
+        }
+    }
+
+    pub fn with_max_page_size(mut self, max_page_size: NonZeroU16) -> Self {
+        self.max_page_size = max_page_size;
+
+        self
     }
 }
 
@@ -42,6 +56,14 @@ impl UserRepository for SeaOrmUserRepository {
         kind: Option<UserKind>,
     ) -> Result<Vec<User>, UserRepositoryError> {
         queries::list(&self.db, tenant_id, kind).await
+    }
+
+    async fn query(
+        &self,
+        tenant_id: TenantId,
+        query: UserQuery,
+    ) -> Result<UserPage, UserRepositoryError> {
+        queries::query(&self.db, tenant_id, query, self.max_page_size).await
     }
 
     async fn find_by_identity(

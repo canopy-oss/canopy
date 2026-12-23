@@ -5,9 +5,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::user::UserProfileWire;
+
 pub const HOST_CALL_RPC: &str = "canopy.rpc";
 pub const HOST_CALL_MOUNT_SURFACE: &str = "canopy.mountSurface";
 pub const HOST_CALL_UNMOUNT_SURFACE: &str = "canopy.unmountSurface";
+pub const HOST_CALL_GET_USERS: &str = "canopy.users.get";
+pub const HOST_CALL_LIST_USERS: &str = "canopy.users.list";
 pub const HOST_EVENT_THEME: &str = "canopy.theme";
 pub const HOST_EVENT_PLUGIN: &str = "canopy.event";
 pub const HOST_EVENT_LINK_STATE: &str = "canopy.linkState";
@@ -70,6 +74,9 @@ pub struct CanopyHostParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub link_state: Option<HostLinkStateWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub current_user: Option<UserProfileWire>,
 }
 
 /// Request payload for `canopy.mountSurface`.
@@ -117,6 +124,22 @@ pub struct PluginEventPayload {
     pub name: String,
     #[cfg_attr(any(test, feature = "ts"), ts(type = "unknown"))]
     pub payload: Value,
+}
+
+/// Request payload for `canopy.users.get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct GetUsersRequest {
+    pub ids: Vec<String>,
+}
+
+/// Response payload resolved by `canopy.users.get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct GetUsersResponse {
+    pub users: Vec<UserProfileWire>,
 }
 
 /// Standard acknowledgment resolved by host lifecycle calls.
