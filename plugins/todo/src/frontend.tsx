@@ -40,14 +40,25 @@ import type { Todo } from "./service";
 import { formatError, isNotFoundError, TodoList } from "./todo";
 
 function App() {
-  const { rpc, linkState, onEvent } = useCanopy<TodoService>();
+  const { rpc, linkState, onEvent, listUsers, useUsers } = useCanopy<TodoService>();
   const title = signal("");
+  const assigneeSearch = signal("");
   const busy = signal(false);
   const error = signal<string | null>(null);
 
   const tasks = resource(
     () => (linkState() === "connected" ? true : null),
     async () => TodoList.fromItems(await rpc.list()),
+  );
+
+  const assignees = resource(
+    () => (linkState() === "connected" && tasks()?.selected() ? assigneeSearch() : null),
+    async (query) => {
+      const trimmed = query.trim();
+      const page = await listUsers(trimmed ? { query: trimmed, limit: 20 } : { limit: 20 });
+
+      return page.users;
+    },
   );
 
   onEvent((event) => {
@@ -139,10 +150,58 @@ function App() {
     }
   };
 
+  const assignTask = async (todo: Todo, assigneeId: string) => {
+    if (busy() || linkState() !== "connected") {
+      return;
+    }
+
+    busy.set(true);
+    error.set(null);
+
+    try {
+      const updated = await rpc.assign(todo.id, assigneeId);
+      const list = tasks();
+
+      if (list) {
+        tasks.mutate(list.select(updated));
+      }
+    } catch (err: unknown) {
+      error.set(formatError(err));
+    } finally {
+      busy.set(false);
+    }
+  };
+
   const items = () => tasks()?.ordered() ?? [];
   const selected = () => tasks()?.selected() ?? null;
   const completedCount = () => items().filter((item) => item.completed).length;
   const isDisconnected = () => linkState() !== "connected";
+
+  const referencedUserIds = () => {
+    const ids = new Set<string>();
+
+    for (const item of items()) {
+      if (item.created_by) {
+        ids.add(item.created_by);
+      }
+
+      if (item.assignee_id) {
+        ids.add(item.assignee_id);
+      }
+    }
+
+    return Array.from(ids);
+  };
+
+  const users = useUsers(referencedUserIds);
+
+  const userName = (id: string | null | undefined) => {
+    if (!id) {
+      return null;
+    }
+
+    return users()[id]?.displayName ?? id;
+  };
 
   return (
     <View class="flex-1 bg-background p-6 gap-4">
@@ -237,6 +296,12 @@ function App() {
             </ItemContent>
 
             <ItemActions>
+              {todo().created_by && (
+                <Badge variant="outline">by {userName(todo().created_by)}</Badge>
+              )}
+              {todo().assignee_id && (
+                <Badge variant="secondary">→ {userName(todo().assignee_id)}</Badge>
+              )}
               <Badge variant="outline">r{todo().revision}</Badge>
               <Button
                 variant="ghost"
@@ -292,6 +357,16 @@ function App() {
                 <DescriptionDetails>{String(selected()!.revision)}</DescriptionDetails>
               </DescriptionItem>
               <DescriptionItem>
+                <DescriptionTerm>Author</DescriptionTerm>
+                <DescriptionDetails>{userName(selected()!.created_by) ?? "—"}</DescriptionDetails>
+              </DescriptionItem>
+              <DescriptionItem>
+                <DescriptionTerm>Assignee</DescriptionTerm>
+                <DescriptionDetails>
+                  {userName(selected()!.assignee_id) ?? "Unassigned"}
+                </DescriptionDetails>
+              </DescriptionItem>
+              <DescriptionItem>
                 <DescriptionTerm>Created</DescriptionTerm>
                 <DescriptionDetails>{selected()!.created_at}</DescriptionDetails>
               </DescriptionItem>
@@ -300,6 +375,39 @@ function App() {
                 <DescriptionDetails>{selected()!.updated_at ?? "—"}</DescriptionDetails>
               </DescriptionItem>
             </DescriptionList>
+
+            <View class="mt-4 gap-2">
+              <Input
+                value={assigneeSearch()}
+                disabled={busy() || isDisconnected()}
+                onChange={({ value }) => assigneeSearch.set(value)}
+                placeholder="Search users to assign..."
+                accessibilityLabel="Search users to assign"
+              />
+              <View class="flex-row flex-wrap gap-2">
+                {selected()!.assignee_id && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={busy() || isDisconnected()}
+                    onPress={() => void assignTask(selected()!, "")}
+                  >
+                    Unassign
+                  </Button>
+                )}
+                {(assignees() ?? []).map((user) => (
+                  <Button
+                    key={user.id}
+                    variant={selected()!.assignee_id === user.id ? "default" : "outline"}
+                    size="xs"
+                    disabled={busy() || isDisconnected()}
+                    onPress={() => void assignTask(selected()!, user.id)}
+                  >
+                    {user.displayName} ({user.kind})
+                  </Button>
+                ))}
+              </View>
+            </View>
           </CardContent>
         </Card>
       )}

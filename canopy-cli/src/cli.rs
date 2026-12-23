@@ -479,7 +479,7 @@ pub async fn run(
         }
         | Command::Whoami => {
             let client = connect()?;
-            let profile = client.api().me().await?.into_inner();
+            let profile = client.current_user().await?;
 
             match profile.email {
                 Some(email) => println!("{} <{email}>", profile.display_name),

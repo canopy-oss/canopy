@@ -1,4 +1,7 @@
-use canopy_plugin::host::{HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC, HOST_CALL_UNMOUNT_SURFACE};
+use canopy_plugin::host::{
+    HOST_CALL_GET_USERS, HOST_CALL_LIST_USERS, HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC,
+    HOST_CALL_UNMOUNT_SURFACE,
+};
 use serde_json::json;
 
 /// Default host capabilities granted by Canopy hosts to untrusted plugin frontends.
@@ -6,6 +9,8 @@ pub const DEFAULT_PLUGIN_CAPABILITIES: &[&str] = &[
     HOST_CALL_RPC,
     HOST_CALL_MOUNT_SURFACE,
     HOST_CALL_UNMOUNT_SURFACE,
+    HOST_CALL_GET_USERS,
+    HOST_CALL_LIST_USERS,
 ];
 
 /// Host capabilities required by Canopy's first-party shell frontend.

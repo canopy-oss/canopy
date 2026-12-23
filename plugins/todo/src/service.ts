@@ -6,12 +6,15 @@ import {
   rpc,
   service,
   type StoredObject,
+  type UserPage,
 } from "@canopy/plugin-sdk/server";
 
 export interface Todo {
   id: string;
   title: string;
   completed: boolean;
+  created_by: string;
+  assignee_id: string | null;
   revision: number;
   created_at: string;
   updated_at: string | null;
@@ -32,6 +35,8 @@ interface StoredValue {
   id: string;
   title: string;
   completed: boolean;
+  created_by?: string;
+  assignee_id?: string | null;
 }
 
 const COLLECTION = "tasks";
@@ -50,6 +55,8 @@ function toTodo(obj: StoredObject<StoredValue>): Todo {
     id: obj.value.id,
     title: obj.value.title,
     completed: obj.value.completed,
+    created_by: obj.value.created_by ?? "",
+    assignee_id: obj.value.assignee_id ?? null,
     revision: obj.revision,
     created_at: obj.createdAt,
     updated_at: obj.updatedAt,
@@ -73,7 +80,13 @@ export default class TodoService extends CanopyPlugin<{ events: TodoEvents }> {
 
     const stored = await this.runtime.putObject<StoredValue>({
       key,
-      value: { id, title: trimmed, completed: false },
+      value: {
+        id,
+        title: trimmed,
+        completed: false,
+        created_by: this.userId,
+        assignee_id: null,
+      },
     });
 
     const todo = toTodo(stored);
@@ -121,6 +134,80 @@ export default class TodoService extends CanopyPlugin<{ events: TodoEvents }> {
     this.emitEvent("todo.updated", todo);
 
     return todo;
+  }
+
+  @rpc("Assign or unassign a task")
+  async assign(
+    @param("Task ID") id: string,
+    @param("Assignee user ID, or empty string to unassign") assignee_id: string,
+  ): Promise<Todo> {
+    const key = taskKey(id);
+    const existing = await this.runtime.getObject<StoredValue>(key);
+
+    if (existing === null) {
+      throw CanopyError.notFound("task not found");
+    }
+
+    const trimmed = assignee_id.trim();
+    let nextAssignee: string | null = null;
+    let assignedAgent: { id: string; displayName: string } | null = null;
+
+    if (trimmed.length > 0) {
+      const user = await this.runtime.getUser(trimmed);
+
+      if (user === null) {
+        throw CanopyError.notFound("assignee user not found");
+      }
+
+      nextAssignee = user.id;
+
+      if (user.kind === "agent") {
+        assignedAgent = { id: user.id, displayName: user.displayName };
+      }
+    }
+
+    const stored = await this.runtime.putObject<StoredValue>({
+      key,
+      value: { ...existing.value, assignee_id: nextAssignee },
+    });
+
+    const todo = toTodo(stored);
+    this.emitEvent("todo.updated", todo);
+
+    if (assignedAgent !== null) {
+      await this.runtime.createAgentSession({
+        agentId: assignedAgent.id,
+        prompt: [
+          `You (${assignedAgent.displayName}) were assigned a todo in plugin instance ${this.instanceId}:`,
+          `- Todo ID: ${todo.id}`,
+          `- Title: ${todo.title}`,
+          ``,
+          `Use your Canopy MCP tools on plugin instance ${this.instanceId} (e.g. list_assignees, create, assign, complete) to fulfill this todo.`,
+        ].join("\n"),
+        context: {
+          plugin_instance_id: this.instanceId,
+          todo_id: todo.id,
+          todo_title: todo.title,
+        },
+        subscriptions: [
+          {
+            eventName: "todo.updated",
+            filter: {
+              assignee_id: assignedAgent.id,
+            },
+          },
+        ],
+      });
+    }
+
+    return todo;
+  }
+
+  @rpc("List users eligible for assignment in this todo instance")
+  async list_assignees(
+    @param("Optional search query", { optional: true }) query?: string,
+  ): Promise<UserPage> {
+    return this.runtime.listUsers(query ? { query } : {});
   }
 
   @rpc("Delete a task by ID")
