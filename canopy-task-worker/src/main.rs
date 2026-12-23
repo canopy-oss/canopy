@@ -1,16 +1,12 @@
 use std::{
-    num::{NonZeroU64, NonZeroUsize},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use canopy_acp::AcpSdkClient;
-use canopy_server_event_bus::{
-    ChannelPrefix, EventBus, InMemoryEventBusConfig, LocalEventBus, RedisEventBus,
-    RedisEventBusConfig, RedisUrl,
-};
+use canopy_server_event_bus::{EventBus, EventBusConfig, LocalEventBus, RedisEventBus};
 use canopy_server_repositories_seaorm::{
     SeaOrmAcpSessionRepository, SeaOrmIdempotencyRepository, SeaOrmOAuthRepository,
     SeaOrmPendingOAuthAuthorizationRepository, SeaOrmPluginRepository, SeaOrmSessionRepository,
@@ -20,31 +16,54 @@ use canopy_services::{
     acp::{AcpService, AcpServiceConfig, AgentTransportPolicy},
     authn::{AccountVerifier, SessionConfig, SessionService, oauth::PublicOrigin},
     authz::AuthorizationService,
+    object_storage::{ObjectStorage, ObjectStorageConfig},
     tasks::{CanopyTasks, WorkerSweeps, register_canopy_tasks},
     token::{TokenFactory, TokenGenerator},
-    user::UserService,
+    user::{UserProfileStorage, UserProfileStorageConfig, UserService},
 };
 use canopy_task_worker::{TaskWorkerConfig, WorkerRuntime};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Deserialize)]
+const SERVER_DATA_SUBDIR: &str = "canopy/server";
+const CONFIG_FILE_NAME: &str = "canopy.toml";
+const ENV_PREFIX: &str = "CANOPY_SERVER";
+const ENV_CONFIG_PATH: &str = "CANOPY_SERVER_CONFIG";
+const ENV_DATA_DIR: &str = "CANOPY_SERVER_DATA_DIR";
+const DEFAULT_PUBLIC_ORIGIN: PublicOrigin = PublicOrigin::new_unchecked("https://localhost:3000");
+const DEFAULT_DATABASE_URL: &str = "sqlite://canopy.db";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 struct StandaloneConfig {
-    #[serde(default)]
-    allow_insecure_loopback_auth: bool,
-    #[serde(default)]
+    allow_insecure_loopback: bool,
+    public_origin: PublicOrigin,
     database: DatabaseConfig,
-    session: SessionFileConfig,
-    public_origin: Option<PublicOrigin>,
-    #[serde(default)]
+    session: SessionConfig,
     agents: AgentsConfig,
-    #[serde(default)]
     event_bus: EventBusConfig,
-    #[serde(default)]
-    worker: WorkerFileConfig,
+    object_storage: ObjectStorageConfig,
+    user_profile_storage: UserProfileStorageConfig,
+    worker: WorkerSection,
 }
 
-#[derive(Debug, Deserialize)]
+impl Default for StandaloneConfig {
+    fn default() -> Self {
+        Self {
+            allow_insecure_loopback: false,
+            public_origin: DEFAULT_PUBLIC_ORIGIN,
+            database: DatabaseConfig::default(),
+            session: SessionConfig::default(),
+            agents: AgentsConfig::default(),
+            event_bus: EventBusConfig::default(),
+            object_storage: ObjectStorageConfig::default(),
+            user_profile_storage: UserProfileStorageConfig::default(),
+            worker: WorkerSection::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct DatabaseConfig {
     url: String,
@@ -54,162 +73,139 @@ struct DatabaseConfig {
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
-            url: "sqlite://target/canopy.db".into(),
+            url: DEFAULT_DATABASE_URL.to_owned(),
             sweep_expired: true,
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct SessionFileConfig {
-    issuer: String,
-    lifetime_seconds: u32,
-}
-
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct AgentsConfig {
-    allow_stdio_transport: bool,
+    allow_stdio: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "backend", rename_all = "snake_case")]
-enum EventBusConfig {
-    Local {
-        #[serde(default = "default_event_bus_channel_capacity")]
-        channel_capacity: NonZeroUsize,
-    },
-    Redis {
-        url: RedisUrl,
-        #[serde(default)]
-        channel_prefix: ChannelPrefix,
-        #[serde(default = "default_event_bus_channel_capacity")]
-        channel_capacity: NonZeroUsize,
-    },
-}
-
-fn default_event_bus_channel_capacity() -> NonZeroUsize {
-    NonZeroUsize::new(InMemoryEventBusConfig::default().channel_capacity).unwrap()
-}
-
-impl Default for EventBusConfig {
-    fn default() -> Self {
-        Self::Local {
-            channel_capacity: default_event_bus_channel_capacity(),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct WorkerFileConfig {
-    poll_interval_ms: NonZeroU64,
-    concurrency: NonZeroUsize,
-    lease_seconds: NonZeroU64,
-    heartbeat_seconds: NonZeroU64,
+struct WorkerSection {
+    queue: TaskWorkerConfig,
     sweeps: WorkerSweeps,
 }
 
-impl Default for WorkerFileConfig {
-    fn default() -> Self {
-        let task = TaskWorkerConfig::default();
-
-        Self {
-            poll_interval_ms: NonZeroU64::new(task.poll_interval.as_millis() as u64).unwrap(),
-            concurrency: NonZeroUsize::new(task.concurrency).unwrap(),
-            lease_seconds: NonZeroU64::new(task.lease_duration.as_secs()).unwrap(),
-            heartbeat_seconds: NonZeroU64::new(task.heartbeat_interval.as_secs()).unwrap(),
-            sweeps: WorkerSweeps::default(),
-        }
-    }
-}
-
-impl From<&WorkerFileConfig> for TaskWorkerConfig {
-    fn from(worker: &WorkerFileConfig) -> Self {
-        Self {
-            poll_interval: Duration::from_millis(worker.poll_interval_ms.get()),
-            concurrency: worker.concurrency.get(),
-            lease_duration: Duration::from_secs(worker.lease_seconds.get()),
-            heartbeat_interval: Duration::from_secs(worker.heartbeat_seconds.get()),
-            ..Self::default()
-        }
-    }
-}
-
 impl StandaloneConfig {
-    fn load(path: &Path) -> Result<Self> {
-        let path = path
-            .canonicalize()
-            .context("locate canopy.toml (set CANOPY_SERVER_CONFIG to select another file)")?;
+    fn load() -> Result<Self> {
+        let env: HashMap<String, String> = std::env::vars().collect();
 
-        let mut config: Self =
-            toml::from_str(&std::fs::read_to_string(&path)?).context("parse canopy.toml")?;
+        Self::load_from_sources(&env, dirs::data_local_dir())
+    }
 
-        ensure!(
-            config.database.url.starts_with("sqlite:")
-                || config.database.url.starts_with("postgresql://")
-                || config.database.url.starts_with("postgres://"),
-            "database.url must use a sqlite: or postgresql:// scheme"
-        );
+    fn load_from_sources(
+        env: &HashMap<String, String>,
+        os_data_dir: Option<PathBuf>,
+    ) -> Result<Self> {
+        let data_dir = env_path(env, ENV_DATA_DIR)
+            .or_else(|| os_data_dir.map(|dir| dir.join(SERVER_DATA_SUBDIR)))
+            .context("resolve Canopy server data directory (set CANOPY_SERVER_DATA_DIR)")?;
 
-        if let Some(relative) = config.database.url.strip_prefix("sqlite://")
-            && !relative.starts_with('/')
-            && relative != ":memory:"
-        {
-            let resolved = path
-                .parent()
-                .context("configuration directory")?
-                .join(relative);
+        let explicit_config = env_path(env, ENV_CONFIG_PATH);
 
-            config.database.url = format!("sqlite://{}", resolved.display());
-        }
+        let (config_path, required) = match explicit_config {
+            Some(path) => (path, true),
+            None => (data_dir.join(CONFIG_FILE_NAME), false),
+        };
+
+        let filtered_env: HashMap<String, String> = env
+            .iter()
+            .filter(|(key, _)| key.as_str() != ENV_CONFIG_PATH && key.as_str() != ENV_DATA_DIR)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+
+        let loaded = config::Config::builder()
+            .add_source(
+                config::File::from(config_path.as_path())
+                    .format(config::FileFormat::Toml)
+                    .required(required),
+            )
+            .add_source(
+                config::Environment::with_prefix(ENV_PREFIX)
+                    .prefix_separator("_")
+                    .separator("__")
+                    .try_parsing(true)
+                    .source(Some(filtered_env)),
+            )
+            .build()
+            .with_context(|| format!("load configuration from {}", config_path.display()))?;
+
+        let mut config: Self = loaded
+            .try_deserialize()
+            .with_context(|| format!("parse configuration from {}", config_path.display()))?;
+
+        config.resolve_and_validate(&data_dir)?;
 
         Ok(config)
     }
+
+    fn resolve_and_validate(&mut self, data_dir: &Path) -> Result<()> {
+        if self.allow_insecure_loopback {
+            ensure!(
+                self.public_origin.is_loopback(),
+                "allow_insecure_loopback is restricted to loopback public_origin values"
+            );
+        } else {
+            ensure!(
+                self.public_origin.is_https(),
+                "public_origin must use https unless allow_insecure_loopback is enabled"
+            );
+        }
+
+        ensure!(
+            self.session.lifetime_seconds > 0,
+            "session.lifetime_seconds must be positive"
+        );
+        ensure!(
+            self.database.url.starts_with("sqlite:")
+                || self.database.url.starts_with("postgresql://")
+                || self.database.url.starts_with("postgres://"),
+            "database.url must use a sqlite: or postgresql:// scheme"
+        );
+
+        if let Some(relative) = self.database.url.strip_prefix("sqlite://")
+            && !relative.starts_with('/')
+            && relative != ":memory:"
+        {
+            let resolved = data_dir.join(relative);
+
+            self.database.url = format!("sqlite://{}", resolved.display());
+        }
+
+        self.object_storage.resolve_relative_to(data_dir);
+
+        Ok(())
+    }
+}
+
+fn env_path(env: &HashMap<String, String>, key: &str) -> Option<PathBuf> {
+    env.get(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
 
-    let config_path = std::env::var("CANOPY_SERVER_CONFIG")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("canopy.toml"));
+    let config = StandaloneConfig::load()?;
 
-    let config = StandaloneConfig::load(&config_path)?;
-
-    let url =
-        std::env::var("CANOPY_SERVER_DATABASE_URL").unwrap_or_else(|_| config.database.url.clone());
-
-    let db = canopy_server_repositories_seaorm::connect(&url).await?;
+    let db = canopy_server_repositories_seaorm::connect(&config.database.url).await?;
 
     canopy_server_repositories_seaorm::validate(&db).await?;
 
     let events: Arc<dyn EventBus> = match &config.event_bus {
-        EventBusConfig::Local { channel_capacity } => {
-            Arc::new(LocalEventBus::new(InMemoryEventBusConfig {
-                channel_capacity: channel_capacity.get(),
-            }))
-        }
-        EventBusConfig::Redis {
-            url,
-            channel_prefix,
-            channel_capacity,
-        } => {
-            let url = match std::env::var("CANOPY_SERVER_EVENT_BUS_REDIS_URL") {
-                Ok(value) => value
-                    .parse()
-                    .context("parse CANOPY_SERVER_EVENT_BUS_REDIS_URL")?,
-                Err(_) => url.clone(),
-            };
-
-            let bus = RedisEventBus::connect(RedisEventBusConfig {
-                url,
-                channel_prefix: channel_prefix.clone(),
-                channel_capacity: *channel_capacity,
-            })
-            .await
-            .context("connect to redis event bus")?;
+        EventBusConfig::Local(local) => Arc::new(LocalEventBus::new(local.clone())),
+        EventBusConfig::Redis(redis) => {
+            let bus = RedisEventBus::connect(redis.clone())
+                .await
+                .context("connect to redis event bus")?;
 
             tracing::info!("connected to redis event bus");
 
@@ -233,12 +229,25 @@ async fn main() -> Result<()> {
     let sessions = Arc::new(SessionService::new(
         Arc::new(SeaOrmSessionRepository::new(db)),
         accounts.clone(),
-        SessionConfig {
-            lifetime_seconds: config.session.lifetime_seconds,
-        },
+        config.session.clone(),
     )?);
 
-    let users = Arc::new(UserService::new(user_repository.clone(), accounts, tokens));
+    let object_storage = config
+        .object_storage
+        .build()
+        .context("initialize object storage")?;
+
+    let profile_storage: Arc<dyn ObjectStorage> = Arc::new(UserProfileStorage::new(
+        object_storage,
+        config.user_profile_storage.clone(),
+    ));
+
+    let users = Arc::new(UserService::new(
+        user_repository.clone(),
+        accounts,
+        tokens,
+        profile_storage,
+    ));
 
     let authorization = Arc::new(AuthorizationService::new(
         user_repository.clone(),
@@ -246,19 +255,10 @@ async fn main() -> Result<()> {
         plugin_repository,
     ));
 
-    let oauth_origin = match &config.public_origin {
-        Some(origin) => origin.clone(),
-        None => config
-            .session
-            .issuer
-            .parse::<PublicOrigin>()
-            .map_err(|error| anyhow::anyhow!("invalid OAuth origin: {error}"))?,
-    };
-
-    let acp_config = AcpServiceConfig::builder(oauth_origin)
+    let acp_config = AcpServiceConfig::builder(config.public_origin)
         .transport_policy(AgentTransportPolicy {
-            allow_insecure_loopback: config.allow_insecure_loopback_auth,
-            allow_stdio: config.agents.allow_stdio_transport,
+            allow_insecure_loopback: config.allow_insecure_loopback,
+            allow_stdio: config.agents.allow_stdio,
         })
         .build();
 
@@ -274,7 +274,7 @@ async fn main() -> Result<()> {
     let runtime = register_canopy_tasks(
         WorkerRuntime::builder().with_task_queue(
             task_repository.clone(),
-            (&config.worker).into(),
+            config.worker.queue,
             None,
         ),
         CanopyTasks {
@@ -310,4 +310,72 @@ async fn main() -> Result<()> {
     tracing::info!("canopy-task-worker stopped");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn loads_zeroconf_defaults_and_ignores_server_only_fields_in_shared_toml() {
+        let data_dir = tempfile::tempdir().unwrap();
+
+        let defaults = StandaloneConfig::load_from_sources(
+            &HashMap::from([(
+                ENV_DATA_DIR.to_owned(),
+                data_dir.path().display().to_string(),
+            )]),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            defaults.database.url,
+            format!("sqlite://{}", data_dir.path().join("canopy.db").display())
+        );
+
+        assert_eq!(
+            defaults.object_storage,
+            ObjectStorageConfig::Disk {
+                directory: data_dir.path().join("files"),
+            }
+        );
+
+        std::fs::write(
+            data_dir.path().join(CONFIG_FILE_NAME),
+            r#"
+listen = "0.0.0.0:3000"
+registries = ["ghcr.io"]
+
+[worker.queue]
+concurrency = 6
+poll_interval = "250ms"
+
+[worker.sweeps.sessions]
+interval = "2m"
+"#,
+        )
+        .unwrap();
+
+        let shared = StandaloneConfig::load_from_sources(
+            &HashMap::from([(
+                ENV_DATA_DIR.to_owned(),
+                data_dir.path().display().to_string(),
+            )]),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(shared.worker.queue.concurrency, 6);
+        assert_eq!(
+            shared.worker.queue.poll_interval,
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            shared.worker.sweeps.sessions.interval,
+            Duration::from_secs(120)
+        );
+    }
 }

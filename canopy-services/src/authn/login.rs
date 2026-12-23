@@ -7,20 +7,19 @@ use canopy_server_repositories::{
 };
 use chrono::{DateTime, Utc};
 use openidconnect::{
-    AdditionalProviderMetadata, AsyncHttpClient, ClientId, ClientSecret, CsrfToken, HttpRequest,
-    IssuerUrl, Nonce, PkceCodeChallenge, ProviderMetadata, RedirectUrl, Scope,
+    AsyncHttpClient, AuthType, ClientId, ClientSecret, CsrfToken, HttpRequest, IssuerUrl, Nonce,
+    PkceCodeChallenge, RedirectUrl, Scope,
     core::{
-        CoreAuthDisplay, CoreAuthenticationFlow, CoreClaimName, CoreClaimType, CoreClient,
-        CoreClientAuthMethod, CoreGrantType, CoreJsonWebKey, CoreJweContentEncryptionAlgorithm,
-        CoreJweKeyManagementAlgorithm, CoreResponseMode, CoreResponseType,
-        CoreSubjectIdentifierType,
+        CoreAuthenticationFlow, CoreClient, CoreClientAuthMethod, CoreGrantType, CoreResponseType,
     },
     reqwest,
     url::Url,
 };
-use serde::{Deserialize, Serialize};
 
-use super::{AuthenticationService, AuthenticationServiceError};
+use super::{
+    AuthenticationService, AuthenticationServiceError,
+    discovery::{self, OidcProviderMetadata},
+};
 
 #[cfg(test)]
 mod tests;
@@ -35,31 +34,6 @@ pub struct TenantLogin {
     pub browser_binding: CsrfToken,
     pub expires_at: DateTime<Utc>,
 }
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct PkceProviderMetadata {
-    #[serde(default)]
-    code_challenge_methods_supported: Vec<String>,
-    #[serde(default)]
-    authorization_response_iss_parameter_supported: bool,
-}
-
-impl AdditionalProviderMetadata for PkceProviderMetadata {}
-
-pub(super) type OidcProviderMetadata = ProviderMetadata<
-    PkceProviderMetadata,
-    CoreAuthDisplay,
-    CoreClientAuthMethod,
-    CoreClaimName,
-    CoreClaimType,
-    CoreGrantType,
-    CoreJweContentEncryptionAlgorithm,
-    CoreJweKeyManagementAlgorithm,
-    CoreJsonWebKey,
-    CoreResponseMode,
-    CoreResponseType,
-    CoreSubjectIdentifierType,
->;
 
 impl AuthenticationService {
     /// Start a tenant-scoped Authorization Code + S256 PKCE transaction.
@@ -79,7 +53,7 @@ impl AuthenticationService {
         tenant_slug: &str,
         return_path: Option<&str>,
     ) -> Result<TenantLogin, AuthenticationServiceError> {
-        let http_client = http_client(self.allow_insecure_loopback)?;
+        let http_client = http_client(self.config.allow_insecure_loopback)?;
 
         self.login_tenant_with_return_path_and_http_client(tenant_slug, return_path, &http_client)
             .await
@@ -121,20 +95,26 @@ impl AuthenticationService {
             return Err(AuthenticationServiceError::TenantDisabled);
         };
 
-        let (issuer, redirect_uri) = validate_config(&config, self.allow_insecure_loopback)?;
+        let (issuer, redirect_uri) = validate_config(&config, self.config.allow_insecure_loopback)?;
         let redirect_uri = tenant_redirect_uri(redirect_uri, tenant_id)?;
-        let metadata = discover(issuer, http_client, self.allow_insecure_loopback).await?;
 
-        validate_provider(&metadata, self.allow_insecure_loopback)?;
+        let discovered = discovery::get_or_discover(
+            self.provider_cache.as_ref(),
+            &issuer,
+            http_client,
+            self.config.allow_insecure_loopback,
+        )
+        .await?;
 
         let client = CoreClient::from_provider_metadata(
-            metadata,
+            discovered.metadata,
             ClientId::new(config.client_id.clone()),
             Some(ClientSecret::new(config.client_secret.clone())),
         )
         .set_redirect_uri(redirect_uri.clone());
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let browser_binding = CsrfToken::new_random_len(32);
+
         let mut request = client
             .authorize_url(
                 CoreAuthenticationFlow::AuthorizationCode,
@@ -143,7 +123,6 @@ impl AuthenticationService {
             )
             .add_scope(Scope::new("email".into()))
             .add_scope(Scope::new("profile".into()))
-            .add_extra_param("claims", r#"{"id_token":{"auth_time":{"essential":true}}}"#)
             .set_pkce_challenge(challenge);
 
         if let Some(max_age) = config.max_age_seconds {
@@ -208,6 +187,19 @@ pub(super) fn validate_config(
     Ok((issuer, redirect_uri))
 }
 
+pub(super) fn client_auth_type(metadata: &OidcProviderMetadata) -> Option<AuthType> {
+    match metadata.token_endpoint_auth_methods_supported() {
+        None => Some(AuthType::BasicAuth),
+        Some(methods) if methods.contains(&CoreClientAuthMethod::ClientSecretBasic) => {
+            Some(AuthType::BasicAuth)
+        }
+        Some(methods) if methods.contains(&CoreClientAuthMethod::ClientSecretPost) => {
+            Some(AuthType::RequestBody)
+        }
+        Some(_) => None,
+    }
+}
+
 pub(super) fn validate_provider(
     metadata: &OidcProviderMetadata,
     allow_insecure_loopback: bool,
@@ -225,18 +217,12 @@ pub(super) fn validate_provider(
         .grant_types_supported()
         .as_ref()
         .is_none_or(|types| types.contains(&CoreGrantType::AuthorizationCode));
-    let supports_client_auth = metadata
-        .token_endpoint_auth_methods_supported()
-        .as_ref()
-        .is_none_or(|methods| methods.contains(&CoreClientAuthMethod::ClientSecretBasic));
+    let supports_client_auth = client_auth_type(metadata).is_some();
 
     if !supports_code
         || !supports_pkce
         || !supports_grant
         || !supports_client_auth
-        || !metadata
-            .additional_metadata()
-            .authorization_response_iss_parameter_supported
         || !is_allowed_oidc_url(
             metadata.authorization_endpoint().url(),
             allow_insecure_loopback,
@@ -356,7 +342,7 @@ pub(super) fn tenant_redirect_uri(
     RedirectUrl::new(uri.into()).map_err(|_| AuthenticationServiceError::InvalidOidcConfiguration)
 }
 
-fn is_allowed_oidc_url(url: &Url, allow_insecure_loopback: bool) -> bool {
+pub(super) fn is_allowed_oidc_url(url: &Url, allow_insecure_loopback: bool) -> bool {
     is_secure_url(url)
         || (allow_insecure_loopback
             && url.scheme() == "http"

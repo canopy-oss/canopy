@@ -544,7 +544,6 @@ pub async fn seed_tenant(db: &DatabaseConnection, tenant_id: TenantId) {
         email: Some("actor@example.test".into()),
         email_key: Some("actor@example.test".into()),
         email_verified: false,
-        avatar_url: None,
         description: None,
         system_prompt: None,
         agent_transport: None,

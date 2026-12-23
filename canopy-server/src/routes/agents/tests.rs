@@ -43,7 +43,6 @@ fn admin_user(id: UserId) -> User {
         details: UserDetails::Human(HumanDetails {
             email: "admin@example.com".into(),
             email_verified: true,
-            avatar_url: None,
         }),
         created_at: now,
     }
@@ -85,6 +84,7 @@ fn build_app(
         users.clone(),
         accounts,
         Arc::new(canopy_services::token::TokenGenerator),
+        Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
     ));
 
     let authz = Arc::new(AuthorizationService::new(

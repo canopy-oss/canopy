@@ -2,9 +2,9 @@
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
-    let router = canopy_server::router().await?;
-    let address = std::env::var("CANOPY_SERVER_LISTEN").unwrap_or_else(|_| "127.0.0.1:3000".into());
-    let listener = tokio::net::TcpListener::bind(address).await?;
+    let config = canopy_server::Config::load()?;
+    let router = canopy_server::router_with_config(&config).await?;
+    let listener = tokio::net::TcpListener::bind(config.listen).await?;
 
     tracing::info!(address = %listener.local_addr()?, "listening");
 

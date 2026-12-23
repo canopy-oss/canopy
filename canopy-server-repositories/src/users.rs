@@ -105,7 +105,6 @@ impl std::fmt::Debug for AgentTransportConfig {
 pub struct HumanDetails {
     pub email: String,
     pub email_verified: bool,
-    pub avatar_url: Option<String>,
 }
 
 /// Metadata specific to a service account.

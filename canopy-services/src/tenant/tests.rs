@@ -36,7 +36,6 @@ fn sample_user(id: UserId, kind: UserKind, role: UserRole, status: UserStatus) -
         UserKind::Human => UserDetails::Human(HumanDetails {
             email: "admin@example.com".into(),
             email_verified: true,
-            avatar_url: None,
         }),
         UserKind::ServiceAccount => UserDetails::ServiceAccount(ServiceAccountDetails {
             description: Some("Automation bot".into()),
@@ -94,6 +93,7 @@ fn tenant_service(users: Arc<MockUserRepository>) -> TenantService {
         users.clone(),
         accounts,
         Arc::new(crate::token::TokenGenerator),
+        Arc::new(crate::object_storage::MockObjectStorage::new()),
     ));
 
     let authz = Arc::new(AuthorizationService::new(

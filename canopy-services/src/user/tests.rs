@@ -29,7 +29,6 @@ fn user() -> User {
         details: UserDetails::Human(HumanDetails {
             email: "alice@example.com".into(),
             email_verified: true,
-            avatar_url: None,
         }),
         created_at: now,
     }
@@ -67,7 +66,12 @@ fn user_service_with_tokens(
     let repository = Arc::new(repository);
     let accounts = AccountVerifier::new(repository.clone(), enabled_tenants());
 
-    UserService::new(repository, accounts, Arc::new(tokens))
+    UserService::new(
+        repository,
+        accounts,
+        Arc::new(tokens),
+        Arc::new(crate::object_storage::MockObjectStorage::new()),
+    )
 }
 
 #[tokio::test]

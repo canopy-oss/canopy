@@ -45,7 +45,6 @@ fn app(root: Option<PluginInstanceId>) -> Router {
                 canopy_server_repositories::users::HumanDetails {
                     email: "alice@example.com".into(),
                     email_verified: true,
-                    avatar_url: None,
                 },
             ),
             created_at: Default::default(),

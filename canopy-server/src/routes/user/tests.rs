@@ -35,7 +35,6 @@ fn app(mut users: MockUserRepository, role: UserRole) -> axum::Router {
             details: UserDetails::Human(HumanDetails {
                 email: "alice@example.com".into(),
                 email_verified: true,
-                avatar_url: None,
             }),
             created_at: now,
         }))
@@ -64,6 +63,7 @@ fn app(mut users: MockUserRepository, role: UserRole) -> axum::Router {
         users,
         accounts,
         Arc::new(canopy_services::token::TokenGenerator),
+        Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
     ));
 
     axum::Router::from(super::router().with_state(service)).layer(Extension(session::verifier()))
@@ -259,7 +259,6 @@ async fn get_user_and_batch_users_return_sanitized_profiles() {
         details: UserDetails::Human(HumanDetails {
             email: "alice@example.com".into(),
             email_verified: true,
-            avatar_url: None,
         }),
         created_at: now,
     };
@@ -317,15 +316,13 @@ async fn get_user_and_batch_users_return_sanitized_profiles() {
     }
 
     let users = Arc::new(users);
-    let accounts = AccountVerifier::new(
-        users.clone(),
-        Arc::new(MockTenantRepository::new()),
-    );
+    let accounts = AccountVerifier::new(users.clone(), Arc::new(MockTenantRepository::new()));
 
     let service = Arc::new(UserService::new(
         users,
         accounts,
         Arc::new(canopy_services::token::TokenGenerator),
+        Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
     ));
 
     let router = axum::Router::from(super::router().with_state(service))
@@ -343,7 +340,10 @@ async fn get_user_and_batch_users_return_sanitized_profiles() {
     let resp = router.clone().oneshot(get_ok).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(resp.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        resp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
 
     let body: serde_json::Value =
         serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
@@ -383,6 +383,9 @@ async fn get_user_and_batch_users_return_sanitized_profiles() {
 
     assert_eq!(batch_body["users"].as_array().unwrap().len(), 2);
     assert_eq!(batch_body["users"][1]["kind"], json!("agent"));
-    assert_eq!(batch_body["users"][1]["description"], json!("Code reviewer"));
+    assert_eq!(
+        batch_body["users"][1]["description"],
+        json!("Code reviewer")
+    );
     assert!(batch_body["users"][1].get("system_prompt").is_none());
 }

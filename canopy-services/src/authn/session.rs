@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use aws_lc_rs::digest::{SHA256, digest};
 use canopy_server_repositories::{
     session::{Session, SessionRepository},
@@ -12,7 +13,9 @@ use uuid::Uuid;
 
 use crate::authn::oauth::{CanopyOAuthSubject, OAuthConsentService};
 
-use super::{AccountVerifier, AuthenticationServiceError as Error, valid_login_secret};
+use super::{
+    AccountVerifier, AuthenticationServiceError as Error, SessionIssuer, valid_login_secret,
+};
 
 #[cfg(test)]
 mod tests;
@@ -27,7 +30,8 @@ pub struct SessionService {
     lifetime: Duration,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct SessionConfig {
     pub lifetime_seconds: u32,
 }
@@ -162,5 +166,25 @@ impl SessionService {
         self.repository.revoke(id, Utc::now()).await?;
 
         Ok(())
+    }
+}
+
+#[async_trait]
+impl SessionIssuer for SessionService {
+    async fn issue(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        identity_provider_issuer: String,
+        authenticated_at: DateTime<Utc>,
+    ) -> Result<(String, DateTime<Utc>), Error> {
+        SessionService::issue(
+            self,
+            tenant_id,
+            user_id,
+            identity_provider_issuer,
+            authenticated_at,
+        )
+        .await
     }
 }

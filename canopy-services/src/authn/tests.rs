@@ -25,7 +25,6 @@ fn details(email: &str) -> HumanDetails {
     HumanDetails {
         email: email.into(),
         email_verified: true,
-        avatar_url: Some("https://example.test/avatar".into()),
     }
 }
 
@@ -88,7 +87,10 @@ fn service(transactions: Vec<MockUserRepositoryTransaction>) -> AuthenticationSe
         Arc::new(repository),
         Arc::new(MockTenantRepository::new()),
         Arc::new(MockPendingLoginRepository::new()),
-        super::test_support::session_tokens(),
+        Arc::new(MockSessionIssuer::new()),
+        Arc::new(crate::object_storage::MockObjectStorage::new()),
+        Arc::new(MockOidcProviderCache::new()),
+        AuthenticationServiceConfig::default(),
     )
 }
 
@@ -239,16 +241,12 @@ async fn provisioning_returns_the_final_user_after_linking_and_committing() {
 }
 
 #[tokio::test]
-async fn known_identity_refreshes_the_profile_and_preserves_an_omitted_avatar() {
+async fn known_identity_refreshes_the_profile() {
     let oidc = identity("issuer", "subject");
     let current = user("a@example.test");
 
-    let current_details = human_details(&current);
-    let mut incoming = current_details.clone();
-    incoming.avatar_url = None;
-
-    let mut synced = incoming.clone();
-    synced.avatar_url = current_details.avatar_url.clone();
+    let incoming = human_details(&current);
+    let synced = incoming.clone();
 
     let mut transaction = MockUserRepositoryTransaction::new();
     let mut sequence = Sequence::new();
@@ -482,13 +480,12 @@ async fn known_identity_keeps_its_email_when_another_user_owns_the_incoming_emai
 }
 
 #[tokio::test]
-async fn known_identity_can_change_email_and_avatar_without_verification() {
+async fn known_identity_can_change_email_without_verification() {
     let oidc = identity("issuer", "subject");
     let current = user("old@example.test");
 
     let mut incoming = details("new@example.test");
     incoming.email_verified = false;
-    incoming.avatar_url = Some("https://example.test/new-avatar".into());
 
     let mut transaction = MockUserRepositoryTransaction::new();
     let mut sequence = Sequence::new();
@@ -709,7 +706,10 @@ async fn begin_failure_is_returned_without_attempting_operations() {
         Arc::new(repository),
         Arc::new(MockTenantRepository::new()),
         Arc::new(MockPendingLoginRepository::new()),
-        super::test_support::session_tokens(),
+        Arc::new(MockSessionIssuer::new()),
+        Arc::new(crate::object_storage::MockObjectStorage::new()),
+        Arc::new(MockOidcProviderCache::new()),
+        AuthenticationServiceConfig::default(),
     );
 
     let result = service

@@ -36,7 +36,6 @@ fn sample_user(id: UserId, kind: UserKind, role: UserRole, status: UserStatus) -
         UserKind::Human => UserDetails::Human(HumanDetails {
             email: "alice@example.com".into(),
             email_verified: true,
-            avatar_url: None,
         }),
         UserKind::ServiceAccount => UserDetails::ServiceAccount(ServiceAccountDetails {
             description: None,

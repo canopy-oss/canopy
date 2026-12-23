@@ -41,7 +41,6 @@ fn sample_user(id: UserId, role: UserRole) -> User {
         details: UserDetails::Human(HumanDetails {
             email: "admin@example.com".into(),
             email_verified: true,
-            avatar_url: None,
         }),
         created_at: now,
     }
@@ -56,6 +55,7 @@ fn app(users: MockUserRepository, tenants: MockTenantRepository) -> axum::Router
         users.clone(),
         accounts,
         Arc::new(canopy_services::token::TokenGenerator),
+        Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
     ));
 
     let authz = Arc::new(AuthorizationService::new(
@@ -536,7 +536,6 @@ async fn service_account_routes_enforce_admin_scopes_and_reject_conflicting_patc
             UserKind::Human => UserDetails::Human(HumanDetails {
                 email: "admin@example.com".into(),
                 email_verified: true,
-                avatar_url: None,
             }),
             UserKind::ServiceAccount => UserDetails::ServiceAccount(ServiceAccountDetails {
                 description: Some("Automation".into()),
@@ -676,6 +675,7 @@ async fn service_account_routes_enforce_admin_scopes_and_reject_conflicting_patc
         users.clone(),
         accounts,
         Arc::new(canopy_services::token::TokenGenerator),
+        Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
     ));
 
     let authz = Arc::new(AuthorizationService::new(

@@ -1,17 +1,36 @@
+use std::time::Duration;
+
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use canopy_server_repositories::{
     pending_login::PendingLogin,
     tenant::{AuthConfig, TenantId, TenantOidcConfig},
-    users::{HumanDetails, OIDCInfo},
+    users::{HumanDetails, OIDCInfo, UserId},
 };
 use chrono::{DateTime, Utc};
+use futures::{StreamExt, TryStreamExt};
 use openidconnect::{
     AccessTokenHash, AsyncHttpClient, AuthorizationCode, ClientId, ClientSecret, Nonce,
-    OAuth2TokenResponse, PkceCodeVerifier, RequestTokenError, TokenResponse,
+    OAuth2TokenResponse, PkceCodeVerifier, RequestTokenError, SignatureVerificationError,
+    TokenResponse,
     core::{CoreClient, CoreJwsSigningAlgorithm, CoreUserInfoClaims},
 };
+use reqwest::header;
+use url::Url;
 
-use super::{AuthenticationService, AuthenticationServiceError, login};
+use crate::{
+    object_storage::{ObjectStorageError, ObjectStream},
+    user::UserProfileImageKey,
+    utils::http::{CanopyHttpClient, HttpConfig},
+};
+
+use super::{
+    AuthenticationService, AuthenticationServiceError,
+    discovery::{self, OidcProviderMetadata},
+    login,
+};
+
+const MAX_PROFILE_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+const PROFILE_IMAGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
 mod tests;
@@ -40,7 +59,7 @@ impl AuthenticationService {
         tenant_id: TenantId,
         callback: LoginCallback,
     ) -> Result<LoginSession, AuthenticationServiceError> {
-        let http_client = login::http_client(self.allow_insecure_loopback)?;
+        let http_client = login::http_client(self.config.allow_insecure_loopback)?;
 
         self.callback_tenant_with_http_client(tenant_id, callback, &http_client)
             .await
@@ -75,8 +94,12 @@ impl AuthenticationService {
 
         let (_, config) = self.current_login_config(tenant_id, &pending).await?;
 
-        // RFC 9207 issuer identification is checked before any code or credentials are sent.
-        if callback.issuer.as_deref() != Some(pending.expected_issuer.as_str()) {
+        // Reject an explicit issuer mismatch before any code or credentials are sent.
+        if callback
+            .issuer
+            .as_deref()
+            .is_some_and(|issuer| issuer != pending.expected_issuer.as_str())
+        {
             return Err(AuthenticationServiceError::InvalidAuthorizationResponse);
         }
 
@@ -87,18 +110,32 @@ impl AuthenticationService {
             }
             _ => return Err(AuthenticationServiceError::InvalidAuthorizationResponse),
         };
-        let (issuer, redirect_uri) = login::validate_config(&config, self.allow_insecure_loopback)?;
+
+        let (issuer, redirect_uri) =
+            login::validate_config(&config, self.config.allow_insecure_loopback)?;
+
         let redirect_uri = login::tenant_redirect_uri(redirect_uri, tenant_id)?;
-        let metadata = login::discover(issuer, http_client, self.allow_insecure_loopback).await?;
 
-        login::validate_provider(&metadata, self.allow_insecure_loopback)?;
-
-        let client = CoreClient::from_provider_metadata(
-            metadata,
-            ClientId::new(config.client_id.clone()),
-            Some(ClientSecret::new(config.client_secret.clone())),
+        let discovered = discovery::get_or_discover(
+            self.provider_cache.as_ref(),
+            &issuer,
+            http_client,
+            self.config.allow_insecure_loopback,
         )
-        .set_redirect_uri(redirect_uri);
+        .await?;
+
+        // RFC 9207 §2.4 requires `iss` when advertised by the provider.
+        if discovered
+            .metadata
+            .additional_metadata()
+            .authorization_response_iss_parameter_supported
+            && callback.issuer.is_none()
+        {
+            return Err(AuthenticationServiceError::InvalidAuthorizationResponse);
+        }
+
+        let client = build_client(&config, discovered.metadata, redirect_uri.clone())?;
+
         let tokens = client
             .exchange_code(AuthorizationCode::new(code))
             .map_err(|_| AuthenticationServiceError::InvalidOidcConfiguration)?
@@ -111,30 +148,43 @@ impl AuthenticationService {
                 }
                 _ => AuthenticationServiceError::ProviderTokenRequest,
             })?;
+
         let id_token = tokens
             .id_token()
             .ok_or(AuthenticationServiceError::InvalidIdentityToken)?;
         let now = Utc::now();
         let created_at = pending.created_at;
-        let verifier = client
-            .id_token_verifier()
-            .set_allowed_algs([
-                CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
-                CoreJwsSigningAlgorithm::RsaSsaPssSha256,
-                CoreJwsSigningAlgorithm::EcdsaP256Sha256,
-                CoreJwsSigningAlgorithm::EcdsaP384Sha384,
-                CoreJwsSigningAlgorithm::EdDsa,
-            ])
-            .set_issue_time_verifier_fn(move |issued_at| {
-                if issued_at > now + chrono::Duration::seconds(60)
-                    || issued_at < created_at - chrono::Duration::seconds(60)
-                {
-                    return Err("ID token issue time is outside this login transaction".into());
-                }
-
-                Ok(())
-            });
         let nonce = Nonce::new(pending.nonce.clone());
+
+        let client = if discovered.from_cache {
+            let verifier = build_id_token_verifier(&client, created_at, now);
+            let missing_key = matches!(
+                id_token.signing_key(&verifier),
+                Err(SignatureVerificationError::NoMatchingKey
+                    | SignatureVerificationError::AmbiguousKeyId(_))
+            );
+
+            drop(verifier);
+
+            if missing_key {
+                let refreshed = discovery::refresh(
+                    self.provider_cache.as_ref(),
+                    &issuer,
+                    http_client,
+                    self.config.allow_insecure_loopback,
+                )
+                .await?;
+
+                build_client(&config, refreshed, redirect_uri)?
+            } else {
+                client
+            }
+        } else {
+            client
+        };
+
+        let verifier = build_id_token_verifier(&client, created_at, now);
+
         let claims = id_token.claims(&verifier, &nonce).map_err(|error| {
             tracing::warn!(%error, "OIDC ID token verification failed");
 
@@ -167,17 +217,25 @@ impl AuthenticationService {
             }
         }
 
-        let authentication_time = claims.auth_time().ok_or_else(|| {
-            tracing::warn!("OIDC provider omitted the required auth_time claim");
+        let authentication_time = match claims.auth_time() {
+            Some(auth_time) => {
+                validate_authentication_time(&pending, auth_time, now)?;
 
-            AuthenticationServiceError::InvalidIdentityToken
-        })?;
+                if auth_time > claims.issue_time() + chrono::Duration::seconds(60) {
+                    return Err(AuthenticationServiceError::InvalidIdentityToken);
+                }
 
-        validate_authentication_time(&pending, authentication_time, now)?;
+                auth_time
+            }
+            None if pending.max_age_seconds.is_some() => {
+                tracing::warn!("OIDC provider omitted the required auth_time claim");
 
-        if claims.subject().as_str().is_empty()
-            || authentication_time > claims.issue_time() + chrono::Duration::seconds(60)
-        {
+                return Err(AuthenticationServiceError::InvalidIdentityToken);
+            }
+            None => claims.issue_time(),
+        };
+
+        if claims.subject().as_str().is_empty() {
             return Err(AuthenticationServiceError::InvalidIdentityToken);
         }
 
@@ -191,7 +249,7 @@ impl AuthenticationService {
             .name()
             .and_then(|name| name.get(None))
             .map(|value| value.as_str().to_owned());
-        let mut avatar_url = claims
+        let mut picture_url = claims
             .picture()
             .and_then(|picture| picture.get(None))
             .map(|value| value.as_str().to_owned());
@@ -214,7 +272,7 @@ impl AuthenticationService {
                 .name()
                 .and_then(|name| name.get(None))
                 .map(|value| value.as_str().to_owned());
-            avatar_url = info
+            picture_url = info
                 .picture()
                 .and_then(|picture| picture.get(None))
                 .map(|value| value.as_str().to_owned());
@@ -228,18 +286,22 @@ impl AuthenticationService {
         let details = HumanDetails {
             email,
             email_verified,
-            avatar_url,
         };
 
         let user = self
             .get_or_create_user(tenant_id, identity, display_name, details)
             .await?;
 
+        if let Some(picture_url) = picture_url {
+            self.cache_profile_image(tenant_id, user.id, &picture_url)
+                .await;
+        }
+
         // Recheck after upstream I/O and user commit so disabled/reconfigured tenants get no session.
         let (tenant_slug, _) = self.current_login_config(tenant_id, &pending).await?;
 
         let (token, expires_at) = self
-            .session_tokens
+            .session_issuer
             .issue(
                 tenant_id,
                 user.id,
@@ -273,7 +335,9 @@ impl AuthenticationService {
         let AuthConfig::Oidc(config) = tenant.auth else {
             return Err(AuthenticationServiceError::TenantDisabled);
         };
-        let (_, redirect_uri) = login::validate_config(&config, self.allow_insecure_loopback)?;
+        let (_, redirect_uri) =
+            login::validate_config(&config, self.config.allow_insecure_loopback)?;
+
         let redirect_uri = login::tenant_redirect_uri(redirect_uri, tenant_id)?;
 
         if login::config_hash(&config)? != pending.oidc_config_hash
@@ -285,6 +349,109 @@ impl AuthenticationService {
         }
 
         Ok((tenant_slug, config))
+    }
+
+    async fn cache_profile_image(&self, tenant_id: TenantId, user_id: UserId, picture_url: &str) {
+        let Ok(url) = Url::parse(picture_url) else {
+            tracing::warn!(%tenant_id, %user_id, "ignoring invalid OIDC picture URL");
+
+            return;
+        };
+
+        if !login::is_allowed_oidc_url(&url, self.config.allow_insecure_loopback) {
+            tracing::warn!(%tenant_id, %user_id, "ignoring disallowed OIDC picture URL");
+
+            return;
+        }
+
+        let http_client = match CanopyHttpClient::new(
+            HttpConfig::builder()
+                .timeout(PROFILE_IMAGE_TIMEOUT)
+                .allow_insecure_loopback(self.config.allow_insecure_loopback)
+                .build(),
+        ) {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!(%tenant_id, %user_id, %error, "failed to build OIDC profile image HTTP client");
+
+                return;
+            }
+        };
+
+        let response = match http_client
+            .get(url.as_str())
+            .header(header::ACCEPT, "image/*")
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(%tenant_id, %user_id, %error, "failed to fetch OIDC profile image");
+
+                return;
+            }
+        };
+
+        self.store_profile_image_response(tenant_id, user_id, response)
+            .await;
+    }
+
+    async fn store_profile_image_response(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        response: reqwest::Response,
+    ) {
+        if !response.status().is_success() {
+            tracing::warn!(
+                %tenant_id,
+                %user_id,
+                status = %response.status(),
+                "OIDC profile image request returned non-success status"
+            );
+
+            return;
+        }
+
+        let Some(content_type) = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            })
+            .filter(|value| value.starts_with("image/"))
+        else {
+            tracing::warn!(%tenant_id, %user_id, "OIDC profile image response lacked an image content-type");
+
+            return;
+        };
+
+        let content_length = response.content_length();
+
+        if content_length == Some(0) {
+            tracing::warn!(%tenant_id, %user_id, "OIDC profile image response was empty");
+
+            return;
+        }
+
+        let body = response
+            .bytes_stream()
+            .map_err(|error| ObjectStorageError::Storage(error.into()))
+            .boxed();
+
+        let stream = ObjectStream::new(content_type, content_length, body)
+            .with_max_bytes(MAX_PROFILE_IMAGE_BYTES);
+        let key = UserProfileImageKey::new(tenant_id, user_id).into();
+
+        if let Err(error) = self.profile_storage.put(&key, stream).await {
+            tracing::warn!(%tenant_id, %user_id, %error, "failed to store OIDC profile image");
+        }
     }
 }
 
@@ -361,4 +528,63 @@ fn validate_authentication_time(
     }
 
     Ok(())
+}
+
+fn build_client(
+    config: &TenantOidcConfig,
+    metadata: OidcProviderMetadata,
+    redirect_uri: openidconnect::RedirectUrl,
+) -> Result<
+    openidconnect::core::CoreClient<
+        openidconnect::EndpointSet,
+        openidconnect::EndpointNotSet,
+        openidconnect::EndpointNotSet,
+        openidconnect::EndpointNotSet,
+        openidconnect::EndpointMaybeSet,
+        openidconnect::EndpointMaybeSet,
+    >,
+    AuthenticationServiceError,
+> {
+    let auth_type = login::client_auth_type(&metadata)
+        .ok_or(AuthenticationServiceError::UnsupportedProvider)?;
+
+    Ok(CoreClient::from_provider_metadata(
+        metadata,
+        ClientId::new(config.client_id.clone()),
+        Some(ClientSecret::new(config.client_secret.clone())),
+    )
+    .set_auth_type(auth_type)
+    .set_redirect_uri(redirect_uri))
+}
+
+fn build_id_token_verifier<'a>(
+    client: &'a openidconnect::core::CoreClient<
+        openidconnect::EndpointSet,
+        openidconnect::EndpointNotSet,
+        openidconnect::EndpointNotSet,
+        openidconnect::EndpointNotSet,
+        openidconnect::EndpointMaybeSet,
+        openidconnect::EndpointMaybeSet,
+    >,
+    created_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> openidconnect::core::CoreIdTokenVerifier<'a> {
+    client
+        .id_token_verifier()
+        .set_allowed_algs([
+            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+            CoreJwsSigningAlgorithm::RsaSsaPssSha256,
+            CoreJwsSigningAlgorithm::EcdsaP256Sha256,
+            CoreJwsSigningAlgorithm::EcdsaP384Sha384,
+            CoreJwsSigningAlgorithm::EdDsa,
+        ])
+        .set_issue_time_verifier_fn(move |issued_at| {
+            if issued_at > now + chrono::Duration::seconds(60)
+                || issued_at < created_at - chrono::Duration::seconds(60)
+            {
+                return Err("ID token issue time is outside this login transaction".into());
+            }
+
+            Ok(())
+        })
 }

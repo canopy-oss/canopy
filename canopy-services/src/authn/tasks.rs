@@ -6,6 +6,7 @@ use std::{
 use async_trait::async_trait;
 use canopy_server_repositories::oauth::PendingOAuthAuthorizationRepository;
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 
 use crate::tasks::ScheduledTask;
 
@@ -14,8 +15,10 @@ use super::{SessionService, oauth::Storage};
 const DEFAULT_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Schedule settings for [`SweepSessions`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct SweepSessionsConfig {
+    #[serde(with = "humantime_serde")]
     pub interval: Duration,
 }
 
@@ -57,8 +60,10 @@ impl ScheduledTask for SweepSessions {
 }
 
 /// Schedule settings for [`SweepOAuthStorage`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct SweepOAuthStorageConfig {
+    #[serde(with = "humantime_serde")]
     pub interval: Duration,
 }
 
@@ -100,8 +105,10 @@ impl<O: Storage + Send + Sync + 'static> ScheduledTask for SweepOAuthStorage<O> 
 }
 
 /// Schedule settings for [`SweepPendingOAuth`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct SweepPendingOAuthConfig {
+    #[serde(with = "humantime_serde")]
     pub interval: Duration,
 }
 

@@ -46,7 +46,6 @@ pub struct Model {
     pub email: Option<String>,
     pub email_key: Option<String>,
     pub email_verified: bool,
-    pub avatar_url: Option<String>,
     pub description: Option<String>,
     pub system_prompt: Option<String>,
     pub agent_transport: Option<Json>,

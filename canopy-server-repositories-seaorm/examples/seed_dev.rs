@@ -1,5 +1,7 @@
 //! Seeds the development tenant, Alice as owner, and workspace plugin instance.
 
+use std::path::PathBuf;
+
 use canopy_server_repositories::tenant::{AuthConfig, TenantOidcConfig};
 use canopy_server_repositories_seaorm::{
     connect,
@@ -15,10 +17,35 @@ const DEV_TENANT_ID: Uuid = Uuid::from_u128(1);
 const DEV_WORKSPACE_INSTANCE_ID: Uuid = Uuid::from_u128(0x100);
 const DEV_ALICE_ID: Uuid = Uuid::from_u128(0x102);
 
+fn resolve_database_url() -> anyhow::Result<String> {
+    if let Some(url) = std::env::var("CANOPY_SERVER_DATABASE__URL")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var("CANOPY_SERVER_DATABASE_URL")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })
+    {
+        return Ok(url);
+    }
+
+    let data_dir = std::env::var_os("CANOPY_SERVER_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::data_local_dir().map(|dir| dir.join("canopy/server")))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "resolve Canopy server data directory (set CANOPY_SERVER_DATA_DIR or CANOPY_SERVER_DATABASE__URL)"
+            )
+        })?;
+
+    Ok(format!("sqlite://{}", data_dir.join("canopy.db").display()))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let url = std::env::var("CANOPY_SERVER_DATABASE_URL")
-        .unwrap_or_else(|_| "sqlite://target/canopy.db".into());
+    let url = resolve_database_url()?;
 
     let pool = connect(&url).await?;
 
@@ -80,7 +107,6 @@ async fn main() -> anyhow::Result<()> {
                 email: Some(email.into()),
                 email_key: Some(email.into()),
                 email_verified: true,
-                avatar_url: None,
                 description: None,
                 system_prompt: None,
                 agent_transport: None,

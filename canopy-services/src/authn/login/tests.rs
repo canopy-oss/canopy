@@ -14,6 +14,11 @@ use openidconnect::{HttpResponse, PkceCodeVerifier};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::{
+    authn::{AuthenticationServiceConfig, MockOidcProviderCache, MockSessionIssuer},
+    object_storage::MockObjectStorage,
+};
+
 use super::*;
 
 fn tenant_id() -> TenantId {
@@ -44,6 +49,10 @@ fn metadata() -> Value {
     })
 }
 
+fn parsed_metadata(value: Value) -> OidcProviderMetadata {
+    serde_json::from_value(value).unwrap()
+}
+
 struct Provider {
     responses: Mutex<VecDeque<(String, HttpResponse)>>,
 }
@@ -61,6 +70,12 @@ impl Provider {
                     Self::response(200, json!({"keys": []})),
                 ),
             ])),
+        }
+    }
+
+    fn empty() -> Self {
+        Self {
+            responses: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -87,7 +102,27 @@ impl<'c> AsyncHttpClient<'c> for Provider {
     }
 }
 
-fn service(auth: Option<AuthConfig>, pending: MockPendingLoginRepository) -> AuthenticationService {
+fn service_with_mocks(
+    tenants: MockTenantRepository,
+    pending: MockPendingLoginRepository,
+    provider_cache: MockOidcProviderCache,
+) -> AuthenticationService {
+    AuthenticationService::new(
+        Arc::new(MockUserRepository::new()),
+        Arc::new(tenants),
+        Arc::new(pending),
+        Arc::new(MockSessionIssuer::new()),
+        Arc::new(MockObjectStorage::new()),
+        Arc::new(provider_cache),
+        AuthenticationServiceConfig::default(),
+    )
+}
+
+fn service(
+    auth: Option<AuthConfig>,
+    pending: MockPendingLoginRepository,
+    provider_cache: MockOidcProviderCache,
+) -> AuthenticationService {
     let mut tenants = MockTenantRepository::new();
     tenants
         .expect_get_by_slug()
@@ -104,16 +139,38 @@ fn service(auth: Option<AuthConfig>, pending: MockPendingLoginRepository) -> Aut
             }))
         });
 
-    AuthenticationService::new(
-        Arc::new(MockUserRepository::new()),
-        Arc::new(tenants),
-        Arc::new(pending),
-        crate::authn::test_support::session_tokens(),
-    )
+    service_with_mocks(tenants, pending, provider_cache)
+}
+
+fn cache_miss_without_insert() -> MockOidcProviderCache {
+    let mut cache = MockOidcProviderCache::new();
+    cache
+        .expect_get()
+        .with(eq("https://idp.example/tenant"))
+        .once()
+        .return_once(|_| None);
+
+    cache
+}
+
+fn cache_miss_and_insert() -> MockOidcProviderCache {
+    let mut cache = MockOidcProviderCache::new();
+    cache
+        .expect_get()
+        .with(eq("https://idp.example/tenant"))
+        .once()
+        .return_once(|_| None);
+    cache
+        .expect_insert()
+        .withf(|issuer, _| issuer == "https://idp.example/tenant")
+        .once()
+        .return_once(|_, _| ());
+
+    cache
 }
 
 #[tokio::test]
-async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
+async fn login_persists_bound_transactions_and_uses_cache_across_calls() {
     for max_age_seconds in [None, Some(0), Some(300)] {
         let config = TenantOidcConfig {
             max_age_seconds,
@@ -148,18 +205,31 @@ async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
                     root_plugin_instance: None,
                 }))
             });
-        let service = AuthenticationService::new(
-            Arc::new(MockUserRepository::new()),
-            Arc::new(tenants),
-            Arc::new(pending),
-            crate::authn::test_support::session_tokens(),
-        );
 
-        for _ in 0..2 {
-            let provider = Provider::new(metadata());
+        let cached_entry = Arc::new(Mutex::new(None::<OidcProviderMetadata>));
+        let reader = cached_entry.clone();
+        let writer = cached_entry.clone();
+        let mut cache = MockOidcProviderCache::new();
+        cache
+            .expect_get()
+            .with(eq("https://idp.example/tenant"))
+            .times(2)
+            .returning(move |_| reader.lock().unwrap().clone());
+        cache
+            .expect_insert()
+            .withf(|issuer, _| issuer == "https://idp.example/tenant")
+            .once()
+            .returning(move |_, metadata| {
+                *writer.lock().unwrap() = Some(metadata);
+            });
+
+        let service = service_with_mocks(tenants, pending, cache);
+        let provider = Provider::new(metadata());
+
+        for (index, return_path) in [(0, Some("/workspace")), (1, Some("//attacker.example"))] {
             let before = Utc::now();
             let login = service
-                .login_tenant_with_http_client("acme", &provider)
+                .login_tenant_with_return_path_and_http_client("acme", return_path, &provider)
                 .await
                 .unwrap();
             let stored = stored.lock().unwrap();
@@ -177,9 +247,12 @@ async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
             assert_eq!(login.state.secret(), &transaction.state);
             assert_eq!(query["nonce"], transaction.nonce);
             assert_eq!(query["code_challenge_method"], "S256");
+            assert!(!query.contains_key("claims"));
+
             let challenge = PkceCodeChallenge::from_code_verifier_sha256(&PkceCodeVerifier::new(
                 transaction.pkce_verifier.clone(),
             ));
+
             assert_eq!(query["code_challenge"], challenge.as_str());
             assert_eq!(
                 query.get("max_age").map(|age| age.to_string()),
@@ -190,7 +263,10 @@ async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
             assert_eq!(transaction.tenant_id, tenant_id());
             assert_eq!(transaction.oidc_config_hash, config_hash(&config).unwrap());
             assert_eq!(transaction.max_age_seconds, max_age_seconds);
-            assert_eq!(transaction.return_path, "/");
+            assert_eq!(
+                transaction.return_path,
+                if index == 0 { "/workspace" } else { "/" }
+            );
             assert!(transaction.created_at >= before);
             assert!(transaction.created_at <= Utc::now());
             assert_eq!(transaction.expires_at, login.expires_at);
@@ -206,6 +282,7 @@ async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
                 transaction.browser_binding_hash,
                 *login.browser_binding.secret()
             );
+
             for secret in [
                 &transaction.pkce_verifier,
                 login.browser_binding.secret(),
@@ -213,6 +290,7 @@ async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
             ] {
                 assert!(!login.authorization_url.as_str().contains(secret));
             }
+
             assert_eq!(transaction.state.len(), 43);
             assert_eq!(transaction.nonce.len(), 43);
             assert_eq!(transaction.pkce_verifier.len(), 43);
@@ -232,12 +310,39 @@ async fn login_persists_bound_transactions_and_builds_code_pkce_urls() {
 }
 
 #[tokio::test]
+async fn cache_hit_skips_network_discovery_completely() {
+    let mut pending = MockPendingLoginRepository::new();
+    pending
+        .expect_create()
+        .once()
+        .returning(|_, transaction| Ok(transaction));
+
+    let cached = parsed_metadata(metadata());
+    let mut cache = MockOidcProviderCache::new();
+    cache
+        .expect_get()
+        .with(eq("https://idp.example/tenant"))
+        .once()
+        .return_once(move |_| Some(cached));
+
+    let result = service(Some(AuthConfig::Oidc(config())), pending, cache)
+        .login_tenant_with_http_client("acme", &Provider::empty())
+        .await;
+
+    assert!(result.is_ok());
+}
+
+#[tokio::test]
 async fn unknown_and_disabled_tenants_fail_before_discovery_or_writes() {
     for auth in [None, Some(AuthConfig::Disabled)] {
         let unknown = auth.is_none();
-        let result = service(auth, MockPendingLoginRepository::new())
-            .login_tenant("acme")
-            .await;
+        let result = service(
+            auth,
+            MockPendingLoginRepository::new(),
+            MockOidcProviderCache::new(),
+        )
+        .login_tenant("acme")
+        .await;
 
         if unknown {
             assert!(matches!(
@@ -255,11 +360,10 @@ async fn unknown_and_disabled_tenants_fail_before_discovery_or_writes() {
 
 #[tokio::test]
 async fn invalid_slugs_fail_before_repository_access() {
-    let auth = AuthenticationService::new(
-        Arc::new(MockUserRepository::new()),
-        Arc::new(MockTenantRepository::new()),
-        Arc::new(MockPendingLoginRepository::new()),
-        crate::authn::test_support::session_tokens(),
+    let auth = service_with_mocks(
+        MockTenantRepository::new(),
+        MockPendingLoginRepository::new(),
+        MockOidcProviderCache::new(),
     );
 
     assert!(matches!(
@@ -280,6 +384,7 @@ fn insecure_development_urls_are_restricted_to_literal_loopback_hosts() {
         assert!(!is_allowed_oidc_url(&url, false));
         assert!(is_allowed_oidc_url(&url, true));
     }
+
     for value in [
         "http://example.com",
         "http://localhost.example.com",
@@ -303,6 +408,10 @@ async fn invalid_configuration_fails_before_discovery_or_writes() {
         ("redirect_uri", "/auth/callback"),
         ("redirect_uri", "http://app.example/callback"),
         ("redirect_uri", "https://app.example/callback#fragment"),
+        (
+            "redirect_uri",
+            "https://app.example/callback?tenant_id=00000000-0000-0000-0000-000000000099",
+        ),
     ] {
         let mut config = serde_json::to_value(config()).unwrap();
         config[field] = json!(value);
@@ -310,6 +419,7 @@ async fn invalid_configuration_fails_before_discovery_or_writes() {
         let result = service(
             Some(AuthConfig::Oidc(config)),
             MockPendingLoginRepository::new(),
+            MockOidcProviderCache::new(),
         )
         .login_tenant("acme")
         .await;
@@ -325,7 +435,7 @@ async fn invalid_configuration_fails_before_discovery_or_writes() {
 }
 
 #[tokio::test]
-async fn unusable_providers_fail_without_persisting_transactions() {
+async fn unusable_providers_fail_without_caching_or_persisting_transactions() {
     for (field, value) in [
         ("response_types_supported", json!(["id_token"])),
         ("code_challenge_methods_supported", json!(["plain"])),
@@ -341,12 +451,14 @@ async fn unusable_providers_fail_without_persisting_transactions() {
         ),
         ("token_endpoint", json!(null)),
         ("token_endpoint", json!("http://idp.example/token")),
+        ("userinfo_endpoint", json!("http://idp.example/userinfo")),
     ] {
         let mut metadata = metadata();
         metadata[field] = value;
         let result = service(
             Some(AuthConfig::Oidc(config())),
             MockPendingLoginRepository::new(),
+            cache_miss_without_insert(),
         )
         .login_tenant_with_http_client("acme", &Provider::new(metadata))
         .await;
@@ -355,6 +467,71 @@ async fn unusable_providers_fail_without_persisting_transactions() {
             matches!(result, Err(AuthenticationServiceError::UnsupportedProvider)),
             "{field}"
         );
+    }
+}
+
+#[test]
+fn client_auth_type_prefers_basic_and_supports_post() {
+    let default_meta = parsed_metadata(metadata());
+
+    assert!(matches!(
+        client_auth_type(&default_meta),
+        Some(AuthType::BasicAuth)
+    ));
+
+    let mut both = metadata();
+    both["token_endpoint_auth_methods_supported"] =
+        json!(["client_secret_post", "client_secret_basic"]);
+
+    assert!(matches!(
+        client_auth_type(&parsed_metadata(both)),
+        Some(AuthType::BasicAuth)
+    ));
+
+    let mut post_only = metadata();
+    post_only["token_endpoint_auth_methods_supported"] = json!(["client_secret_post"]);
+
+    assert!(matches!(
+        client_auth_type(&parsed_metadata(post_only)),
+        Some(AuthType::RequestBody)
+    ));
+
+    let mut unsupported = metadata();
+    unsupported["token_endpoint_auth_methods_supported"] = json!(["private_key_jwt"]);
+
+    assert!(client_auth_type(&parsed_metadata(unsupported)).is_none());
+}
+
+#[tokio::test]
+async fn providers_without_rfc9207_iss_support_and_with_client_secret_post_are_accepted() {
+    let mut without_iss_flag = metadata();
+    without_iss_flag
+        .as_object_mut()
+        .unwrap()
+        .remove("authorization_response_iss_parameter_supported");
+
+    let mut iss_false = metadata();
+    iss_false["authorization_response_iss_parameter_supported"] = json!(false);
+
+    let mut post_only = metadata();
+    post_only["token_endpoint_auth_methods_supported"] = json!(["client_secret_post"]);
+
+    for provider_metadata in [without_iss_flag, iss_false, post_only] {
+        let mut pending = MockPendingLoginRepository::new();
+        pending
+            .expect_create()
+            .once()
+            .returning(|_, transaction| Ok(transaction));
+
+        let result = service(
+            Some(AuthConfig::Oidc(config())),
+            pending,
+            cache_miss_and_insert(),
+        )
+        .login_tenant_with_http_client("acme", &Provider::new(provider_metadata))
+        .await;
+
+        assert!(result.is_ok());
     }
 }
 
@@ -371,6 +548,7 @@ async fn discovery_rejects_issuer_mismatches_and_insecure_jwks_before_fetching_k
         let result = service(
             Some(AuthConfig::Oidc(config())),
             MockPendingLoginRepository::new(),
+            cache_miss_without_insert(),
         )
         .login_tenant_with_http_client("acme", &provider)
         .await;
@@ -398,6 +576,7 @@ async fn discovery_does_not_follow_redirect_responses() {
     let result = service(
         Some(AuthConfig::Oidc(config())),
         MockPendingLoginRepository::new(),
+        cache_miss_without_insert(),
     )
     .login_tenant_with_http_client("acme", &provider)
     .await;
@@ -417,9 +596,14 @@ async fn persistence_failure_never_returns_redirect_instructions() {
             std::io::Error::other("database unavailable").into(),
         ))
     });
-    let result = service(Some(AuthConfig::Oidc(config())), pending)
-        .login_tenant_with_http_client("acme", &Provider::new(metadata()))
-        .await;
+
+    let result = service(
+        Some(AuthConfig::Oidc(config())),
+        pending,
+        cache_miss_and_insert(),
+    )
+    .login_tenant_with_http_client("acme", &Provider::new(metadata()))
+    .await;
 
     assert!(matches!(
         result,
@@ -435,11 +619,11 @@ async fn tenant_repository_errors_propagate() {
             std::io::Error::other("database unavailable").into(),
         ))
     });
-    let service = AuthenticationService::new(
-        Arc::new(MockUserRepository::new()),
-        Arc::new(tenants),
-        Arc::new(MockPendingLoginRepository::new()),
-        crate::authn::test_support::session_tokens(),
+
+    let service = service_with_mocks(
+        tenants,
+        MockPendingLoginRepository::new(),
+        MockOidcProviderCache::new(),
     );
 
     assert!(matches!(

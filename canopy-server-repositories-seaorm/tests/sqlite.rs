@@ -198,7 +198,6 @@ async fn service_accounts_api_tokens_and_creator_deletion() {
                 details: UserDetails::Human(HumanDetails {
                     email: "admin@acme.test".into(),
                     email_verified: true,
-                    avatar_url: None,
                 }),
             },
         )
@@ -288,7 +287,6 @@ async fn service_accounts_api_tokens_and_creator_deletion() {
                 details: Some(UserDetailsPatch::Human(HumanDetails {
                     email: "nope@acme.test".into(),
                     email_verified: true,
-                    avatar_url: None,
                 })),
                 ..Default::default()
             },
@@ -451,7 +449,6 @@ async fn user_query_and_effective_policy_support_membership_search_and_paginatio
                 details: UserDetails::Human(HumanDetails {
                     email: "alice@example.com".to_owned(),
                     email_verified: true,
-                    avatar_url: None,
                 }),
             },
         )
@@ -467,7 +464,6 @@ async fn user_query_and_effective_policy_support_membership_search_and_paginatio
                 details: UserDetails::Human(HumanDetails {
                     email: "bob@example.com".to_owned(),
                     email_verified: true,
-                    avatar_url: None,
                 }),
             },
         )
@@ -520,7 +516,6 @@ async fn user_query_and_effective_policy_support_membership_search_and_paginatio
                 details: UserDetails::Human(HumanDetails {
                     email: "dormant@example.com".to_owned(),
                     email_verified: true,
-                    avatar_url: None,
                 }),
             },
         )

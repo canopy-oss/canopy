@@ -15,6 +15,7 @@ use redis::{
     AsyncCommands, Client,
     aio::{ConnectionManager, ConnectionManagerConfig},
 };
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::BroadcastStream;
 
@@ -36,11 +37,18 @@ use wire_message::WireMessage;
 /// Default local buffer capacity per subscribed channel.
 pub const DEFAULT_CHANNEL_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
+fn default_channel_capacity() -> NonZeroUsize {
+    DEFAULT_CHANNEL_CAPACITY
+}
+
 /// Configuration for [`RedisEventBus`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RedisEventBusConfig {
     pub url: RedisUrl,
+    #[serde(default)]
     pub channel_prefix: ChannelPrefix,
+    #[serde(default = "default_channel_capacity")]
     pub channel_capacity: NonZeroUsize,
 }
 

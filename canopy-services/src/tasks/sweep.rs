@@ -3,6 +3,7 @@ use std::{sync::Arc, time::Duration};
 use async_trait::async_trait;
 use canopy_server_repositories::task::TaskRepository;
 use chrono::{Duration as ChronoDuration, Utc};
+use serde::{Deserialize, Serialize};
 
 use super::ScheduledTask;
 
@@ -11,10 +12,13 @@ const DEFAULT_SWEEP_BATCH_SIZE: u64 = 1000;
 const DEFAULT_COMPLETED_TASK_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Schedule, batch, and retention settings for [`SweepTerminalTasks`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct SweepTerminalTasksConfig {
+    #[serde(with = "humantime_serde")]
     pub interval: Duration,
     pub batch_size: u64,
+    #[serde(with = "humantime_serde")]
     pub retention: Duration,
 }
 

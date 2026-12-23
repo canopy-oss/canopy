@@ -7,6 +7,7 @@ mod m20261216_000006_acp_sessions;
 mod m20261219_000007_webhooks;
 mod m20261222_000008_rpc_idempotency_keys;
 mod m20261222_000009_tasks;
+mod m20261222_000010_drop_user_avatar_url;
 
 use anyhow::{Result, ensure};
 use sea_orm::DatabaseConnection;
@@ -26,6 +27,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261219_000007_webhooks::Migration),
             Box::new(m20261222_000008_rpc_idempotency_keys::Migration),
             Box::new(m20261222_000009_tasks::Migration),
+            Box::new(m20261222_000010_drop_user_avatar_url::Migration),
         ]
     }
 }

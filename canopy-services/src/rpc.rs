@@ -91,7 +91,8 @@ impl<T> PluginData<T> {
 }
 
 /// Service-level limits and cache settings for [`PluginService`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct PluginServiceConfig {
     pub manifest_cache_capacity: NonZeroUsize,
     pub max_payload_bytes: usize,
@@ -530,8 +531,8 @@ impl PluginService {
             .effective_policy(principal.tenant_id, instance_id)
             .await?;
 
-        let membership =
-            membership_filter_for_policy(policy).map_err(PluginServiceError::InternalEngineError)?;
+        let membership = membership_filter_for_policy(policy)
+            .map_err(PluginServiceError::InternalEngineError)?;
 
         let page = self
             .users

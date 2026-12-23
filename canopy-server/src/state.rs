@@ -5,9 +5,7 @@ use canopy_plugin_cache::{
     PluginCache, ReadThroughCache, storage::disk_lru::DiskBackedPluginStorage,
 };
 use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
-use canopy_server_event_bus::{
-    EventBus, InMemoryEventBusConfig, LocalEventBus, RedisEventBus, RedisEventBusConfig,
-};
+use canopy_server_event_bus::{EventBus, EventBusConfig, LocalEventBus, RedisEventBus};
 use canopy_server_repositories_seaorm::{
     SeaOrmAcpSessionRepository, SeaOrmIdempotencyRepository, SeaOrmOAuthRepository,
     SeaOrmPendingLoginRepository, SeaOrmPendingOAuthAuthorizationRepository,
@@ -17,7 +15,8 @@ use canopy_server_repositories_seaorm::{
 use canopy_services::{
     acp::{AcpService, AcpServiceConfig, AgentTransportPolicy},
     authn::{
-        AccountVerifier, AuthenticationService, BearerAuthService, SessionConfig, SessionService,
+        AccountVerifier, AuthenticationService, AuthenticationServiceConfig, BearerAuthService,
+        MokaOidcProviderCache, OidcProviderCache, SessionService,
         oauth::{
             self, ApiScope, AuthorizationServer, HttpClientMetadataResolver, OAuthConfig,
             OAuthConsentService, OAuthResourceService, PublicOrigin,
@@ -25,14 +24,15 @@ use canopy_services::{
     },
     authz::AuthorizationService,
     bootstrap::BootstrapService,
-    events::{EventService, EventServiceConfig},
+    events::EventService,
     health::HealthCheckService,
+    object_storage::ObjectStorage,
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
     tasks::{CanopyTasks, register_canopy_tasks},
     tenant::TenantService,
     token::{TokenFactory, TokenGenerator},
-    user::UserService,
+    user::{UserProfileStorage, UserService},
     utils::http::{CanopyHttpClient, HttpConfig},
     webhook::WebhookService,
 };
@@ -68,7 +68,7 @@ impl AppState {
         let registries = config
             .registries
             .iter()
-            .map(|registry| OciRegistry::new(&registry.host, RegistryAuth::Anonymous))
+            .map(|registry| OciRegistry::new(registry.host(), RegistryAuth::Anonymous))
             .collect::<Result<Vec<_>, _>>()?;
 
         let write_registry = registries
@@ -94,10 +94,7 @@ impl AppState {
             DiskBackedPluginStorage::new(config.plugin_cache.directory.clone()),
         ));
 
-        let url = std::env::var("CANOPY_SERVER_DATABASE_URL")
-            .unwrap_or_else(|_| config.database.url.clone());
-
-        let db = canopy_server_repositories_seaorm::connect(&url).await?;
+        let db = canopy_server_repositories_seaorm::connect(&config.database.url).await?;
 
         if config.database.migrate_on_startup {
             canopy_server_repositories_seaorm::migrate(&db).await?;
@@ -113,37 +110,15 @@ impl AppState {
         let sessions = Arc::new(SessionService::new(
             Arc::new(canopy_server_repositories_seaorm::SeaOrmSessionRepository::new(db.clone())),
             accounts.clone(),
-            SessionConfig {
-                lifetime_seconds: config.session.lifetime_seconds,
-            },
+            config.session.clone(),
         )?);
 
         let events_bus: Arc<dyn EventBus> = match &config.event_bus {
-            crate::config::EventBus::Local { channel_capacity } => {
-                Arc::new(LocalEventBus::new(InMemoryEventBusConfig {
-                    channel_capacity: channel_capacity.get(),
-                }))
-            }
-
-            crate::config::EventBus::Redis {
-                url,
-                channel_prefix,
-                channel_capacity,
-            } => {
-                let url = match std::env::var("CANOPY_SERVER_EVENT_BUS_REDIS_URL") {
-                    Ok(value) => value
-                        .parse()
-                        .context("parse CANOPY_SERVER_EVENT_BUS_REDIS_URL")?,
-                    Err(_) => url.clone(),
-                };
-
-                let bus = RedisEventBus::connect(RedisEventBusConfig {
-                    url,
-                    channel_prefix: channel_prefix.clone(),
-                    channel_capacity: *channel_capacity,
-                })
-                .await
-                .context("connect to redis event bus")?;
+            EventBusConfig::Local(local) => Arc::new(LocalEventBus::new(local.clone())),
+            EventBusConfig::Redis(redis) => {
+                let bus = RedisEventBus::connect(redis.clone())
+                    .await
+                    .context("connect to redis event bus")?;
 
                 tracing::info!("connected to redis event bus");
 
@@ -153,31 +128,40 @@ impl AppState {
 
         let tokens: Arc<dyn TokenFactory> = Arc::new(TokenGenerator::new());
 
+        let object_storage = config
+            .object_storage
+            .build()
+            .context("initialize object storage")?;
+
+        let profile_storage: Arc<dyn ObjectStorage> = Arc::new(UserProfileStorage::new(
+            object_storage,
+            config.user_profile_storage.clone(),
+        ));
+
         let users = Arc::new(UserService::new(
             user_repository.clone(),
             accounts.clone(),
             tokens.clone(),
+            profile_storage.clone(),
         ));
 
-        let mut auth = AuthenticationService::new(
+        let provider_cache: Arc<dyn OidcProviderCache> = Arc::new(MokaOidcProviderCache::new(
+            config.oidc_provider_cache.clone(),
+        ));
+
+        let auth = AuthenticationService::new(
             user_repository.clone(),
             tenant_repository.clone(),
             Arc::new(SeaOrmPendingLoginRepository::new(db.clone())),
             sessions.clone(),
+            profile_storage,
+            provider_cache,
+            AuthenticationServiceConfig {
+                allow_insecure_loopback: config.allow_insecure_loopback,
+            },
         );
 
-        if config.allow_insecure_loopback_auth {
-            auth = auth.with_insecure_loopback_for_development();
-        }
-
-        let oauth_origin = match &config.public_origin {
-            Some(origin) => origin.clone(),
-            None => config
-                .session
-                .issuer
-                .parse::<PublicOrigin>()
-                .map_err(|error| anyhow::anyhow!("invalid OAuth origin: {error}"))?,
-        };
+        let oauth_origin = config.public_origin.clone();
 
         let mcp_resource = oauth_origin.join_path("/mcp");
         let api_resource = oauth_origin.join_path("/api");
@@ -188,7 +172,7 @@ impl AppState {
             .supported_scope("mcp:access")
             .supported_scopes(ApiScope::ALL)
             .default_scope("mcp:access")
-            .allow_insecure_loopback(config.allow_insecure_loopback_auth)
+            .allow_insecure_loopback(config.allow_insecure_loopback)
             .build();
 
         let oauth_repository = SeaOrmOAuthRepository::new(db.clone());
@@ -251,8 +235,8 @@ impl AppState {
         let acp_client = Arc::new(AcpSdkClient::default());
 
         let agent_transport_policy = AgentTransportPolicy {
-            allow_insecure_loopback: config.allow_insecure_loopback_auth,
-            allow_stdio: config.agents.allow_stdio_transport,
+            allow_insecure_loopback: config.allow_insecure_loopback,
+            allow_stdio: config.agents.allow_stdio,
         };
 
         let acp_config = AcpServiceConfig::builder(oauth_origin)
@@ -270,7 +254,7 @@ impl AppState {
 
         let plugin_executor = Arc::new(canopy_plugin_executor_quickjs::QuickJsPluginExecutor::new(
             plugins.clone(),
-            (&config.rpc).into(),
+            config.plugin_executor.clone(),
         ));
 
         let idempotency_repository = Arc::new(SeaOrmIdempotencyRepository::new(db.clone()));
@@ -284,14 +268,14 @@ impl AppState {
             authorization.clone(),
             plugin_executor,
             task_wakeup.clone(),
-            (&config.rpc).into(),
+            config.rpc.clone(),
         ));
 
         if config.worker.enabled {
             register_canopy_tasks(
                 WorkerRuntime::builder().with_task_queue(
                     task_repository.clone(),
-                    (&config.worker).into(),
+                    config.worker.queue,
                     task_wakeup.clone(),
                 ),
                 CanopyTasks {
@@ -320,7 +304,7 @@ impl AppState {
             rpc.clone(),
             Arc::new(accounts),
             tokens,
-            config.public_origin.clone(),
+            Some(config.public_origin.clone()),
         ));
 
         let tenants = Arc::new(TenantService::new(
@@ -340,8 +324,8 @@ impl AppState {
 
         Ok(Self {
             auth_cookies: AuthCookies::for_origin(
-                config.public_origin.as_ref().map(PublicOrigin::as_str),
-                config.allow_insecure_loopback_auth,
+                Some(config.public_origin.as_str()),
+                config.allow_insecure_loopback,
             ),
             auth: Arc::new(auth),
             oauth_server,
@@ -358,11 +342,11 @@ impl AppState {
             events: Arc::new(EventService::new(
                 authorization,
                 events_bus,
-                EventServiceConfig::default(),
+                config.events.clone(),
             )),
             health_check: Arc::new(HealthCheckService),
             bootstrap,
-            public_origin: config.public_origin.clone(),
+            public_origin: Some(config.public_origin.clone()),
         })
     }
 }

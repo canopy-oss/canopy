@@ -5,10 +5,7 @@ use std::{
     time::Duration,
 };
 
-use openidconnect::reqwest::{
-    self,
-    dns::{Addrs, Name, Resolve, Resolving},
-};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_POOL_MAX_IDLE_PER_HOST: usize = 4;
@@ -98,11 +95,13 @@ impl HttpConfigBuilder {
 #[derive(Clone, Debug)]
 pub struct CanopyHttpClient {
     inner: reqwest::Client,
+    allow_insecure_loopback: bool,
 }
 
 impl CanopyHttpClient {
     pub fn new(config: HttpConfig) -> Result<Self, HttpClientError> {
-        let dns = Arc::new(ValidatedDnsResolver::new(config.allow_insecure_loopback));
+        let allow_insecure_loopback = config.allow_insecure_loopback;
+        let dns = Arc::new(ValidatedDnsResolver::new(allow_insecure_loopback));
 
         let redirect_policy = if config.follow_redirects {
             reqwest::redirect::Policy::default()
@@ -128,7 +127,14 @@ impl CanopyHttpClient {
             .build()
             .map_err(|err| HttpClientError::InvalidConfiguration(err.into()))?;
 
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            allow_insecure_loopback,
+        })
+    }
+
+    pub fn allows_insecure_loopback(&self) -> bool {
+        self.allow_insecure_loopback
     }
 }
 

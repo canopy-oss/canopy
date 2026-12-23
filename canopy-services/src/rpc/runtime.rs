@@ -332,7 +332,8 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
     ) -> Result<InstanceUserProfilePage, PluginRuntimeError> {
         let mut transaction = self.transaction.lock().await;
         let policy = transaction.effective_policy(self.instance_id).await?;
-        let membership = membership_filter_for_policy(policy).map_err(PluginRuntimeError::Engine)?;
+        let membership =
+            membership_filter_for_policy(policy).map_err(PluginRuntimeError::Engine)?;
 
         let page = transaction
             .query_users(UserQuery {

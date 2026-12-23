@@ -3,6 +3,7 @@ use std::{sync::Arc, time::Duration};
 use async_trait::async_trait;
 use canopy_server_repositories::idempotency::IdempotencyRepository;
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 
 use crate::tasks::ScheduledTask;
 
@@ -10,8 +11,10 @@ const DEFAULT_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const DEFAULT_SWEEP_BATCH_SIZE: u64 = 1000;
 
 /// Schedule and batch settings for [`SweepIdempotencyKeys`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct SweepIdempotencyKeysConfig {
+    #[serde(with = "humantime_serde")]
     pub interval: Duration,
     pub batch_size: u64,
 }

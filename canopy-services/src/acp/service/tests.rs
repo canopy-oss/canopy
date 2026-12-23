@@ -596,7 +596,6 @@ async fn agent_crud_enforces_admin_role_and_transport_policy() {
                 details: UserDetails::Human(HumanDetails {
                     email: "human@example.com".into(),
                     email_verified: true,
-                    avatar_url: None,
                 }),
                 created_at: Utc::now(),
             }))

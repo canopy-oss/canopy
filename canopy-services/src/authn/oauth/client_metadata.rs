@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use oauth_as::ClientIdUrl;
-use openidconnect::reqwest;
 
 use crate::utils::http::CanopyHttpClient;
 

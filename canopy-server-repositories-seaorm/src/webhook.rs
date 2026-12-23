@@ -193,7 +193,6 @@ mod tests {
                     details: UserDetails::Human(HumanDetails {
                         email: "admin@example.com".into(),
                         email_verified: true,
-                        avatar_url: None,
                     }),
                 },
             )

@@ -29,7 +29,6 @@ fn human_details(email: &str) -> HumanDetails {
     HumanDetails {
         email: email.into(),
         email_verified: true,
-        avatar_url: Some("https://example.test/avatar.png".into()),
     }
 }
 

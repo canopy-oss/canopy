@@ -557,7 +557,6 @@ async fn create_list_and_delete_enforce_authz_service_account_kind_expiration_an
         details: UserDetails::Human(HumanDetails {
             email: "human@example.com".into(),
             email_verified: true,
-            avatar_url: None,
         }),
         created_at: Utc::now(),
     };

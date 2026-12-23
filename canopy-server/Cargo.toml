@@ -10,6 +10,7 @@ web = []
 
 [dependencies]
 chrono = "0.4"
+config = { version = "0.15", default-features = false, features = ["toml"] }
 dirs = "6"
 anyhow = "1"
 async-trait = "0.1.92"
@@ -31,10 +32,10 @@ oauth-as = { version = "1", features = ["http", "axum", "cimd", "consent", "reso
 oci-client = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+thiserror = "2"
 time = "0.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
 tokio-util = { version = "0.7", features = ["io"] }
-toml = "0.8"
 tower = { version = "0.5", features = ["limit"] }
 tower-http = { version = "0.6", features = ["trace", "set-header", "fs"] }
 tracing = "0.1"

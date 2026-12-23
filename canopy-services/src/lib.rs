@@ -5,6 +5,7 @@ pub mod bootstrap;
 pub mod events;
 pub mod health;
 pub mod idempotency;
+pub mod object_storage;
 pub mod plugin_assets;
 pub mod rpc;
 pub mod tasks;

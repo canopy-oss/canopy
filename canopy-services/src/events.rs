@@ -81,7 +81,8 @@ impl SubscriptionSet {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct EventServiceConfig {
     pub max_subscriptions: usize,
 }

@@ -169,7 +169,6 @@ impl TryFrom<Model> for User {
                 UserDetails::Human(HumanDetails {
                     email,
                     email_verified: model.email_verified,
-                    avatar_url: model.avatar_url,
                 })
             }
             Kind::ServiceAccount => UserDetails::ServiceAccount(ServiceAccountDetails {
@@ -238,7 +237,6 @@ pub(super) async fn create(
         email: Set(None),
         email_key: Set(None),
         email_verified: Set(false),
-        avatar_url: Set(None),
         description: Set(None),
         system_prompt: Set(None),
         agent_transport: Set(None),
@@ -254,7 +252,6 @@ pub(super) async fn create(
             model.email_key = Set(Some(details.email.to_lowercase()));
             model.email = Set(Some(details.email));
             model.email_verified = Set(details.email_verified);
-            model.avatar_url = Set(details.avatar_url);
         }
         UserDetails::ServiceAccount(details) => {
             model.kind = Set(Kind::ServiceAccount);
@@ -494,7 +491,6 @@ pub(super) async fn update(
                 changes.email_key = Set(Some(human.email.to_lowercase()));
                 changes.email = Set(Some(human.email));
                 changes.email_verified = Set(human.email_verified);
-                changes.avatar_url = Set(human.avatar_url);
                 changes.profile_synced_at = Set(Utc::now());
             }
             UserDetailsPatch::ServiceAccount { description } => {

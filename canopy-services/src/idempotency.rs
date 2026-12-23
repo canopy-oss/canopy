@@ -7,7 +7,7 @@ use canopy_server_repositories::idempotency::{
     IdempotencyResponse, IdempotencyScope, IdempotencyStatus,
 };
 use chrono::{Duration as ChronoDuration, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -18,9 +18,12 @@ const DEFAULT_IDEMPOTENCY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DEFAULT_IDEMPOTENCY_LEASE_DURATION: Duration = Duration::from_secs(35);
 
 /// Retention and in-flight lease settings for [`IdempotentRequest`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct IdempotencyConfig {
+    #[serde(with = "humantime_serde")]
     pub ttl: Duration,
+    #[serde(with = "humantime_serde")]
     pub lease_duration: Duration,
 }
 

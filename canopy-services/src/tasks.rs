@@ -29,7 +29,7 @@ use crate::{
 pub mod config;
 mod sweep;
 
-pub use config::{IdempotencyKeysSweep, IntervalSweep, TerminalTasksSweep, WorkerSweeps};
+pub use config::WorkerSweeps;
 pub use sweep::{SweepTerminalTasks, SweepTerminalTasksConfig};
 
 pub const DEFAULT_TASK_MAX_ATTEMPTS: u32 = 5;
@@ -122,23 +122,20 @@ pub fn register_canopy_tasks<R: TaskRegistry, O: Storage + Send + Sync + 'static
         registry = registry
             .register_scheduled(SweepIdempotencyKeys::new(
                 deps.idempotency,
-                (&deps.sweeps.idempotency_keys).into(),
+                deps.sweeps.idempotency_keys,
             ))
             .register_scheduled(SweepTerminalTasks::new(
                 deps.tasks,
-                (&deps.sweeps.terminal_tasks).into(),
+                deps.sweeps.terminal_tasks,
             ))
-            .register_scheduled(SweepSessions::new(
-                deps.sessions,
-                (&deps.sweeps.sessions).into(),
-            ))
+            .register_scheduled(SweepSessions::new(deps.sessions, deps.sweeps.sessions))
             .register_scheduled(SweepOAuthStorage::new(
                 deps.oauth_store,
-                (&deps.sweeps.oauth_storage).into(),
+                deps.sweeps.oauth_storage,
             ))
             .register_scheduled(SweepPendingOAuth::new(
                 deps.pending_oauth,
-                (&deps.sweeps.pending_oauth).into(),
+                deps.sweeps.pending_oauth,
             ));
     }
 

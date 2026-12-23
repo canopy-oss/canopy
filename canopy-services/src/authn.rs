@@ -1,18 +1,23 @@
 use std::{collections::BTreeSet, sync::Arc};
 
+use async_trait::async_trait;
 use canopy_protocol::{AcpSessionId, ApiTokenId, Scope, WebhookId};
 use canopy_server_repositories::pending_login::{
     PendingLoginRepository, PendingLoginRepositoryError,
 };
 use canopy_server_repositories::tenant::{TenantId, TenantRepository, TenantRepositoryError};
 use canopy_server_repositories::users::{
-    HumanDetails, NewUser, OIDCInfo, User, UserDetails, UserDetailsPatch, UserPatch,
+    HumanDetails, NewUser, OIDCInfo, User, UserDetails, UserDetailsPatch, UserId, UserPatch,
     UserRepository, UserRepositoryError, UserRepositoryTransaction, UserRole, UserStatus,
 };
+use chrono::{DateTime, Utc};
+
+use crate::object_storage::ObjectStorage;
 
 mod account;
 pub mod bearer;
 mod callback;
+mod discovery;
 mod login;
 pub mod oauth;
 mod session;
@@ -26,6 +31,12 @@ mod tests;
 pub use account::{AccountVerifier, AccountVerifierError, ActiveAccount};
 pub use bearer::{API_TOKEN_PREFIX, BearerAuthError, BearerAuthService};
 pub use callback::{LoginCallback, LoginSession, valid_login_secret, valid_return_path};
+#[cfg(any(test, feature = "mock"))]
+pub use discovery::MockOidcProviderCache;
+pub use discovery::{
+    MokaOidcProviderCache, MokaOidcProviderCacheConfig, OidcProviderCache, OidcProviderMetadata,
+    PkceProviderMetadata,
+};
 pub use login::TenantLogin;
 pub use session::{SessionConfig, SessionService, session_hash};
 
@@ -171,12 +182,35 @@ impl From<AccountVerifierError> for AuthenticationServiceError {
     }
 }
 
+/// Issues persisted user sessions after identity verification.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+#[async_trait]
+pub trait SessionIssuer: Send + Sync {
+    async fn issue(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        identity_provider_issuer: String,
+        authenticated_at: DateTime<Utc>,
+    ) -> Result<(String, DateTime<Utc>), AuthenticationServiceError>;
+}
+
+/// Configuration for [`AuthenticationService`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthenticationServiceConfig {
+    /// Local-development opt-in permitting literal loopback hosts over HTTP.
+    pub allow_insecure_loopback: bool,
+}
+
 pub struct AuthenticationService {
     user_repository: Arc<dyn UserRepository>,
     tenant_repository: Arc<dyn TenantRepository>,
     pending_login_repository: Arc<dyn PendingLoginRepository>,
-    session_tokens: Arc<SessionService>,
-    allow_insecure_loopback: bool,
+    session_issuer: Arc<dyn SessionIssuer>,
+    profile_storage: Arc<dyn ObjectStorage>,
+    provider_cache: Arc<dyn OidcProviderCache>,
+    config: AuthenticationServiceConfig,
 }
 
 impl AuthenticationService {
@@ -184,21 +218,20 @@ impl AuthenticationService {
         user_repository: Arc<dyn UserRepository>,
         tenant_repository: Arc<dyn TenantRepository>,
         pending_login_repository: Arc<dyn PendingLoginRepository>,
-        session_tokens: Arc<SessionService>,
+        session_issuer: Arc<dyn SessionIssuer>,
+        profile_storage: Arc<dyn ObjectStorage>,
+        provider_cache: Arc<dyn OidcProviderCache>,
+        config: AuthenticationServiceConfig,
     ) -> Self {
         Self {
             user_repository,
             tenant_repository,
             pending_login_repository,
-            session_tokens,
-            allow_insecure_loopback: false,
+            session_issuer,
+            profile_storage,
+            provider_cache,
+            config,
         }
-    }
-
-    /// Explicit local-development opt-in. Only literal loopback hosts may use HTTP.
-    pub fn with_insecure_loopback_for_development(mut self) -> Self {
-        self.allow_insecure_loopback = true;
-        self
     }
 
     /// Resolve claims already verified against this tenant's currently trusted OIDC configuration.
@@ -306,14 +339,8 @@ impl AuthenticationService {
         repository: &mut dyn UserRepositoryTransaction,
         user: User,
         display_name: String,
-        mut details: HumanDetails,
+        details: HumanDetails,
     ) -> Result<User, AuthenticationServiceError> {
-        if details.avatar_url.is_none()
-            && let UserDetails::Human(existing) = user.details
-        {
-            details.avatar_url = existing.avatar_url;
-        }
-
         // Always write the selected user so concurrent deactivation or identity changes conflict.
         Ok(repository
             .update(

@@ -35,8 +35,10 @@ const DEFAULT_MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_MAX_STACK_BYTES: usize = 1024 * 1024;
 
 /// Execution limits for [`QuickJsPluginExecutor`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct QuickJsExecutorConfig {
+    #[serde(with = "humantime_serde")]
     pub invocation_timeout: Duration,
     pub max_module_bytes: u64,
     pub max_memory_bytes: usize,

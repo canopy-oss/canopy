@@ -15,14 +15,19 @@ use crate::{
         API_TOKEN_PREFIX, AccountVerifier, AccountVerifierError, AuthenticatedPrincipal,
         AuthenticationContext,
     },
+    object_storage::{ObjectStorage, ObjectStorageError, ObjectStream},
     token::{SecretToken, TokenFactory},
 };
 
 mod api_token_name;
+mod profile_image_key;
+mod profile_storage;
 #[cfg(test)]
 mod tests;
 
 pub use api_token_name::{ApiTokenName, InvalidApiTokenName};
+pub(crate) use profile_image_key::UserProfileImageKey;
+pub use profile_storage::{UserProfileStorage, UserProfileStorageConfig};
 
 /// Maximum number of user IDs accepted in a single batch lookup.
 pub const MAX_USER_BATCH_SIZE: usize = 100;
@@ -148,10 +153,17 @@ impl From<AccountVerifierError> for UserServiceError {
     }
 }
 
+impl From<ObjectStorageError> for UserServiceError {
+    fn from(error: ObjectStorageError) -> Self {
+        Self::Internal(error.into())
+    }
+}
+
 pub struct UserService {
     user_repository: Arc<dyn UserRepository>,
     accounts: AccountVerifier,
     tokens: Arc<dyn TokenFactory>,
+    profile_storage: Arc<dyn ObjectStorage>,
 }
 
 impl UserService {
@@ -159,12 +171,37 @@ impl UserService {
         user_repository: Arc<dyn UserRepository>,
         accounts: AccountVerifier,
         tokens: Arc<dyn TokenFactory>,
+        profile_storage: Arc<dyn ObjectStorage>,
     ) -> Self {
         Self {
             user_repository,
             accounts,
             tokens,
+            profile_storage,
         }
+    }
+
+    /// Opens a streaming read of the stored profile image for `user_id` within `tenant_id`.
+    pub async fn get_profile_image(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+    ) -> Result<Option<ObjectStream>, UserServiceError> {
+        let key = UserProfileImageKey::new(tenant_id, user_id).into();
+
+        Ok(self.profile_storage.get(&key).await?)
+    }
+
+    /// Streams a profile image into storage for `user_id` within `tenant_id`, overwriting any existing image.
+    pub async fn put_profile_image(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        image: ObjectStream,
+    ) -> Result<(), UserServiceError> {
+        let key = UserProfileImageKey::new(tenant_id, user_id).into();
+
+        Ok(self.profile_storage.put(&key, image).await?)
     }
 
     /// Reads the authenticated user's current profile within the verified tenant.

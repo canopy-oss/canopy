@@ -279,7 +279,6 @@ pub(in crate::routes) mod tests {
                     canopy_server_repositories::users::HumanDetails {
                         email: "alice@example.com".into(),
                         email_verified: true,
-                        avatar_url: None,
                     },
                 ),
                 created_at: now,
@@ -405,7 +404,6 @@ pub(in crate::routes) mod tests {
                     canopy_server_repositories::users::HumanDetails {
                         email: "alice@example.com".into(),
                         email_verified: true,
-                        avatar_url: None,
                     },
                 ),
                 created_at: now,

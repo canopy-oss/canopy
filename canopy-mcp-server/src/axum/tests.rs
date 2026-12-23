@@ -84,7 +84,6 @@ fn sample_user() -> User {
         details: UserDetails::Human(HumanDetails {
             email: "grace@acme.example".into(),
             email_verified: true,
-            avatar_url: None,
         }),
         created_at: now,
     }
@@ -267,6 +266,7 @@ fn build_app() -> Router {
             users.clone(),
             accounts,
             tokens,
+            Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
         )),
         authorization.clone(),
         acp_config,
@@ -778,6 +778,7 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
             users.clone(),
             accounts,
             tokens,
+            Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
         )),
         authorization.clone(),
         acp_config,
@@ -936,6 +937,7 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
         users.clone(),
         accounts.clone(),
         tokens.clone(),
+        Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
     ));
 
     let authorization = Arc::new(AuthorizationService::new(

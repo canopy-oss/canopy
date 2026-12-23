@@ -255,7 +255,6 @@ mod tests {
                 canopy_server_repositories::users::HumanDetails {
                     email: "ada@acme.example".into(),
                     email_verified: true,
-                    avatar_url: None,
                 },
             ),
             created_at: now,

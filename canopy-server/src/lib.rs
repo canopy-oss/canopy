@@ -5,22 +5,16 @@ mod state;
 #[cfg(feature = "web")]
 mod web;
 
+pub use config::Config;
+
 pub async fn router() -> anyhow::Result<axum::Router> {
-    let path = std::env::var_os("CANOPY_SERVER_CONFIG")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            let local = std::path::PathBuf::from("canopy.toml");
+    let config = Config::load()?;
 
-            if local.exists() {
-                return local;
-            }
+    router_with_config(&config).await
+}
 
-            dirs::config_dir()
-                .map(|dir| dir.join("canopy/server/config.toml"))
-                .unwrap_or(local)
-        });
-
-    let state = state::AppState::new(&config::Config::load(&path)?).await?;
+pub async fn router_with_config(config: &Config) -> anyhow::Result<axum::Router> {
+    let state = state::AppState::new(config).await?;
 
     Ok(with_routes(frontend(), state))
 }

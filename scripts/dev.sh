@@ -13,7 +13,7 @@ docker compose version >/dev/null
 set -m
 child_pid=''
 server_pid=''
-dev_dir=''
+staging_dir=''
 compose_started=false
 compose=(docker compose -f compose.yaml -p canopy-dev)
 
@@ -31,10 +31,10 @@ cleanup() {
     fi
     if [[ "$compose_started" == true ]]; then
         echo 'Stopping development dependencies...'
-        "${compose[@]}" down --volumes || status=1
+        "${compose[@]}" stop || status=1
     fi
-    if [[ -n "$dev_dir" ]]; then
-        rm -rf -- "$dev_dir"
+    if [[ -n "$staging_dir" ]]; then
+        rm -rf -- "$staging_dir"
     fi
     exit "$status"
 }
@@ -52,8 +52,7 @@ run() {
     return "$status"
 }
 
-# Fresh layouts and cache allow repeated builds of the same development version.
-dev_dir=$(mktemp -d "${TMPDIR:-/tmp}/canopy-dev.XXXXXX")
+staging_dir=$(mktemp -d "${TMPDIR:-/tmp}/canopy-dev-build.XXXXXX")
 
 # Public development images do not need credentials. A leftover Docker Desktop
 # credential setting should not prevent a Colima-only machine from starting them.
@@ -66,58 +65,44 @@ PY
 )
 if [[ -n "$credential_store" ]] && ! command -v "docker-credential-$credential_store" >/dev/null; then
     dev_docker_host="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
-    mkdir -p "$dev_dir/docker"
-    python3 - "$docker_config_file" "$dev_dir/docker/config.json" <<'PY'
+    mkdir -p "$staging_dir/docker"
+    python3 - "$docker_config_file" "$staging_dir/docker/config.json" <<'PY'
 import json, pathlib, sys
 config = json.loads(pathlib.Path(sys.argv[1]).read_text())
 public_config = {key: config[key] for key in ["cliPluginsExtraDirs"] if key in config}
 pathlib.Path(sys.argv[2]).write_text(json.dumps(public_config))
 PY
     export DOCKER_HOST="$dev_docker_host"
-    export DOCKER_CONFIG="$dev_dir/docker"
+    export DOCKER_CONFIG="$staging_dir/docker"
     echo 'Using an isolated Docker config for public development images (credential helper is missing).'
 fi
-
-cat > "$dev_dir/canopy.toml" <<'CONFIG'
-public_origin = "http://localhost:3000"
-allow_insecure_loopback_auth = true
-[[registries]]
-host = "127.0.0.1:5000"
-plain_http = true
-[plugin_cache]
-directory = "target/plugin-cache"
-[session]
-issuer = "http://localhost:3000"
-lifetime_seconds = 3600
-[agents]
-allow_stdio_transport = true
-CONFIG
-
 
 compose_started=true
 run "${compose[@]}" up -d --wait --wait-timeout 180
 
-export CANOPY_SERVER_DATABASE_URL="${CANOPY_SERVER_DATABASE_URL:-sqlite://$dev_dir/canopy.db}"
-
 echo 'Applying database schema and seeding the acme tenant...'
 run cargo run --locked -p canopy-server-repositories-seaorm --example seed_dev
 run cargo run -p canopy-cli -- plugin build \
-    --manifest-path plugins/todo/canopy-plugin.toml --name canopy/todo --output "$dev_dir/todo.plugin"
+    --manifest-path plugins/todo/canopy-plugin.toml --name canopy/todo --output "$staging_dir/todo.plugin"
 run cargo run -p canopy-cli -- plugin push \
-    "$dev_dir/todo.plugin" 127.0.0.1:5000/canopy/todo:1.0.0 --plain-http
+    "$staging_dir/todo.plugin" 127.0.0.1:5000/canopy/todo:1.0.0 --plain-http
 run cargo run -p canopy-cli -- plugin build \
-    --manifest-path plugins/workspace/canopy-plugin.toml --name canopy/workspace --output "$dev_dir/workspace.plugin"
+    --manifest-path plugins/workspace/canopy-plugin.toml --name canopy/workspace --output "$staging_dir/workspace.plugin"
 run cargo run -p canopy-cli -- plugin push \
-    "$dev_dir/workspace.plugin" 127.0.0.1:5000/canopy/workspace:1.0.0 --plain-http
+    "$staging_dir/workspace.plugin" 127.0.0.1:5000/canopy/workspace:1.0.0 --plain-http
 
 run bash scripts/build-web.sh
 
-export CANOPY_SERVER_CONFIG="$dev_dir/canopy.toml"
-export CANOPY_NSH_WEB_DIR="target/nsh-web"
+export CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK="${CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK:-true}"
+export CANOPY_SERVER_PUBLIC_ORIGIN="${CANOPY_SERVER_PUBLIC_ORIGIN:-http://localhost:3000}"
+export CANOPY_SERVER_REGISTRIES="${CANOPY_SERVER_REGISTRIES:-http://127.0.0.1:5000,ghcr.io}"
+export CANOPY_SERVER_AGENTS__ALLOW_STDIO="${CANOPY_SERVER_AGENTS__ALLOW_STDIO:-true}"
+export CANOPY_NSH_WEB_DIR="${CANOPY_NSH_WEB_DIR:-target/nsh-web}"
+
 echo 'Starting Canopy Server at http://localhost:3000/ (Ctrl-C to stop).'
 echo 'Browser: open http://localhost:3000/ (tenant acme, user alice, password alice-dev-password).'
 echo 'TUI / Desktop: `canopy auth login --server http://localhost:3000`, then `canopy tui` or `cargo run -p canopy-app-native`.'
-CANOPY_SERVER_LISTEN=127.0.0.1:3000 cargo run -p canopy-server &
+cargo run -p canopy-server &
 server_pid=$!
 
 wait "$server_pid"

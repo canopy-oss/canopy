@@ -10,6 +10,7 @@ use std::{
 use async_trait::async_trait;
 use canopy_protocol::TenantId;
 use futures::Stream;
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 
@@ -19,7 +20,8 @@ use crate::{EventBus, EventBusError, EventBusMessage, EventSource, EventStream, 
 const DEFAULT_CHANNEL_CAPACITY: usize = 256;
 
 /// Configuration for [`LocalEventBus`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct InMemoryEventBusConfig {
     pub channel_capacity: usize,
 }

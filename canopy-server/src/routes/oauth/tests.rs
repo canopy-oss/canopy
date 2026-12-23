@@ -62,7 +62,6 @@ async fn build_app() -> Router {
                 canopy_server_repositories::users::HumanDetails {
                     email: "alice@example.com".into(),
                     email_verified: true,
-                    avatar_url: None,
                 },
             ),
         },
@@ -151,7 +150,6 @@ async fn build_app() -> Router {
             details: UserDetails::Human(HumanDetails {
                 email: "alice@example.com".into(),
                 email_verified: true,
-                avatar_url: None,
             }),
             created_at: now,
         }))
@@ -212,6 +210,7 @@ async fn build_app() -> Router {
         users,
         accounts,
         Arc::new(canopy_services::token::TokenGenerator),
+        Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
     ));
     let origins = RequestOrigins::new(Some(ORIGIN.parse().unwrap()));
 

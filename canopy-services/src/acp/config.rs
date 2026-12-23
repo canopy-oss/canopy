@@ -1,5 +1,6 @@
 use std::net::IpAddr;
 
+use serde::{Deserialize, Serialize};
 use url::Host;
 
 use crate::{authn::oauth::PublicOrigin, utils::http::ValidatedDnsResolver};
@@ -7,7 +8,8 @@ use crate::{authn::oauth::PublicOrigin, utils::http::ValidatedDnsResolver};
 use super::{AgentTransport, InvalidAgentTransport};
 
 /// Policy governing permitted agent transport configurations.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct AgentTransportPolicy {
     pub allow_insecure_loopback: bool,
     pub allow_stdio: bool,

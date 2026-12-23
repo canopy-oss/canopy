@@ -730,7 +730,6 @@ async fn instance_user_batch_and_list_endpoints_return_sanitized_profiles() {
         details: UserDetails::Human(HumanDetails {
             email: "alice@example.com".to_owned(),
             email_verified: true,
-            avatar_url: Some("https://example.com/avatar.png".to_owned()),
         }),
         created_at: now,
     };
@@ -808,7 +807,8 @@ async fn instance_user_batch_and_list_endpoints_return_sanitized_profiles() {
         PluginServiceConfig::default(),
     );
 
-    let router = axum::Router::from(router().with_state(Arc::new(rpc))).layer(Extension(verifier()));
+    let router =
+        axum::Router::from(router().with_state(Arc::new(rpc))).layer(Extension(verifier()));
 
     let list_req = Request::builder()
         .method("GET")
@@ -822,10 +822,8 @@ async fn instance_user_batch_and_list_endpoints_return_sanitized_profiles() {
     let list_resp = router.oneshot(list_req).await.unwrap();
     assert_eq!(list_resp.status(), StatusCode::OK);
 
-    let list_body: Value = serde_json::from_slice(
-        &list_resp.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .unwrap();
+    let list_body: Value =
+        serde_json::from_slice(&list_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
 
     assert_eq!(list_body["users"].as_array().unwrap().len(), 1);
     assert_eq!(list_body["users"][0]["display_name"], json!("Alice"));

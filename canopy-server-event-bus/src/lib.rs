@@ -25,6 +25,24 @@ pub use redis::{
     RedisEventBusConfig, RedisUrl,
 };
 
+/// Configuration selecting an [`EventBus`] backend.
+#[cfg(any(feature = "in-memory", feature = "redis"))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "backend", rename_all = "snake_case")]
+pub enum EventBusConfig {
+    #[cfg(feature = "in-memory")]
+    Local(InMemoryEventBusConfig),
+    #[cfg(feature = "redis")]
+    Redis(RedisEventBusConfig),
+}
+
+#[cfg(feature = "in-memory")]
+impl Default for EventBusConfig {
+    fn default() -> Self {
+        Self::Local(InMemoryEventBusConfig::default())
+    }
+}
+
 /// An event bus message pairing an [`Event`] with its server-side access policy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EventBusMessage {

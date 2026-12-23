@@ -1,7 +1,7 @@
-use std::{fmt, str::FromStr};
+use std::{borrow::Cow, fmt, net::IpAddr, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use url::{Host, Url};
+use url::Url;
 
 /// Validation error returned when parsing a [`PublicOrigin`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -20,9 +20,14 @@ pub enum PublicOriginError {
 
 /// Validated, normalized HTTP(S) origin (`scheme://host[:port]`) with no path, query, fragment, or credentials.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct PublicOrigin(Url);
+pub struct PublicOrigin(Cow<'static, str>);
 
 impl PublicOrigin {
+    /// Creates a [`PublicOrigin`] from a prevalidated, normalized static origin string without runtime checks.
+    pub const fn new_unchecked(value: &'static str) -> Self {
+        Self(Cow::Borrowed(value))
+    }
+
     /// Parses and normalizes an HTTP(S) origin string.
     pub fn parse(value: &str) -> Result<Self, PublicOriginError> {
         let trimmed = value.trim_end_matches('/');
@@ -53,36 +58,58 @@ impl PublicOrigin {
             return Err(PublicOriginError::MissingHost);
         }
 
-        Ok(Self(url))
+        Ok(Self(Cow::Owned(
+            url.as_str().trim_end_matches('/').to_owned(),
+        )))
     }
 
     pub fn as_str(&self) -> &str {
-        self.0.as_str().trim_end_matches('/')
+        &self.0
     }
 
     pub fn scheme(&self) -> &str {
-        self.0.scheme()
+        self.0.split_once("://").map_or("", |(scheme, _)| scheme)
     }
 
     pub fn is_https(&self) -> bool {
-        self.0.scheme() == "https"
+        self.scheme() == "https"
     }
 
     pub fn is_loopback(&self) -> bool {
-        match self.0.host() {
-            Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-            Some(Host::Ipv4(addr)) => addr.is_loopback(),
-            Some(Host::Ipv6(addr)) => addr.is_loopback(),
-            None => false,
+        let host = self.host();
+
+        if host.eq_ignore_ascii_case("localhost") {
+            return true;
         }
+
+        let bare = host
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(host);
+
+        IpAddr::from_str(bare).is_ok_and(|addr| addr.is_loopback())
     }
 
     pub fn host(&self) -> &str {
-        self.0.host_str().unwrap_or_default()
+        let authority = self.authority();
+
+        if let Some(end) = authority
+            .starts_with('[')
+            .then(|| authority.find(']'))
+            .flatten()
+        {
+            &authority[..=end]
+        } else {
+            authority
+                .split_once(':')
+                .map_or(authority, |(host, _)| host)
+        }
     }
 
     pub fn authority(&self) -> &str {
-        self.0.authority()
+        self.0
+            .split_once("://")
+            .map_or("", |(_, authority)| authority)
     }
 
     /// Appends a root-relative path to this origin (e.g. `"/mcp"` -> `"https://canopy.example/mcp"`).
@@ -241,6 +268,21 @@ mod tests {
             PublicOrigin::parse("https://localhost/#fragment"),
             Err(PublicOriginError::UnexpectedPathOrQuery)
         );
+    }
+
+    #[test]
+    fn new_unchecked_matches_parsed_origin() {
+        const ORIGIN: PublicOrigin = PublicOrigin::new_unchecked("https://localhost:3000");
+
+        assert_eq!(
+            ORIGIN,
+            PublicOrigin::parse("https://localhost:3000").unwrap()
+        );
+        assert_eq!(ORIGIN.scheme(), "https");
+        assert_eq!(ORIGIN.host(), "localhost");
+        assert_eq!(ORIGIN.authority(), "localhost:3000");
+        assert!(ORIGIN.is_https());
+        assert!(ORIGIN.is_loopback());
     }
 
     #[test]

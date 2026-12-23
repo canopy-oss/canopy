@@ -1,110 +1,85 @@
-use anyhow::{Context, Result, ensure};
-use canopy_services::authn::oauth::PublicOrigin;
-use serde::Deserialize;
 use std::{
-    collections::BTreeSet,
-    num::{NonZeroU64, NonZeroUsize},
+    collections::{BTreeSet, HashMap},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+use anyhow::{Context, Result, ensure};
+use canopy_plugin_executor_quickjs::QuickJsExecutorConfig;
+use canopy_server_event_bus::EventBusConfig;
+use canopy_services::{
+    authn::{MokaOidcProviderCacheConfig, SessionConfig, oauth::PublicOrigin},
+    events::EventServiceConfig,
+    object_storage::ObjectStorageConfig,
+    rpc::PluginServiceConfig,
+    tasks::WorkerSweeps,
+    user::UserProfileStorageConfig,
+};
+use canopy_task_worker::TaskWorkerConfig;
+use serde::{Deserialize, Serialize};
+
+mod registry;
+
+pub use registry::Registry;
+
+const SERVER_DATA_SUBDIR: &str = "canopy/server";
+const CONFIG_FILE_NAME: &str = "canopy.toml";
+const ENV_PREFIX: &str = "CANOPY_SERVER";
+const ENV_CONFIG_PATH: &str = "CANOPY_SERVER_CONFIG";
+const ENV_DATA_DIR: &str = "CANOPY_SERVER_DATA_DIR";
+const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3000);
+const DEFAULT_PUBLIC_ORIGIN: PublicOrigin = PublicOrigin::new_unchecked("https://localhost:3000");
+const DEFAULT_DATABASE_URL: &str = "sqlite://canopy.db";
+const DEFAULT_PLUGIN_CACHE_DIR: &str = "plugin-cache";
+const DEFAULT_REGISTRY: Registry = Registry::new_unchecked("ghcr.io", false);
+
+/// Top-level Canopy server configuration loaded from defaults, `canopy.toml`, and `CANOPY_SERVER_*` env vars.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
-    #[serde(default)]
-    pub allow_insecure_loopback_auth: bool,
-    #[serde(default)]
+    pub listen: SocketAddr,
+    pub allow_insecure_loopback: bool,
+    pub public_origin: PublicOrigin,
+    pub oidc_provider_cache: MokaOidcProviderCacheConfig,
+    pub session: SessionConfig,
     pub database: Database,
-    pub session: Session,
-    /// Browser-facing origin when a reverse proxy changes the Host header.
-    pub public_origin: Option<PublicOrigin>,
     pub registries: Vec<Registry>,
-    #[serde(default)]
     pub plugin_cache: Cache,
-    #[serde(default)]
-    pub rpc: Rpc,
-    #[serde(default)]
+    pub object_storage: ObjectStorageConfig,
+    pub user_profile_storage: UserProfileStorageConfig,
+    pub rpc: PluginServiceConfig,
+    pub plugin_executor: QuickJsExecutorConfig,
     pub agents: Agents,
-    #[serde(default)]
-    pub event_bus: EventBus,
-    #[serde(default)]
+    pub events: EventServiceConfig,
+    pub event_bus: EventBusConfig,
     pub worker: Worker,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Worker {
-    pub enabled: bool,
-    pub poll_interval_ms: NonZeroU64,
-    pub concurrency: NonZeroUsize,
-    pub lease_seconds: NonZeroU64,
-    pub heartbeat_seconds: NonZeroU64,
-    pub sweeps: canopy_services::tasks::WorkerSweeps,
-}
-
-impl Default for Worker {
+impl Default for Config {
     fn default() -> Self {
-        let task = canopy_task_worker::TaskWorkerConfig::default();
-
         Self {
-            enabled: true,
-            poll_interval_ms: NonZeroU64::new(task.poll_interval.as_millis() as u64).unwrap(),
-            concurrency: NonZeroUsize::new(task.concurrency).unwrap(),
-            lease_seconds: NonZeroU64::new(task.lease_duration.as_secs()).unwrap(),
-            heartbeat_seconds: NonZeroU64::new(task.heartbeat_interval.as_secs()).unwrap(),
-            sweeps: canopy_services::tasks::WorkerSweeps::default(),
+            listen: DEFAULT_LISTEN,
+            allow_insecure_loopback: false,
+            public_origin: DEFAULT_PUBLIC_ORIGIN,
+            oidc_provider_cache: MokaOidcProviderCacheConfig::default(),
+            session: SessionConfig::default(),
+            database: Database::default(),
+            registries: vec![DEFAULT_REGISTRY],
+            plugin_cache: Cache::default(),
+            object_storage: ObjectStorageConfig::default(),
+            user_profile_storage: UserProfileStorageConfig::default(),
+            rpc: PluginServiceConfig::default(),
+            plugin_executor: QuickJsExecutorConfig::default(),
+            agents: Agents::default(),
+            events: EventServiceConfig::default(),
+            event_bus: EventBusConfig::default(),
+            worker: Worker::default(),
         }
     }
 }
 
-impl From<&Worker> for canopy_task_worker::TaskWorkerConfig {
-    fn from(worker: &Worker) -> Self {
-        Self {
-            poll_interval: Duration::from_millis(worker.poll_interval_ms.get()),
-            concurrency: worker.concurrency.get(),
-            lease_duration: Duration::from_secs(worker.lease_seconds.get()),
-            heartbeat_interval: Duration::from_secs(worker.heartbeat_seconds.get()),
-            ..Self::default()
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(tag = "backend", rename_all = "snake_case", deny_unknown_fields)]
-pub enum EventBus {
-    Local {
-        #[serde(default = "default_event_bus_channel_capacity")]
-        channel_capacity: NonZeroUsize,
-    },
-    Redis {
-        url: canopy_server_event_bus::RedisUrl,
-        #[serde(default)]
-        channel_prefix: canopy_server_event_bus::ChannelPrefix,
-        #[serde(default = "default_event_bus_channel_capacity")]
-        channel_capacity: NonZeroUsize,
-    },
-}
-
-fn default_event_bus_channel_capacity() -> NonZeroUsize {
-    NonZeroUsize::new(canopy_server_event_bus::InMemoryEventBusConfig::default().channel_capacity)
-        .unwrap()
-}
-
-impl Default for EventBus {
-    fn default() -> Self {
-        Self::Local {
-            channel_capacity: default_event_bus_channel_capacity(),
-        }
-    }
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Agents {
-    pub allow_stdio_transport: bool,
-}
-
-#[derive(Debug, Deserialize)]
+/// Database connection and startup lifecycle settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Database {
     pub url: String,
@@ -115,520 +90,417 @@ pub struct Database {
 impl Default for Database {
     fn default() -> Self {
         Self {
-            url: "sqlite://target/canopy.db".into(),
+            url: DEFAULT_DATABASE_URL.to_owned(),
             migrate_on_startup: true,
             sweep_expired: true,
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Session {
-    pub issuer: String,
-    pub lifetime_seconds: u32,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Registry {
-    pub host: String,
-    #[serde(default)]
-    pub plain_http: bool,
-}
-
-#[derive(Debug, Deserialize)]
+/// Disk-backed plugin cache settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Cache {
     pub directory: PathBuf,
-    pub max_bytes: u64,
 }
+
 impl Default for Cache {
     fn default() -> Self {
         Self {
-            directory: "target/plugin-cache".into(),
-            max_bytes: 1024 * 1024 * 1024,
+            directory: PathBuf::from(DEFAULT_PLUGIN_CACHE_DIR),
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
+/// Agent transport policy toggles for the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Rpc {
-    pub manifest_cache_capacity: NonZeroUsize,
-    pub invocation_timeout_seconds: NonZeroU64,
-    pub idempotency_ttl_seconds: NonZeroU64,
-    pub max_module_bytes: NonZeroU64,
-    pub max_payload_bytes: NonZeroUsize,
-    pub max_memory_bytes: NonZeroUsize,
-    pub max_stack_bytes: NonZeroUsize,
+pub struct Agents {
+    pub allow_stdio: bool,
 }
 
-impl Default for Rpc {
+/// In-process background worker settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Worker {
+    pub enabled: bool,
+    pub queue: TaskWorkerConfig,
+    pub sweeps: WorkerSweeps,
+}
+
+impl Default for Worker {
     fn default() -> Self {
-        let service = canopy_services::rpc::PluginServiceConfig::default();
-        let executor = canopy_plugin_executor_quickjs::QuickJsExecutorConfig::default();
-
         Self {
-            manifest_cache_capacity: service.manifest_cache_capacity,
-            invocation_timeout_seconds: NonZeroU64::new(executor.invocation_timeout.as_secs())
-                .unwrap(),
-            idempotency_ttl_seconds: NonZeroU64::new(service.idempotency.ttl.as_secs()).unwrap(),
-            max_module_bytes: NonZeroU64::new(executor.max_module_bytes).unwrap(),
-            max_payload_bytes: NonZeroUsize::new(service.max_payload_bytes).unwrap(),
-            max_memory_bytes: NonZeroUsize::new(executor.max_memory_bytes).unwrap(),
-            max_stack_bytes: NonZeroUsize::new(executor.max_stack_bytes).unwrap(),
-        }
-    }
-}
-
-impl From<&Rpc> for canopy_services::rpc::PluginServiceConfig {
-    fn from(rpc: &Rpc) -> Self {
-        Self {
-            manifest_cache_capacity: rpc.manifest_cache_capacity,
-            max_payload_bytes: rpc.max_payload_bytes.get(),
-            idempotency: canopy_services::idempotency::IdempotencyConfig {
-                ttl: Duration::from_secs(rpc.idempotency_ttl_seconds.get()),
-                lease_duration: Duration::from_secs(
-                    rpc.invocation_timeout_seconds.get().saturating_add(30),
-                ),
-            },
-        }
-    }
-}
-
-impl From<&Rpc> for canopy_plugin_executor_quickjs::QuickJsExecutorConfig {
-    fn from(rpc: &Rpc) -> Self {
-        Self {
-            invocation_timeout: Duration::from_secs(rpc.invocation_timeout_seconds.get()),
-            max_module_bytes: rpc.max_module_bytes.get(),
-            max_memory_bytes: rpc.max_memory_bytes.get(),
-            max_stack_bytes: rpc.max_stack_bytes.get(),
+            enabled: true,
+            queue: TaskWorkerConfig::default(),
+            sweeps: WorkerSweeps::default(),
         }
     }
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        let path = path
-            .canonicalize()
-            .context("locate canopy.toml (set CANOPY_SERVER_CONFIG to select another file)")?;
-        let mut config: Self =
-            toml::from_str(&std::fs::read_to_string(&path)?).context("parse canopy.toml")?;
-        if let Some(origin) = &config.public_origin {
-            if config.allow_insecure_loopback_auth {
-                ensure!(
-                    origin.is_loopback(),
-                    "insecure auth is restricted to loopback development origins"
-                );
-            } else {
-                ensure!(
-                    origin.is_https(),
-                    "public_origin must use https unless allow_insecure_loopback_auth is enabled"
-                );
-            }
+    /// Loads server configuration from defaults, optional `<data_dir>/canopy.toml`, and `CANOPY_SERVER_*` env vars.
+    pub fn load() -> Result<Self> {
+        let env: HashMap<String, String> = std::env::vars().collect();
+
+        Self::load_from_sources(&env, dirs::data_local_dir())
+    }
+
+    fn load_from_sources(
+        env: &HashMap<String, String>,
+        os_data_dir: Option<PathBuf>,
+    ) -> Result<Self> {
+        let data_dir = env_path(env, ENV_DATA_DIR)
+            .or_else(|| os_data_dir.map(|dir| dir.join(SERVER_DATA_SUBDIR)))
+            .context("resolve Canopy server data directory (set CANOPY_SERVER_DATA_DIR)")?;
+
+        let explicit_config = env_path(env, ENV_CONFIG_PATH);
+
+        let (config_path, required) = match explicit_config {
+            Some(path) => (path, true),
+            None => (data_dir.join(CONFIG_FILE_NAME), false),
+        };
+
+        let filtered_env: HashMap<String, String> = env
+            .iter()
+            .filter(|(key, _)| key.as_str() != ENV_CONFIG_PATH && key.as_str() != ENV_DATA_DIR)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+
+        let loaded = config::Config::builder()
+            .add_source(
+                config::File::from(config_path.as_path())
+                    .format(config::FileFormat::Toml)
+                    .required(required),
+            )
+            .add_source(
+                config::Environment::with_prefix(ENV_PREFIX)
+                    .prefix_separator("_")
+                    .separator("__")
+                    .list_separator(",")
+                    .with_list_parse_key("registries")
+                    .try_parsing(true)
+                    .source(Some(filtered_env)),
+            )
+            .build()
+            .with_context(|| format!("load configuration from {}", config_path.display()))?;
+
+        let mut config: Self = loaded
+            .try_deserialize()
+            .with_context(|| format!("parse configuration from {}", config_path.display()))?;
+
+        config.resolve_and_validate(&data_dir)?;
+
+        Ok(config)
+    }
+
+    fn resolve_and_validate(&mut self, data_dir: &Path) -> Result<()> {
+        if self.allow_insecure_loopback {
+            ensure!(
+                self.public_origin.is_loopback(),
+                "allow_insecure_loopback is restricted to loopback public_origin values"
+            );
+        } else {
+            ensure!(
+                self.public_origin.is_https(),
+                "public_origin must use https unless allow_insecure_loopback is enabled"
+            );
         }
+
         ensure!(
-            !config.allow_insecure_loopback_auth || config.public_origin.is_some(),
-            "insecure local auth requires an explicit loopback public_origin"
+            self.session.lifetime_seconds > 0,
+            "session.lifetime_seconds must be positive"
         );
         ensure!(
-            !config.registries.is_empty(),
+            !self.registries.is_empty(),
             "at least one plugin registry is required"
         );
 
         let mut hosts = BTreeSet::new();
 
-        for registry in &config.registries {
-            ensure!(
-                !registry.host.is_empty()
-                    && !registry.host.contains(['/', '@', '?', '#'])
-                    && !registry.host.chars().any(char::is_whitespace),
-                "invalid registry host"
-            );
-            ensure!(hosts.insert(&registry.host), "duplicate registry host");
+        for registry in &self.registries {
+            ensure!(hosts.insert(registry.host()), "duplicate registry host");
         }
 
         ensure!(
-            config.database.url.starts_with("sqlite:")
-                || config.database.url.starts_with("postgresql://")
-                || config.database.url.starts_with("postgres://"),
+            self.database.url.starts_with("sqlite:")
+                || self.database.url.starts_with("postgresql://")
+                || self.database.url.starts_with("postgres://"),
             "database.url must use a sqlite: or postgresql:// scheme"
         );
-        if let Some(relative) = config.database.url.strip_prefix("sqlite://")
+
+        if let Some(relative) = self.database.url.strip_prefix("sqlite://")
             && !relative.starts_with('/')
             && relative != ":memory:"
         {
-            let resolved = path
-                .parent()
-                .context("configuration directory")?
-                .join(relative);
-            config.database.url = format!("sqlite://{}", resolved.display());
+            let resolved = data_dir.join(relative);
+
+            self.database.url = format!("sqlite://{}", resolved.display());
         }
 
-        ensure!(
-            config.plugin_cache.max_bytes > 0,
-            "cache budget must be positive"
-        );
-        if config.plugin_cache.directory.is_relative() {
-            config.plugin_cache.directory = path
-                .parent()
-                .context("configuration directory")?
-                .join(&config.plugin_cache.directory);
+        if self.plugin_cache.directory.is_relative() {
+            self.plugin_cache.directory = data_dir.join(&self.plugin_cache.directory);
         }
 
-        Ok(config)
+        self.object_storage.resolve_relative_to(data_dir);
+
+        Ok(())
     }
 
     pub fn http_hosts(&self) -> Vec<String> {
         self.registries
             .iter()
-            .filter(|registry| registry.plain_http)
-            .map(|registry| registry.host.clone())
+            .filter(|registry| registry.plain_http())
+            .map(|registry| registry.host().to_owned())
             .collect()
     }
 }
 
+fn env_path(env: &HashMap<String, String>, key: &str) -> Option<PathBuf> {
+    env.get(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::{num::NonZeroUsize, time::Duration};
+
+    use canopy_server_event_bus::{ChannelPrefix, InMemoryEventBusConfig, RedisEventBusConfig};
+
     use super::*;
 
-    fn session_settings() -> &'static str {
-        "\n[session]\nissuer = 'https://canopy.example.com'\nlifetime_seconds = 3600\n"
+    fn load_with(data_dir: &Path, env: &[(&str, &str)]) -> Result<Config> {
+        let mut map: HashMap<String, String> = env
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+
+        map.entry(ENV_DATA_DIR.to_owned())
+            .or_insert_with(|| data_dir.display().to_string());
+
+        Config::load_from_sources(&map, None)
     }
 
     #[test]
-    fn defaults_relative_paths_and_registry_validation() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("canopy.toml");
-        let text = "[[registries]]\nhost = 'localhost:5000'\nplain_http = true\n";
-        let text = format!("{text}{}", session_settings());
-        std::fs::write(&path, &text).unwrap();
-        let config = Config::load(&path).unwrap();
+    fn loads_zeroconf_defaults_without_creating_a_config_file() {
+        let data_dir = tempfile::tempdir().unwrap();
 
-        assert_eq!(
-            config.plugin_cache.directory,
-            directory
-                .path()
-                .canonicalize()
-                .unwrap()
-                .join("target/plugin-cache")
-        );
+        let config = load_with(data_dir.path(), &[]).unwrap();
 
-        assert_eq!(config.http_hosts(), ["localhost:5000"]);
-
-        std::fs::write(
-            &path,
-            text.replace("host = 'localhost:5000'", "host = 'invalid/host'"),
-        )
-        .unwrap();
-
-        assert!(Config::load(&path).is_err());
-
-        std::fs::write(&path, format!("{text}\n[plugin_cache]\nmax_bytes = 0\n")).unwrap();
-        assert!(Config::load(&path).is_err());
-    }
-
-    #[test]
-    fn public_origin_is_validated_and_normalized() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("canopy.toml");
-        let text = "[[registries]]\nhost = 'localhost:5000'\n";
-        let text = format!("{text}{}", session_settings());
-
-        for origin in ["https://canopy.example/", "https://localhost:3000"] {
-            std::fs::write(&path, format!("public_origin = '{origin}'\n{text}")).unwrap();
-            assert_eq!(
-                Config::load(&path)
-                    .unwrap()
-                    .public_origin
-                    .as_ref()
-                    .map(PublicOrigin::as_str),
-                Some(origin.trim_end_matches('/'))
-            );
-        }
-
-        for origin in ["http://localhost:3000", "http://[::1]:3000"] {
-            std::fs::write(&path, format!("public_origin = '{origin}'\n{text}")).unwrap();
-            assert!(Config::load(&path).is_err(), "{origin} requires dev opt-in");
-
-            std::fs::write(
-                &path,
-                format!("allow_insecure_loopback_auth = true\npublic_origin = '{origin}'\n{text}"),
-            )
-            .unwrap();
-            assert_eq!(
-                Config::load(&path)
-                    .unwrap()
-                    .public_origin
-                    .as_ref()
-                    .map(PublicOrigin::as_str),
-                Some(origin)
-            );
-        }
-
-        for origin in [
-            "",
-            "null",
-            "/relative",
-            "http://canopy.example",
-            "ftp://localhost",
-            "http://user@localhost",
-            "https://localhost/path",
-            "https://localhost?query",
-            "https://localhost/#fragment",
-        ] {
-            std::fs::write(&path, format!("public_origin = '{origin}'\n{text}")).unwrap();
-            assert!(Config::load(&path).is_err(), "{origin}");
-        }
-    }
-
-    #[test]
-    fn database_url_validation_and_resolution() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("canopy.toml");
-        let base = format!(
-            "[[registries]]\nhost = 'localhost:5000'\n{}",
-            session_settings()
-        );
-
-        std::fs::write(&path, &base).unwrap();
-        let config = Config::load(&path).unwrap();
-
+        assert!(!data_dir.path().join(CONFIG_FILE_NAME).exists());
+        assert_eq!(config.listen, DEFAULT_LISTEN);
+        assert!(!config.allow_insecure_loopback);
+        assert_eq!(config.public_origin.as_str(), "https://localhost:3000");
+        assert_eq!(config.registries, [Registry::parse("ghcr.io").unwrap()]);
         assert_eq!(
             config.database.url,
-            format!(
-                "sqlite://{}",
-                directory
-                    .path()
-                    .canonicalize()
-                    .unwrap()
-                    .join("target/canopy.db")
-                    .display()
-            )
+            format!("sqlite://{}", data_dir.path().join("canopy.db").display())
         );
-
-        for valid in [
-            "sqlite::memory:",
-            "sqlite:///tmp/canopy.db",
-            "postgresql://canopy:secret@localhost:5432/canopy",
-            "postgres://canopy:secret@localhost:5432/canopy",
-        ] {
-            std::fs::write(&path, format!("{base}\n[database]\nurl = '{valid}'\n")).unwrap();
-            assert_eq!(Config::load(&path).unwrap().database.url, valid);
-        }
-
-        for invalid in ["", "ws://127.0.0.1:8000", "mysql://localhost/canopy"] {
-            std::fs::write(&path, format!("{base}\n[database]\nurl = '{invalid}'\n")).unwrap();
-            assert!(Config::load(&path).is_err(), "{invalid}");
-        }
+        assert_eq!(
+            config.plugin_cache.directory,
+            data_dir.path().join("plugin-cache")
+        );
+        assert_eq!(
+            config.object_storage,
+            ObjectStorageConfig::Disk {
+                directory: data_dir.path().join("files"),
+            }
+        );
+        assert_eq!(
+            config.event_bus,
+            EventBusConfig::Local(InMemoryEventBusConfig::default())
+        );
+        assert!(!config.agents.allow_stdio);
+        assert!(config.worker.enabled);
     }
 
     #[test]
-    fn rpc_config_uses_defaults_and_accepts_overrides() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("canopy.toml");
-        let base = format!(
-            "[[registries]]\nhost = 'localhost:5000'\n{}",
-            session_settings()
-        );
-
-        std::fs::write(&path, &base).unwrap();
-
-        let default_config = Config::load(&path).unwrap();
-        let rpc_config = canopy_services::rpc::PluginServiceConfig::from(&default_config.rpc);
-        let executor_config =
-            canopy_plugin_executor_quickjs::QuickJsExecutorConfig::from(&default_config.rpc);
-
-        assert_eq!(rpc_config.manifest_cache_capacity.get(), 256);
-        assert_eq!(rpc_config.idempotency.ttl, Duration::from_secs(86_400));
-        assert_eq!(
-            rpc_config.idempotency.lease_duration,
-            Duration::from_secs(35)
-        );
-        assert_eq!(executor_config.invocation_timeout, Duration::from_secs(5));
+    fn partial_toml_and_env_vars_layer_over_defaults() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let config_path = data_dir.path().join(CONFIG_FILE_NAME);
 
         std::fs::write(
-            &path,
-            format!(
-                "{base}\n[rpc]\nmanifest_cache_capacity = 512\ninvocation_timeout_seconds = 10\nidempotency_ttl_seconds = 3600\n"
-            ),
+            &config_path,
+            r#"
+listen = "0.0.0.0:4000"
+public_origin = "https://canopy.example"
+
+[oidc_provider_cache]
+ttl = "10m"
+max_capacity = 2048
+
+[rpc]
+manifest_cache_capacity = 512
+max_payload_bytes = 2048
+
+[rpc.idempotency]
+ttl = "1h"
+lease_duration = "45s"
+
+[plugin_executor]
+invocation_timeout = "10s"
+
+[worker.queue]
+concurrency = 4
+poll_interval = "500ms"
+
+[worker.sweeps.sessions]
+interval = "5m"
+
+[object_storage]
+backend = "bucket"
+url = "s3://canopy-assets"
+prefix = "prod"
+multipart_max_concurrency = 4
+
+[object_storage.options]
+region = "us-east-1"
+
+[event_bus]
+backend = "redis"
+url = "redis://127.0.0.1:6379/0"
+channel_prefix = "prod:events"
+channel_capacity = 1024
+"#,
         )
         .unwrap();
 
-        let custom_config = Config::load(&path).unwrap();
-        let custom_rpc = canopy_services::rpc::PluginServiceConfig::from(&custom_config.rpc);
-        let custom_executor =
-            canopy_plugin_executor_quickjs::QuickJsExecutorConfig::from(&custom_config.rpc);
-
-        assert_eq!(custom_rpc.manifest_cache_capacity.get(), 512);
-        assert_eq!(custom_rpc.idempotency.ttl, Duration::from_secs(3600));
-        assert_eq!(
-            custom_rpc.idempotency.lease_duration,
-            Duration::from_secs(40)
-        );
-        assert_eq!(custom_executor.invocation_timeout, Duration::from_secs(10));
-
-        std::fs::write(
-            &path,
-            format!("{base}\n[rpc]\nmanifest_cache_capacity = 0\n"),
-        )
-        .unwrap();
-        assert!(Config::load(&path).is_err());
-    }
-
-    #[test]
-    fn agents_config_disallows_stdio_by_default_and_accepts_override() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("canopy.toml");
-
-        let base = format!(
-            "[[registries]]\nhost = 'localhost:5000'\n{}",
-            session_settings()
-        );
-
-        std::fs::write(&path, &base).unwrap();
-
-        let default_config = Config::load(&path).unwrap();
-
-        assert!(!default_config.agents.allow_stdio_transport);
-
-        std::fs::write(
-            &path,
-            format!("{base}\n[agents]\nallow_stdio_transport = true\n"),
+        let config = load_with(
+            data_dir.path(),
+            &[
+                ("CANOPY_SERVER_LISTEN", "127.0.0.1:4100"),
+                ("CANOPY_SERVER_DATABASE__URL", "postgres://db.local/canopy"),
+                ("CANOPY_SERVER_REGISTRIES", "http://127.0.0.1:5000,ghcr.io"),
+                ("CANOPY_SERVER_AGENTS__ALLOW_STDIO", "true"),
+                ("CANOPY_CLI_SERVER", "http://ignored.example"),
+            ],
         )
         .unwrap();
 
-        let custom_config = Config::load(&path).unwrap();
-
-        assert!(custom_config.agents.allow_stdio_transport);
-    }
-
-    #[test]
-    fn event_bus_config_defaults_to_local_and_validates_redis() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("canopy.toml");
-
-        let base = format!(
-            "[[registries]]\nhost = 'localhost:5000'\n{}",
-            session_settings()
+        assert_eq!(
+            config.listen,
+            "127.0.0.1:4100".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(config.public_origin.as_str(), "https://canopy.example");
+        assert_eq!(config.database.url, "postgres://db.local/canopy");
+        assert_eq!(config.http_hosts(), ["127.0.0.1:5000"]);
+        assert!(config.agents.allow_stdio);
+        assert_eq!(config.oidc_provider_cache.ttl, Duration::from_secs(600));
+        assert_eq!(config.oidc_provider_cache.max_capacity.get(), 2048);
+        assert_eq!(config.rpc.manifest_cache_capacity.get(), 512);
+        assert_eq!(config.rpc.max_payload_bytes, 2048);
+        assert_eq!(config.rpc.idempotency.ttl, Duration::from_secs(3600));
+        assert_eq!(
+            config.rpc.idempotency.lease_duration,
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            config.plugin_executor.invocation_timeout,
+            Duration::from_secs(10)
+        );
+        assert_eq!(config.worker.queue.concurrency, 4);
+        assert_eq!(
+            config.worker.queue.poll_interval,
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            config.worker.sweeps.sessions.interval,
+            Duration::from_secs(300)
         );
 
-        std::fs::write(&path, &base).unwrap();
-
-        let default_config = Config::load(&path).unwrap();
-
         assert_eq!(
-            default_config.event_bus,
-            EventBus::Local {
-                channel_capacity: NonZeroUsize::new(256).unwrap(),
+            config.object_storage,
+            ObjectStorageConfig::Bucket {
+                url: "s3://canopy-assets".to_owned(),
+                prefix: Some("prod".parse().unwrap()),
+                options: std::collections::BTreeMap::from([("region".into(), "us-east-1".into())]),
+                multipart_max_concurrency: NonZeroUsize::new(4).unwrap(),
             }
         );
 
-        std::fs::write(
-            &path,
-            format!("{base}\n[event_bus]\nbackend = 'local'\nchannel_capacity = 512\n"),
-        )
-        .unwrap();
-
         assert_eq!(
-            Config::load(&path).unwrap().event_bus,
-            EventBus::Local {
-                channel_capacity: NonZeroUsize::new(512).unwrap(),
-            }
-        );
-
-        std::fs::write(
-            &path,
-            format!("{base}\n[event_bus]\nbackend = 'redis'\nurl = 'redis://127.0.0.1:6379/0'\n"),
-        )
-        .unwrap();
-
-        assert_eq!(
-            Config::load(&path).unwrap().event_bus,
-            EventBus::Redis {
+            config.event_bus,
+            EventBusConfig::Redis(RedisEventBusConfig {
                 url: "redis://127.0.0.1:6379/0".parse().unwrap(),
-                channel_prefix: canopy_server_event_bus::ChannelPrefix::default(),
-                channel_capacity: NonZeroUsize::new(256).unwrap(),
-            }
+                channel_prefix: ChannelPrefix::new("prod:events").unwrap(),
+                channel_capacity: NonZeroUsize::new(1024).unwrap(),
+            })
+        );
+    }
+
+    #[test]
+    fn explicit_config_path_fails_when_missing() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let missing = data_dir.path().join("missing.toml");
+
+        let result = load_with(
+            data_dir.path(),
+            &[(ENV_CONFIG_PATH, missing.to_str().unwrap())],
         );
 
-        std::fs::write(
-            &path,
-            format!(
-                "{base}\n[event_bus]\nbackend = 'redis'\nurl = 'rediss://user:pass@redis.example:6380'\nchannel_prefix = 'prod:events'\nchannel_capacity = 1024\n"
-            ),
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn validates_public_origin_loopback_policy_and_rejects_unknown_fields() {
+        let data_dir = tempfile::tempdir().unwrap();
+
+        let http_without_opt_in = load_with(
+            data_dir.path(),
+            &[("CANOPY_SERVER_PUBLIC_ORIGIN", "http://localhost:3000")],
+        );
+
+        assert!(http_without_opt_in.is_err());
+
+        let http_with_opt_in = load_with(
+            data_dir.path(),
+            &[
+                ("CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK", "true"),
+                ("CANOPY_SERVER_PUBLIC_ORIGIN", "http://localhost:3000"),
+            ],
         )
         .unwrap();
 
+        assert!(http_with_opt_in.allow_insecure_loopback);
         assert_eq!(
-            Config::load(&path).unwrap().event_bus,
-            EventBus::Redis {
-                url: "rediss://user:pass@redis.example:6380".parse().unwrap(),
-                channel_prefix: "prod:events".parse().unwrap(),
-                channel_capacity: NonZeroUsize::new(1024).unwrap(),
-            }
+            http_with_opt_in.public_origin.as_str(),
+            "http://localhost:3000"
         );
+
+        let non_loopback_with_opt_in = load_with(
+            data_dir.path(),
+            &[
+                ("CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK", "true"),
+                ("CANOPY_SERVER_PUBLIC_ORIGIN", "https://canopy.example"),
+            ],
+        );
+
+        assert!(non_loopback_with_opt_in.is_err());
+
+        std::fs::write(
+            data_dir.path().join(CONFIG_FILE_NAME),
+            "unknown_setting = true\n",
+        )
+        .unwrap();
+
+        assert!(load_with(data_dir.path(), &[]).is_err());
+    }
+
+    #[test]
+    fn validates_registries_and_database_url() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let config_path = data_dir.path().join(CONFIG_FILE_NAME);
 
         for invalid in [
-            "[event_bus]\nbackend = 'redis'\n",
-            "[event_bus]\nbackend = 'redis'\nurl = 'http://127.0.0.1:6379'\n",
-            "[event_bus]\nbackend = 'redis'\nurl = 'redis://'\nchannel_prefix = ''\n",
-            "[event_bus]\nbackend = 'redis'\nurl = 'redis://127.0.0.1:6379'\nchannel_prefix = 'has space'\n",
-            "[event_bus]\nbackend = 'redis'\nurl = 'redis://127.0.0.1:6379'\nchannel_capacity = 0\n",
-            "[event_bus]\nbackend = 'local'\nurl = 'redis://127.0.0.1:6379'\n",
-            "[event_bus]\nbackend = 'unknown'\n",
+            "registries = []\n",
+            "registries = ['ghcr.io', 'https://ghcr.io']\n",
+            "[database]\nurl = 'mysql://localhost/canopy'\n",
+            "[session]\nlifetime_seconds = 0\n",
         ] {
-            std::fs::write(&path, format!("{base}\n{invalid}")).unwrap();
+            std::fs::write(&config_path, invalid).unwrap();
 
-            assert!(Config::load(&path).is_err(), "{invalid}");
+            assert!(load_with(data_dir.path(), &[]).is_err(), "{invalid}");
         }
-    }
-
-    #[test]
-    fn worker_config_defaults_to_in_process_and_accepts_overrides() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("canopy.toml");
-
-        let base = format!(
-            "[[registries]]\nhost = 'localhost:5000'\n{}",
-            session_settings()
-        );
-
-        std::fs::write(&path, &base).unwrap();
-
-        let default_config = Config::load(&path).unwrap();
-
-        assert!(default_config.worker.enabled);
-        assert_eq!(default_config.worker.concurrency.get(), 16);
-
-        std::fs::write(
-            &path,
-            format!(
-                "{base}\n[worker]\nenabled = false\nconcurrency = 4\npoll_interval_ms = 500\n[worker.sweeps.idempotency_keys]\ninterval_seconds = 120\nbatch_size = 500\n[worker.sweeps.terminal_tasks]\nretention_seconds = 3600\n[worker.sweeps.sessions]\ninterval_seconds = 300\n"
-            ),
-        )
-        .unwrap();
-
-        let custom_config = Config::load(&path).unwrap();
-        let task_config = canopy_task_worker::TaskWorkerConfig::from(&custom_config.worker);
-        let idempotency_sweep =
-            canopy_services::idempotency::tasks::SweepIdempotencyKeysConfig::from(
-                &custom_config.worker.sweeps.idempotency_keys,
-            );
-        let terminal_tasks_sweep = canopy_services::tasks::SweepTerminalTasksConfig::from(
-            &custom_config.worker.sweeps.terminal_tasks,
-        );
-        let sessions_sweep = canopy_services::authn::tasks::SweepSessionsConfig::from(
-            &custom_config.worker.sweeps.sessions,
-        );
-
-        assert!(!custom_config.worker.enabled);
-        assert_eq!(task_config.concurrency, 4);
-        assert_eq!(task_config.poll_interval, Duration::from_millis(500));
-        assert_eq!(idempotency_sweep.interval, Duration::from_secs(120));
-        assert_eq!(idempotency_sweep.batch_size, 500);
-        assert_eq!(terminal_tasks_sweep.retention, Duration::from_secs(3600));
-        assert_eq!(sessions_sweep.interval, Duration::from_secs(300));
     }
 }

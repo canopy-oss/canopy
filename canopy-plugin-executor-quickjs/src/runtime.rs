@@ -792,8 +792,9 @@ pub(crate) fn build_runtime_object<'js>(
                         let ids = raw_ids
                             .into_iter()
                             .map(|id| {
-                                id.parse::<UserId>()
-                                    .map_err(|err| runtime_err(&ctx, format!("invalid user id: {err}")))
+                                id.parse::<UserId>().map_err(|err| {
+                                    runtime_err(&ctx, format!("invalid user id: {err}"))
+                                })
                             })
                             .collect::<Result<Vec<_>, _>>()?;
 
@@ -819,28 +820,30 @@ pub(crate) fn build_runtime_object<'js>(
             "listUsers",
             Function::new(
                 ctx.clone(),
-                Async(move |ctx: Ctx<'js>, raw: rquickjs::function::Opt<Value<'js>>| {
-                    let rt = rt.clone();
+                Async(
+                    move |ctx: Ctx<'js>, raw: rquickjs::function::Opt<Value<'js>>| {
+                        let rt = rt.clone();
 
-                    async move {
-                        let parsed: UserQueryRequest = match raw.0 {
-                            Some(val) if !val.is_null() && !val.is_undefined() => {
-                                parse_arg(&ctx, val)?
-                            }
-                            _ => UserQueryRequest::default(),
-                        };
+                        async move {
+                            let parsed: UserQueryRequest = match raw.0 {
+                                Some(val) if !val.is_null() && !val.is_undefined() => {
+                                    parse_arg(&ctx, val)?
+                                }
+                                _ => UserQueryRequest::default(),
+                            };
 
-                        let query =
-                            parse_user_query(parsed).map_err(|msg| runtime_err(&ctx, msg))?;
+                            let query =
+                                parse_user_query(parsed).map_err(|msg| runtime_err(&ctx, msg))?;
 
-                        let page = rt
-                            .list_users(query)
-                            .await
-                            .map_err(|err| from_runtime_err(&ctx, err))?;
+                            let page = rt
+                                .list_users(query)
+                                .await
+                                .map_err(|err| from_runtime_err(&ctx, err))?;
 
-                        json_to_value(&ctx, &wire_user_page(page))
-                    }
-                }),
+                            json_to_value(&ctx, &wire_user_page(page))
+                        }
+                    },
+                ),
             )?,
         )?;
     }

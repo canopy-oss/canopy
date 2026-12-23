@@ -82,7 +82,6 @@ async fn rejects_inactive_users_and_disabled_tenants() {
                 canopy_server_repositories::users::HumanDetails {
                     email: "alice@example.com".into(),
                     email_verified: true,
-                    avatar_url: None,
                 },
             ),
             created_at: now,
