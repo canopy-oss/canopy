@@ -135,10 +135,14 @@ impl SessionService {
             return Err(Error::InvalidSessionToken);
         }
 
-        if let Some(expected) = expected_tenant_slug
-            && account.tenant.slug.as_ref() != expected
-        {
-            return Err(Error::InvalidSessionToken);
+        if let Some(expected) = expected_tenant_slug {
+            let expected =
+                canopy_server_repositories::tenant::TenantSlug::try_from(expected.to_owned())
+                    .map_err(|_| Error::InvalidSessionToken)?;
+
+            if account.tenant.slug != expected {
+                return Err(Error::InvalidSessionToken);
+            }
         }
 
         Ok(session)

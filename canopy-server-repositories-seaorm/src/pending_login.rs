@@ -3,7 +3,7 @@ use canopy_server_repositories::{
     pending_login::{PendingLogin, PendingLoginRepository, PendingLoginRepositoryError as Error},
     tenant::TenantId,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
 
 use crate::entities::pending_login::{ActiveModel, Column, Entity, Model};
@@ -24,6 +24,7 @@ impl TryFrom<Model> for PendingLogin {
             max_age_seconds: value.max_age_seconds.map(u64::try_from).transpose()?,
             created_at: value.created_at,
             return_path: value.return_path,
+            oauth_transaction_id: value.oauth_transaction_id,
             expires_at: value.expires_at,
         })
     }
@@ -55,6 +56,7 @@ impl SeaOrmPendingLoginRepository {
             max_age_seconds: login.max_age_seconds.map(i64::try_from).transpose()?,
             created_at: login.created_at,
             return_path: login.return_path,
+            oauth_transaction_id: login.oauth_transaction_id,
             expires_at: login.expires_at,
         };
 
@@ -102,5 +104,15 @@ impl PendingLoginRepository for SeaOrmPendingLoginRepository {
             .map(TryInto::try_into)
             .transpose()
             .map_err(Error::EngineError)
+    }
+
+    async fn delete_expired(&self, before: DateTime<Utc>) -> Result<u64, Error> {
+        let result = Entity::delete_many()
+            .filter(Column::ExpiresAt.lte(before))
+            .exec(&self.db)
+            .await
+            .map_err(|error| Error::EngineError(error.into()))?;
+
+        Ok(result.rows_affected)
     }
 }

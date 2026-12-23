@@ -6,10 +6,11 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use canopy_server_repositories::tenant::TenantId;
 use canopy_services::authn::{
-    AuthenticationServiceError, LoginCallback, LoginSession, TenantLogin, valid_login_secret,
-    valid_return_path,
+    AuthenticationServiceError, LoginCallback, LoginSession, TenantLogin,
+    oauth::OAuthLoginCompletion, valid_login_secret, valid_return_path,
 };
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 use super::{LoginResponse, cookies::AuthCookies};
 
@@ -30,11 +31,11 @@ pub(super) struct CallbackHttpRequest {
     pub callback: LoginCallback,
 }
 
-impl TryFrom<(CallbackQuery, CookieJar, AuthCookies)> for CallbackHttpRequest {
+impl TryFrom<(CallbackQuery, &CookieJar, AuthCookies)> for CallbackHttpRequest {
     type Error = ApiError;
 
     fn try_from(
-        (query, cookies, policy): (CallbackQuery, CookieJar, AuthCookies),
+        (query, cookies, policy): (CallbackQuery, &CookieJar, AuthCookies),
     ) -> Result<Self, Self::Error> {
         let tenant_id = query.tenant_id.parse().map_err(ApiError::from)?;
 
@@ -61,6 +62,56 @@ impl TryFrom<(CallbackQuery, CookieJar, AuthCookies)> for CallbackHttpRequest {
 
 pub(super) struct CallbackHttpResponse(pub Response);
 
+impl CallbackHttpResponse {
+    pub(super) fn oauth_completion(
+        state: &str,
+        transaction_id: Uuid,
+        completion: OAuthLoginCompletion,
+        policy: AuthCookies,
+    ) -> Result<Self, ApiError> {
+        if !valid_login_secret(state) {
+            return Err(ApiError::unavailable());
+        }
+
+        let clear_login = clear_root_cookie(policy.login_name(state), policy);
+
+        let (location, cookies) = match completion {
+            OAuthLoginCompletion::Approved(redirect) => {
+                let clear_oauth =
+                    clear_root_cookie(policy.oauth_name(&transaction_id.to_string()), policy);
+
+                (redirect.location, vec![clear_login, clear_oauth])
+            }
+            OAuthLoginCompletion::RequiresConsent { transaction_id } => (
+                format!("/oauth/consent?txn={transaction_id}"),
+                vec![clear_login],
+            ),
+        };
+
+        let mut response = Redirect::to(&location).into_response();
+        let headers = response.headers_mut();
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        headers.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+        headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("frame-ancestors 'none'"),
+        );
+
+        for cookie in cookies {
+            let header =
+                HeaderValue::from_str(&cookie.to_string()).map_err(|_| ApiError::unavailable())?;
+
+            response.headers_mut().append(header::SET_COOKIE, header);
+        }
+
+        Ok(Self(response))
+    }
+}
+
 impl TryFrom<(LoginSession, AuthCookies)> for CallbackHttpResponse {
     type Error = ApiError;
 
@@ -74,7 +125,7 @@ impl TryFrom<(LoginSession, AuthCookies)> for CallbackHttpResponse {
 
         let tenant_path = AuthCookies::tenant_session_path(&session.tenant_slug);
 
-        let tenant_cookie = Cookie::build((policy.tenant_session_name(), session.token.clone()))
+        let tenant_cookie = Cookie::build((policy.session_name(), session.token))
             .http_only(true)
             .secure(policy.secure())
             .same_site(SameSite::Lax)
@@ -82,30 +133,8 @@ impl TryFrom<(LoginSession, AuthCookies)> for CallbackHttpResponse {
             .expires(expiry)
             .build();
 
-        let clear_cookie = Cookie::build((policy.login_name(&session.state), ""))
-            .http_only(true)
-            .secure(policy.secure())
-            .same_site(SameSite::Lax)
-            .path("/")
-            .expires(OffsetDateTime::UNIX_EPOCH)
-            .max_age(time::Duration::ZERO)
-            .build();
-
-        let mut cookies = vec![tenant_cookie];
-
-        if session.return_path.starts_with("/oauth/authorize") {
-            let oauth_session_cookie = Cookie::build((policy.session_name(), session.token))
-                .http_only(true)
-                .secure(policy.secure())
-                .same_site(SameSite::Lax)
-                .path("/")
-                .expires(expiry)
-                .build();
-
-            cookies.push(oauth_session_cookie);
-        }
-
-        cookies.push(clear_cookie);
+        let clear_cookie = clear_root_cookie(policy.login_name(&session.state), policy);
+        let cookies = [tenant_cookie, clear_cookie];
 
         let mut response = Redirect::to(&session.return_path).into_response();
 
@@ -120,32 +149,48 @@ impl TryFrom<(LoginSession, AuthCookies)> for CallbackHttpResponse {
     }
 }
 
-pub(super) struct LoginHttpResponse {
+fn clear_root_cookie(name: String, policy: AuthCookies) -> Cookie<'static> {
+    Cookie::build((name, ""))
+        .http_only(true)
+        .secure(policy.secure())
+        .same_site(SameSite::Lax)
+        .path("/")
+        .expires(OffsetDateTime::UNIX_EPOCH)
+        .max_age(time::Duration::ZERO)
+        .build()
+}
+
+pub(crate) struct LoginHttpResponse {
     pub body: LoginResponse,
     pub cookie: HeaderValue,
+}
+
+pub(crate) fn login_cookie_header(
+    login: &TenantLogin,
+    policy: AuthCookies,
+) -> Result<HeaderValue, ApiError> {
+    let expiry = OffsetDateTime::from_unix_timestamp(login.expires_at.timestamp())
+        .map_err(|_| ApiError::unavailable())?;
+
+    let cookie = Cookie::build((
+        policy.login_name(login.state.secret()),
+        login.browser_binding.secret().clone(),
+    ))
+    .http_only(true)
+    .secure(policy.secure())
+    .same_site(SameSite::Lax)
+    .path("/")
+    .expires(expiry)
+    .build();
+
+    HeaderValue::from_str(&cookie.to_string()).map_err(|_| ApiError::unavailable())
 }
 
 impl TryFrom<(TenantLogin, AuthCookies)> for LoginHttpResponse {
     type Error = ApiError;
 
     fn try_from((login, policy): (TenantLogin, AuthCookies)) -> Result<Self, Self::Error> {
-        let expiry = OffsetDateTime::from_unix_timestamp(login.expires_at.timestamp())
-            .map_err(|_| ApiError::unavailable())?;
-
-        // HTTP loopback development uses separate names: __Host- cookies require Secure.
-        let cookie = Cookie::build((
-            policy.login_name(login.state.secret()),
-            login.browser_binding.secret().clone(),
-        ))
-        .http_only(true)
-        .secure(policy.secure())
-        .same_site(SameSite::Lax)
-        .path("/")
-        .expires(expiry)
-        .build();
-
-        let cookie =
-            HeaderValue::from_str(&cookie.to_string()).map_err(|_| ApiError::unavailable())?;
+        let cookie = login_cookie_header(&login, policy)?;
 
         Ok(Self {
             body: login.into(),

@@ -11,12 +11,14 @@ pub use standard::StandardOAuthClient;
 use crate::services::{auth::ServerOrigin, credentials::Credentials};
 
 /// Options controlling interactive OAuth authorization.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuthorizeOptions {
     /// Suppresses automatic browser launch and prints the authorization URL instead.
     pub no_browser: bool,
     /// Requests administrative API scopes in addition to standard scopes.
     pub admin: bool,
+    /// Optional tenant slug used to redirect directly to the tenant's SSO provider.
+    pub tenant: Option<String>,
 }
 
 /// Prepared interactive OAuth authorization URL and callback validation state.

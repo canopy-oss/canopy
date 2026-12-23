@@ -184,6 +184,15 @@ impl OAuthClient for StandardOAuthClient {
                         .set_pkce_challenge(challenge)
                         .add_extra_param("resource", resource);
 
+                    if let Some(tenant) = options
+                        .tenant
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|tenant| !tenant.is_empty())
+                    {
+                        request = request.add_extra_param("tenant", tenant);
+                    }
+
                     for scope in scopes {
                         request = request.add_scope(Scope::new(scope.as_str().to_owned()));
                     }
@@ -222,10 +231,34 @@ impl OAuthClient for StandardOAuthClient {
 
         for (key, value) in callback_url.query_pairs() {
             match key.as_ref() {
-                "code" => code = Some(value.into_owned()),
-                "state" => state = Some(value.into_owned()),
-                "iss" => iss = Some(value.into_owned()),
-                "error" => error = Some(value.into_owned()),
+                "code" => {
+                    if code.replace(value.into_owned()).is_some() {
+                        return Err(OAuthError::Protocol(anyhow!(
+                            "duplicate OAuth code parameter"
+                        )));
+                    }
+                }
+                "state" => {
+                    if state.replace(value.into_owned()).is_some() {
+                        return Err(OAuthError::Protocol(anyhow!(
+                            "duplicate OAuth state parameter"
+                        )));
+                    }
+                }
+                "iss" => {
+                    if iss.replace(value.into_owned()).is_some() {
+                        return Err(OAuthError::Protocol(anyhow!(
+                            "duplicate OAuth iss parameter"
+                        )));
+                    }
+                }
+                "error" => {
+                    if error.replace(value.into_owned()).is_some() {
+                        return Err(OAuthError::Protocol(anyhow!(
+                            "duplicate OAuth error parameter"
+                        )));
+                    }
+                }
                 _ => {}
             }
         }
@@ -238,9 +271,7 @@ impl OAuthClient for StandardOAuthClient {
             return Err(OAuthError::Protocol(anyhow!("OAuth state mismatch")));
         }
 
-        if let Some(iss) = iss
-            && iss != expected_issuer
-        {
+        if iss.as_deref() != Some(expected_issuer.as_str()) {
             return Err(OAuthError::Protocol(anyhow!("OAuth issuer mismatch")));
         }
 

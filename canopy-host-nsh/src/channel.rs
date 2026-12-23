@@ -4,7 +4,8 @@ use canopy_client::CanopyClient;
 use canopy_plugin::{
     host::{
         HOST_CALL_GET_USERS, HOST_CALL_LIST_USERS, HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC,
-        HOST_CALL_UNMOUNT_SURFACE, HostAck, HostLinkStateWire, MountSurfaceResponse,
+        HOST_CALL_SET_RAIL_HIDDEN, HOST_CALL_UNMOUNT_SURFACE, HostAck, HostLinkStateWire,
+        MountSurfaceResponse,
     },
     user::UserProfileWire,
 };
@@ -12,10 +13,11 @@ use futures::StreamExt;
 use nsh_engine::{Bundle, HostChannel};
 
 use crate::{
-    DEFAULT_PLUGIN_CAPABILITIES, HostThemePreset, MountedPluginMeta, capabilities_json,
+    DEFAULT_PLUGIN_CAPABILITIES, MountedPluginMeta, ThemeSettings, capabilities_json,
     core::{
         dispatch_get_users, dispatch_list_users, dispatch_rpc, encode_host_bus_event,
-        parse_mount_surface_payload, parse_unmount_surface_payload, plugin_host_params,
+        parse_mount_surface_payload, parse_set_rail_hidden_payload, parse_unmount_surface_payload,
+        plugin_host_params,
     },
 };
 
@@ -38,6 +40,8 @@ pub trait SurfaceRegistrar: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>;
 
     fn unmount_surface(&self, surface_id: String);
+
+    fn set_rail_hidden(&self, _hidden: bool) {}
 }
 
 /// Compiles a plugin's UTF-8 `frontend.js` source into an NSH [`Bundle`] with [`DEFAULT_PLUGIN_CAPABILITIES`].
@@ -53,17 +57,19 @@ pub fn build_plugin_bundle(source: String) -> anyhow::Result<Bundle> {
 pub fn configure_host_channel(
     channel: &HostChannel,
     meta: &MountedPluginMeta,
-    theme: HostThemePreset,
+    theme: ThemeSettings,
     current_user: &UserProfileWire,
     client: CanopyClient,
     runtime: tokio::runtime::Handle,
     registrar: Arc<dyn SurfaceRegistrar>,
 ) -> PluginEventHandle {
-    channel.set_params(plugin_host_params(
+    let initial_params = plugin_host_params(
         theme,
         HostLinkStateWire::Disconnected,
         current_user,
-    ));
+    );
+
+    channel.set_params(initial_params.clone());
 
     {
         let instance_id = meta.instance_id;
@@ -114,16 +120,33 @@ pub fn configure_host_channel(
         });
     }
 
-    channel.handle(HOST_CALL_UNMOUNT_SURFACE, move |call| {
-        let surface_id = match parse_unmount_surface_payload(call.data()) {
-            Ok(id) => id,
+    {
+        let registrar = Arc::clone(&registrar);
+
+        channel.handle(HOST_CALL_UNMOUNT_SURFACE, move |call| {
+            let surface_id = match parse_unmount_surface_payload(call.data()) {
+                Ok(id) => id,
+                Err(message) => {
+                    call.reject(message);
+                    return;
+                }
+            };
+
+            registrar.unmount_surface(surface_id);
+            call.resolve(serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"));
+        });
+    }
+
+    channel.handle(HOST_CALL_SET_RAIL_HIDDEN, move |call| {
+        let hidden = match parse_set_rail_hidden_payload(call.data()) {
+            Ok(hidden) => hidden,
             Err(message) => {
                 call.reject(message);
                 return;
             }
         };
 
-        registrar.unmount_surface(surface_id);
+        registrar.set_rail_hidden(hidden);
         call.resolve(serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"));
     });
 
@@ -164,10 +187,18 @@ pub fn configure_host_channel(
 
     let mut subscription = client.subscribe(meta.instance_id);
     let channel_clone = channel.clone();
+    let mut params = initial_params;
 
     let task = runtime.spawn(async move {
         while let Some(event) = subscription.next().await {
             if let Some((channel_name, payload)) = encode_host_bus_event(event) {
+                if channel_name == canopy_plugin::host::HOST_EVENT_LINK_STATE
+                    && let Some(state) = payload.get("state").cloned()
+                {
+                    params.insert("linkState".into(), state);
+                    channel_clone.set_params(params.clone());
+                }
+
                 let _ = channel_clone.send(channel_name, payload);
             }
         }

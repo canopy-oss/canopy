@@ -5,11 +5,18 @@ use super::{
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
 use {
-    crate::routes::{auth::cookies::AuthCookies, extractors::session::AuthenticatedSession},
+    crate::routes::{
+        auth::{
+            LoginResponse,
+            cookies::AuthCookies,
+            http::{LoginHttpResponse, login_cookie_header},
+        },
+        extractors::session::AuthenticatedSession,
+    },
     axum::{
         Extension, Json, Router,
         extract::{Query, Request, State},
-        http::{HeaderValue, StatusCode, header},
+        http::{HeaderMap, HeaderValue, StatusCode, header},
         response::{IntoResponse, Redirect, Response},
         routing::{get, post},
     },
@@ -17,9 +24,13 @@ use {
         WithRejection,
         cookie::{Cookie, CookieJar, SameSite},
     },
-    canopy_services::authn::oauth::{
-        AuthorizationServer, AuthorizationStart, CanopyAuthorizationRequest, CanopyOAuthSubject,
-        OAuthConsentError, OAuthConsentService, Storage,
+    canopy_server_repositories::tenant::TenantSlug,
+    canopy_services::authn::{
+        AuthenticationService, AuthenticationServiceError,
+        oauth::{
+            AuthorizationServer, CanopyAuthorizationRequest, CanopyOAuthSubject, OAuthConsentError,
+            OAuthConsentService, Storage,
+        },
     },
     oauth_as::{AuthorizationService, ServiceBuilder, SystemClock},
     std::sync::Arc,
@@ -47,9 +58,6 @@ struct ConsentDetails {
     tenant_slug: String,
     user_display_name: String,
     user_email: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    redirect_url: Option<String>,
 }
 
 impl From<canopy_services::authn::oauth::ConsentDetails> for ConsentDetails {
@@ -66,9 +74,15 @@ impl From<canopy_services::authn::oauth::ConsentDetails> for ConsentDetails {
             tenant_slug: value.tenant_slug,
             user_display_name: value.user_display_name,
             user_email: value.user_email,
-            redirect_url: value.redirect_url,
         }
     }
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+struct ConsentLoginRequest {
+    #[schema(format = "uuid")]
+    txn: String,
+    tenant_slug: String,
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
@@ -103,6 +117,7 @@ where
     no_store(
         OpenApiRouter::default()
             .routes(routes!(get_oauth_consent))
+            .routes(routes!(login_oauth_consent))
             .routes(routes!(submit_oauth_consent))
             .routes(routes!(list_grants))
             .routes(routes!(revoke_grant)),
@@ -186,22 +201,72 @@ async fn revoke_grant(
     tag = "oauth",
     operation_id = "get_oauth_consent",
     params(ConsentQuery),
-    security(("session" = [])),
     responses(
         (status = 200, description = "Authorization details", body = ConsentDetails),
         (status = 400, description = "Invalid authorization request or missing binding cookie", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
         (status = 403, description = "Access denied", body = ErrorResponse),
-        (status = 409, description = "Session changed", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     )
 )]
 async fn get_oauth_consent(
-    session: AuthenticatedSession,
     Extension(oauth): Extension<Arc<OAuthConsentService>>,
     cookies: CookieJar,
     Extension(policy): Extension<AuthCookies>,
     WithRejection(Query(ConsentQuery { txn }), _): WithRejection<Query<ConsentQuery>, ApiError>,
+) -> Result<Json<ConsentDetails>, ApiError> {
+    let txn_id = txn
+        .parse::<Uuid>()
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Invalid authorization request"))?;
+
+    let cookie_name = policy.oauth_name(&txn);
+
+    let browser_binding = cookies
+        .get(&cookie_name)
+        .map(|cookie| cookie.value())
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "Missing authorization session cookie",
+            )
+        })?;
+
+    let value = oauth.get_consent_details(txn_id, browser_binding).await?;
+
+    Ok(Json(ConsentDetails::from(value)))
+}
+
+/// Start tenant OIDC sign-in for a pending OAuth authorization transaction.
+#[utoipa::path(
+    post,
+    path = "/api/oauth/consent/login",
+    tag = "oauth",
+    operation_id = "login_oauth_consent",
+    request_body = ConsentLoginRequest,
+    responses(
+        (status = 200, description = "Identity provider redirect URL and expiration", body = LoginResponse,
+            headers(("Set-Cookie" = String, description = "Set the login binding cookie"))),
+        (status = 400, description = "Invalid authorization request, tenant slug, or missing binding cookie", body = ErrorResponse),
+        (status = 401, description = "Requested tenant mismatch", body = ErrorResponse),
+        (status = 403, description = "Access denied", body = ErrorResponse),
+        (status = 404, description = "Tenant not found", body = ErrorResponse),
+        (status = 413, description = "Body too large", body = ErrorResponse),
+        (status = 415, description = "Expected JSON", body = ErrorResponse),
+        (status = 422, description = "Invalid request fields", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+        (status = 502, description = "Identity provider unavailable", body = ErrorResponse),
+    )
+)]
+async fn login_oauth_consent(
+    _: VerifiedOrigin,
+    Extension(oauth): Extension<Arc<OAuthConsentService>>,
+    Extension(auth): Extension<Arc<AuthenticationService>>,
+    cookies: CookieJar,
+    Extension(policy): Extension<AuthCookies>,
+    WithRejection(Json(ConsentLoginRequest { txn, tenant_slug }), _): WithRejection<
+        Json<ConsentLoginRequest>,
+        ApiError,
+    >,
 ) -> Result<impl IntoResponse, ApiError> {
     let txn_id = txn
         .parse::<Uuid>()
@@ -219,31 +284,14 @@ async fn get_oauth_consent(
             )
         })?;
 
-    let value = oauth
-        .get_consent_details(
-            txn_id,
-            browser_binding,
-            CanopyOAuthSubject::new(session.tenant_id(), session.user_id()),
-            session.id(),
-        )
+    let slug = oauth
+        .validate_pending_for_login(txn_id, browser_binding, &tenant_slug)
         .await?;
 
-    let cookies = if value.redirect_url.is_some() {
-        let clear_cookie = Cookie::build((cookie_name, ""))
-            .http_only(true)
-            .secure(policy.secure())
-            .same_site(SameSite::Lax)
-            .path("/")
-            .expires(OffsetDateTime::UNIX_EPOCH)
-            .max_age(time::Duration::ZERO)
-            .build();
+    let login = auth.login_tenant_for_oauth(slug.as_ref(), txn_id).await?;
+    let response = LoginHttpResponse::try_from((login, policy))?;
 
-        cookies.add(clear_cookie)
-    } else {
-        cookies
-    };
-
-    Ok((cookies, Json(ConsentDetails::from(value))))
+    Ok(([(header::SET_COOKIE, response.cookie)], Json(response.body)))
 }
 
 /// Approve or deny a pending authorization and clear its binding cookie.
@@ -253,14 +301,12 @@ async fn get_oauth_consent(
     tag = "oauth",
     operation_id = "submit_oauth_consent",
     request_body = ConsentDecision,
-    security(("session" = [])),
     responses(
         (status = 200, description = "Optional client redirect", body = ConsentDecisionResponse,
             headers(("Set-Cookie" = String, description = "Clear the authorization binding cookie"))),
         (status = 400, description = "Invalid authorization request or missing binding cookie", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
         (status = 403, description = "Access denied", body = ErrorResponse),
-        (status = 409, description = "Session changed", body = ErrorResponse),
         (status = 413, description = "Body too large", body = ErrorResponse),
         (status = 415, description = "Expected JSON", body = ErrorResponse),
         (status = 422, description = "Invalid request fields", body = ErrorResponse),
@@ -269,7 +315,6 @@ async fn get_oauth_consent(
 )]
 async fn submit_oauth_consent(
     _: VerifiedOrigin,
-    session: AuthenticatedSession,
     Extension(oauth): Extension<Arc<OAuthConsentService>>,
     cookies: CookieJar,
     Extension(policy): Extension<AuthCookies>,
@@ -295,31 +340,14 @@ async fn submit_oauth_consent(
         })?;
 
     let redirect = if approved {
-        oauth
-            .approve_authorization(
-                txn_id,
-                browser_binding,
-                CanopyOAuthSubject::new(session.tenant_id(), session.user_id()),
-                session.id(),
-            )
-            .await?
+        oauth.approve_authorization(txn_id, browser_binding).await?
     } else {
         oauth.deny_authorization(txn_id, browser_binding).await?
     };
 
-    let clear_cookie = Cookie::build((cookie_name, ""))
-        .http_only(true)
-        .secure(policy.secure())
-        .same_site(SameSite::Lax)
-        .path("/")
-        .expires(OffsetDateTime::UNIX_EPOCH)
-        .max_age(time::Duration::ZERO)
-        .build();
+    let cookies = cookies.add(clear_root_cookie(cookie_name, policy));
 
-    Ok((
-        cookies.add(clear_cookie),
-        Json(ConsentDecisionResponse::from(Some(redirect))),
-    ))
+    Ok((cookies, Json(ConsentDecisionResponse::from(Some(redirect)))))
 }
 
 impl From<OAuthConsentError> for ApiError {
@@ -329,9 +357,15 @@ impl From<OAuthConsentError> for ApiError {
                 StatusCode::BAD_REQUEST,
                 "Authorization request is invalid or expired",
             ),
-            OAuthConsentError::SessionChanged => (
-                StatusCode::CONFLICT,
-                "Your signed-in session changed; reload the page to review consent again",
+            OAuthConsentError::InvalidTenantSlug => {
+                (StatusCode::BAD_REQUEST, "Invalid tenant slug")
+            }
+            OAuthConsentError::AuthenticationRequired => {
+                (StatusCode::UNAUTHORIZED, "Authentication is required")
+            }
+            OAuthConsentError::TenantMismatch => (
+                StatusCode::UNAUTHORIZED,
+                "Authentication is required for the requested tenant",
             ),
             OAuthConsentError::AccountUnavailable => {
                 (StatusCode::FORBIDDEN, "Account is not active")
@@ -397,33 +431,67 @@ pub(crate) async fn api_metadata(
 
 async fn authorize(
     State(oauth): State<Arc<OAuthConsentService>>,
-    session: Result<AuthenticatedSession, ApiError>,
+    headers: HeaderMap,
+    Extension(auth): Extension<Arc<AuthenticationService>>,
     Extension(policy): Extension<AuthCookies>,
     Query(params): Query<Vec<(String, String)>>,
 ) -> Response {
-    let request = CanopyAuthorizationRequest::from_pairs(params);
+    if is_prefetch_request(&headers) {
+        return authorize_error_response(OAuthConsentError::Direct(
+            oauth_as::ErrorResponse::new(oauth_as::ErrorCode::InvalidRequest)
+                .with_description("Prefetch requests are not permitted on /authorize"),
+        ));
+    }
 
-    let subject = session
-        .ok()
-        .map(|session| CanopyOAuthSubject::new(session.tenant_id(), session.user_id()));
+    let mut tenant_slug: Option<TenantSlug> = None;
+    let mut oauth_params = Vec::with_capacity(params.len());
 
-    let started = match oauth.start_authorization(request, subject).await {
-        Ok(AuthorizationStart::Approved(redirect)) => {
-            let mut response = Redirect::to(&redirect.location).into_response();
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    for (key, value) in params {
+        if key == "tenant" {
+            if tenant_slug.is_some() {
+                return authorize_error_response(OAuthConsentError::Direct(
+                    oauth_as::ErrorResponse::new(oauth_as::ErrorCode::InvalidRequest)
+                        .with_description("Duplicate tenant parameter"),
+                ));
+            }
 
-            return response;
+            let Ok(slug) = TenantSlug::try_from(value.trim().to_owned()) else {
+                return authorize_error_response(OAuthConsentError::Direct(
+                    oauth_as::ErrorResponse::new(oauth_as::ErrorCode::InvalidRequest)
+                        .with_description("Invalid tenant parameter"),
+                ));
+            };
+
+            tenant_slug = Some(slug);
+        } else {
+            oauth_params.push((key, value));
         }
-        Ok(AuthorizationStart::Pending(started)) => started,
-        Err(OAuthConsentError::AuthorizationRedirectError { location }) => {
-            let mut response = Redirect::to(&location).into_response();
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
 
-            return response;
+    let request = CanopyAuthorizationRequest::from_pairs(oauth_params);
+
+    let started = match oauth
+        .start_authorization(request, tenant_slug.clone())
+        .await
+    {
+        Ok(started) => started,
+        Err(OAuthConsentError::AuthorizationRedirectError { location }) => {
+            let error_code = location.parse::<axum::http::Uri>().ok().and_then(|uri| {
+                uri.query()
+                    .and_then(|query| {
+                        query
+                            .split('&')
+                            .find_map(|pair| pair.strip_prefix("error="))
+                    })
+                    .map(str::to_owned)
+            });
+
+            tracing::warn!(
+                error = ?error_code,
+                "OAuth authorization request redirected error to client"
+            );
+
+            return with_authorize_security_headers(Redirect::to(&location).into_response());
         }
         Err(error) => return authorize_error_response(error),
     };
@@ -450,10 +518,58 @@ async fn authorize(
         )));
     };
 
-    let mut response = Redirect::to(&format!("/oauth/consent?txn={txn}")).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(slug) = tenant_slug {
+        let login = match auth
+            .login_tenant_for_oauth(slug.as_ref(), started.transaction_id)
+            .await
+        {
+            Ok(login) => login,
+            Err(error) => {
+                let oauth_error = match error {
+                    AuthenticationServiceError::TenantNotFound
+                    | AuthenticationServiceError::TenantDisabled => "access_denied",
+                    AuthenticationServiceError::ProviderDiscovery
+                    | AuthenticationServiceError::ProviderTokenRequest => "temporarily_unavailable",
+                    _ => "server_error",
+                };
+
+                return match oauth
+                    .fail_pending_authorization(started.transaction_id, oauth_error)
+                    .await
+                {
+                    Ok(redirect) => with_authorize_security_headers(
+                        Redirect::to(&redirect.location).into_response(),
+                    ),
+                    Err(fail_error) => authorize_error_response(fail_error),
+                };
+            }
+        };
+
+        let Ok(login_cookie) = login_cookie_header(&login, policy) else {
+            return authorize_error_response(OAuthConsentError::Internal(anyhow::anyhow!(
+                "invalid login cookie header"
+            )));
+        };
+
+        let mut response = with_authorize_security_headers(
+            Redirect::to(login.authorization_url.as_str()).into_response(),
+        );
+
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, cookie_header);
+
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, login_cookie);
+
+        return response;
+    }
+
+    let consent_location = format!("/oauth/consent?txn={txn}");
+
+    let mut response =
+        with_authorize_security_headers(Redirect::to(&consent_location).into_response());
     response
         .headers_mut()
         .append(header::SET_COOKIE, cookie_header);
@@ -461,8 +577,53 @@ async fn authorize(
     response
 }
 
+fn clear_root_cookie(name: String, policy: AuthCookies) -> Cookie<'static> {
+    Cookie::build((name, ""))
+        .http_only(true)
+        .secure(policy.secure())
+        .same_site(SameSite::Lax)
+        .path("/")
+        .expires(OffsetDateTime::UNIX_EPOCH)
+        .max_age(time::Duration::ZERO)
+        .build()
+}
+
+fn is_prefetch_request(headers: &HeaderMap) -> bool {
+    let sec_purpose = headers
+        .get("sec-purpose")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            let lower = value.to_ascii_lowercase();
+
+            lower.contains("prefetch") || lower.contains("prerender")
+        });
+
+    let purpose = headers
+        .get("purpose")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("prefetch"));
+
+    sec_purpose || purpose
+}
+
+fn with_authorize_security_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
+
+    response
+}
+
 fn authorize_error_response(error: OAuthConsentError) -> Response {
-    let mut response = match error {
+    let response = match error {
         OAuthConsentError::Direct(body) => {
             let status =
                 StatusCode::from_u16(body.http_status()).unwrap_or(StatusCode::BAD_REQUEST);
@@ -500,11 +661,7 @@ fn authorize_error_response(error: OAuthConsentError) -> Response {
         }
     };
 
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-
-    response
+    with_authorize_security_headers(response)
 }
 
 #[cfg(test)]

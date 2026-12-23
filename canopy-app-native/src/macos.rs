@@ -10,17 +10,42 @@ use canopy_client::{
 use canopy_host_nsh::{HostController, PLUGIN_SURFACE_COMPONENT};
 use nsh_engine::App;
 use nsh_platform_macos::{
-    AppOptions, AppSource, AppView, AssetBase, ComponentContext, NativeComponent,
-    objc2::{MainThreadMarker, rc::Retained},
+    AppOptions, AppSource, AppView, AssetBase, ComponentContext, Components, NativeComponent,
+    objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained},
     objc2_app_kit::{NSAutoresizingMaskOptions, NSView},
     run_app, set_ui_sets,
 };
 use serde_json::Value;
 
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CanopyPluginSurfaceContainer"]
+    struct PluginSurfaceContainer;
+
+    impl PluginSurfaceContainer {
+        #[unsafe(method(layout))]
+        fn layout_subviews(&self) {
+            let _: () = unsafe { msg_send![super(self), layout] };
+            let bounds = self.bounds();
+
+            for subview in self.subviews() {
+                subview.setFrame(bounds);
+            }
+        }
+    }
+);
+
+impl PluginSurfaceContainer {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        unsafe { msg_send![mtm.alloc::<Self>(), init] }
+    }
+}
+
 struct PluginSurface {
     mtm: MainThreadMarker,
     controller: Arc<HostController>,
-    container: Retained<NSView>,
+    container: Retained<PluginSurfaceContainer>,
     active: Option<(String, Rc<AppView>)>,
 }
 
@@ -29,7 +54,7 @@ impl PluginSurface {
         Self {
             mtm,
             controller,
-            container: NSView::new(mtm),
+            container: PluginSurfaceContainer::new(mtm),
             active: None,
         }
     }
@@ -53,6 +78,7 @@ impl PluginSurface {
         options.appearance = prepared.appearance;
         options.host = prepared.host_channel;
         options.asset_base = Some(AssetBase::Http(prepared.asset_base_url));
+        register_plugin_surface(&mut options.components, Arc::clone(&self.controller));
 
         let view = AppView::new(self.mtm, options);
         let child_ns = view.view();
@@ -65,6 +91,7 @@ impl PluginSurface {
         );
 
         self.container.addSubview(&child_ns);
+        self.container.setNeedsLayout(true);
         view.load(App::from(prepared.bundle));
 
         self.active = Some((surface_id.to_owned(), view));
@@ -86,7 +113,7 @@ impl Drop for PluginSurface {
 
 impl NativeComponent for PluginSurface {
     fn view(&self) -> Retained<NSView> {
-        self.container.clone()
+        self.container.clone().into_super()
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&Value>) {
@@ -116,6 +143,16 @@ pub(crate) fn oauth_client() -> Result<Arc<dyn OAuthClient>, OAuthError> {
     )?))
 }
 
+fn register_plugin_surface(components: &mut Components, controller: Arc<HostController>) {
+    components.register(
+        PLUGIN_SURFACE_COMPONENT,
+        Rc::new(move |_ctx: ComponentContext| {
+            let mtm = MainThreadMarker::new().expect("NativeComponent factory runs on main thread");
+            Box::new(PluginSurface::new(mtm, Arc::clone(&controller)))
+        }),
+    );
+}
+
 /// Runs the Canopy native host on macOS.
 pub fn run(controller: Arc<HostController>) -> anyhow::Result<()> {
     set_ui_sets(vec![nsh_base::registry(), nsh_longbridge::registry()]);
@@ -127,15 +164,7 @@ pub fn run(controller: Arc<HostController>) -> anyhow::Result<()> {
     options.appearance = controller.appearance();
     options.host = controller.shell_channel();
 
-    let surface_controller = Arc::clone(&controller);
-
-    options.components.register(
-        PLUGIN_SURFACE_COMPONENT,
-        Rc::new(move |_ctx: ComponentContext| {
-            let mtm = MainThreadMarker::new().expect("NativeComponent factory runs on main thread");
-            Box::new(PluginSurface::new(mtm, Arc::clone(&surface_controller)))
-        }),
-    );
+    register_plugin_surface(&mut options.components, Arc::clone(&controller));
 
     let bundle = controller.shell_bundle()?;
 

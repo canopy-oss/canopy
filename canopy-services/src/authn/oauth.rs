@@ -22,8 +22,8 @@ pub use ::oauth_as::{
     ProtectedResourceConfig, ProtectedResourceMetadata, ScopeSet, Storage,
 };
 pub use authorization::{
-    AuthorizationRedirect, AuthorizationStart, ConsentDetails, OAuthConsentError,
-    OAuthConsentService, StartedAuthorization,
+    AuthorizationRedirect, ConsentDetails, OAuthConsentError, OAuthConsentService,
+    OAuthLoginCompletion, StartedAuthorization,
 };
 pub use authorization_request::CanopyAuthorizationRequest;
 pub use canopy_protocol::ApiScope;

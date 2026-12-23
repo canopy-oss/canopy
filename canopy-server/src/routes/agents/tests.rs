@@ -111,6 +111,7 @@ fn build_app(
     axum::Router::from(api)
         .merge(super::stream_router(acp))
         .layer(Extension(session::verifier()))
+        .layer(Extension(session::scoped_tenant()))
 }
 
 #[tokio::test]

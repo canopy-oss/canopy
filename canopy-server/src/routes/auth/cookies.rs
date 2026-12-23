@@ -30,15 +30,8 @@ impl AuthCookies {
 
     pub(crate) fn session_name(self) -> &'static str {
         match self {
-            Self::Secure => "__Host-canopy_session",
-            Self::InsecureLoopback => "canopy_dev_session",
-        }
-    }
-
-    pub(crate) fn tenant_session_name(self) -> &'static str {
-        match self {
             Self::Secure => "__Secure-canopy_session",
-            Self::InsecureLoopback => "canopy_dev_session",
+            Self::InsecureLoopback => "canopy_session",
         }
     }
 
@@ -49,14 +42,14 @@ impl AuthCookies {
     pub(crate) fn login_name(self, state: &str) -> String {
         match self {
             Self::Secure => format!("__Host-canopy_login_{state}"),
-            Self::InsecureLoopback => format!("canopy_dev_login_{state}"),
+            Self::InsecureLoopback => format!("canopy_login_{state}"),
         }
     }
 
     pub(crate) fn oauth_name(self, txn: &str) -> String {
         match self {
             Self::Secure => format!("__Host-canopy_oauth_{txn}"),
-            Self::InsecureLoopback => format!("canopy_dev_oauth_{txn}"),
+            Self::InsecureLoopback => format!("canopy_oauth_{txn}"),
         }
     }
 }

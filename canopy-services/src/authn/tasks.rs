@@ -4,7 +4,9 @@ use std::{
 };
 
 use async_trait::async_trait;
-use canopy_server_repositories::oauth::PendingOAuthAuthorizationRepository;
+use canopy_server_repositories::{
+    oauth::PendingOAuthAuthorizationRepository, pending_login::PendingLoginRepository,
+};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
@@ -149,6 +151,54 @@ impl ScheduledTask for SweepPendingOAuth {
         self.repository
             .delete_expired_pending_authorizations(Utc::now())
             .await?;
+
+        Ok(())
+    }
+}
+
+/// Schedule settings for [`SweepPendingLogins`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SweepPendingLoginsConfig {
+    #[serde(with = "humantime_serde")]
+    pub interval: Duration,
+}
+
+impl Default for SweepPendingLoginsConfig {
+    fn default() -> Self {
+        Self {
+            interval: DEFAULT_SWEEP_INTERVAL,
+        }
+    }
+}
+
+/// Periodically deletes expired pending OIDC login transactions.
+pub struct SweepPendingLogins {
+    repository: Arc<dyn PendingLoginRepository>,
+    config: SweepPendingLoginsConfig,
+}
+
+impl SweepPendingLogins {
+    pub fn new(
+        repository: Arc<dyn PendingLoginRepository>,
+        config: SweepPendingLoginsConfig,
+    ) -> Self {
+        Self { repository, config }
+    }
+}
+
+#[async_trait]
+impl ScheduledTask for SweepPendingLogins {
+    fn name(&self) -> &'static str {
+        "sweep_pending_logins"
+    }
+
+    fn interval(&self) -> Duration {
+        self.config.interval
+    }
+
+    async fn run(&self) -> anyhow::Result<()> {
+        self.repository.delete_expired(Utc::now()).await?;
 
         Ok(())
     }

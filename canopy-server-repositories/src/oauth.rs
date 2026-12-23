@@ -17,9 +17,9 @@ pub struct PendingOAuthAuthorization {
     pub resource: String,
     pub scopes: Vec<String>,
     pub browser_binding_hash: String,
+    pub requested_tenant_slug: Option<String>,
     pub reviewed_tenant_id: Option<TenantId>,
     pub reviewed_user_id: Option<UserId>,
-    pub reviewed_session_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
 }
@@ -64,7 +64,6 @@ pub trait PendingOAuthAuthorizationRepository: Send + Sync {
         id: Uuid,
         tenant_id: TenantId,
         user_id: UserId,
-        session_id: Uuid,
     ) -> Result<bool, OAuthRepositoryError>;
 
     async fn delete_pending_authorization(

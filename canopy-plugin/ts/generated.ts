@@ -7,6 +7,7 @@ export const HOST_CHANNELS = {
   unmountSurface: "canopy.unmountSurface",
   getUsers: "canopy.users.get",
   listUsers: "canopy.users.list",
+  setRailHidden: "canopy.setRailHidden",
   theme: "canopy.theme",
   event: "canopy.event",
   linkState: "canopy.linkState",
@@ -77,7 +78,7 @@ export type HostLinkStateWire = "connected" | "disconnected";
 
 export type HostLinkStatePayload = { state: HostLinkStateWire, };
 
-export type ThemeAppearance = "dark" | "light";
+export type ThemeAppearance = "system" | "dark" | "light";
 
 export type CanopyThemeCssVars = { theme: { [key in string]: string }, light: { [key in string]: string }, dark: { [key in string]: string }, };
 
@@ -94,6 +95,8 @@ export type UnmountSurfaceRequest = { surfaceId: string, };
 export type GetUsersRequest = { ids: Array<string>, };
 
 export type GetUsersResponse = { users: Array<UserProfileWire>, };
+
+export type SetRailHiddenRequest = { hidden: boolean, };
 
 export type RpcCallRequest = { function: string, data?: unknown, };
 

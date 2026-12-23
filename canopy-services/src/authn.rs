@@ -30,7 +30,10 @@ mod tests;
 
 pub use account::{AccountVerifier, AccountVerifierError, ActiveAccount};
 pub use bearer::{API_TOKEN_PREFIX, BearerAuthError, BearerAuthService};
-pub use callback::{LoginCallback, LoginSession, valid_login_secret, valid_return_path};
+pub use callback::{
+    CallbackOutcome, LoginCallback, LoginSession, OAuthLoginResult, valid_login_secret,
+    valid_return_path,
+};
 #[cfg(any(test, feature = "mock"))]
 pub use discovery::MockOidcProviderCache;
 pub use discovery::{

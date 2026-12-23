@@ -100,6 +100,14 @@ pub trait AcpClient: Send + Sync {
         mcp_servers: Vec<McpServer>,
     ) -> Result<SessionId, AcpClientError>;
 
+    /// Creates a new remote ACP session and runs the initial prompt on the same connection.
+    async fn new_session_and_prompt(
+        &self,
+        endpoint: &AcpEndpoint,
+        mcp_servers: Vec<McpServer>,
+        prompt: Vec<ContentBlock>,
+    ) -> Result<SessionId, AcpClientError>;
+
     /// Sends a prompt to an existing remote ACP session.
     async fn prompt(
         &self,

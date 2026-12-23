@@ -45,6 +45,16 @@ pub fn build_controller(runtime: tokio::runtime::Handle) -> anyhow::Result<Arc<H
 /// Launches the Canopy native host on desktop and iOS platforms.
 #[cfg(not(target_os = "android"))]
 pub fn run() -> anyhow::Result<()> {
+    let data_dir = default_app_data_dir();
+
+    let mut log_options = nsh_engine::logging::LogOptions::default();
+    log_options.development = cfg!(debug_assertions);
+    log_options.directory = Some(data_dir.join("logs"));
+    log_options.output = Some(Box::new(|record| {
+        eprintln!("[{}] {}: {}", record.level(), record.target(), record.args());
+    }));
+    nsh_engine::logging::install(log_options);
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

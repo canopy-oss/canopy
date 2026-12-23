@@ -2,6 +2,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use canopy_client::{
@@ -16,18 +17,22 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    HostCore, HostThemePreset, MountedPluginMeta, PluginEventHandle, ProfileSession,
-    ProfileSessionState, SHELL_CAPABILITIES, SHELL_JS, ShellState, SurfaceRegistrar, ThemeId,
-    capabilities_json,
+    HostCore, MountedPluginMeta, PluginEventHandle, ProfileSession, ProfileSessionState,
+    SHELL_CAPABILITIES, SHELL_JS, ShellState, SurfaceRegistrar, ThemeAppearanceMode, ThemeId,
+    ThemeRadius, ThemeSettings, capabilities_json,
     channel::{build_plugin_bundle, configure_host_channel},
-    core::{derive_profile_name, fetch_plugin_source, user_profile_to_wire},
+    core::{
+        derive_profile_name, fetch_plugin_source, fetch_user_photo_data_url, user_profile_to_wire,
+    },
 };
 
-fn theme_appearance(preset: HostThemePreset) -> Appearance {
-    if preset.dark {
-        Appearance::Dark
-    } else {
-        Appearance::Light
+const USER_PHOTO_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn theme_appearance(settings: ThemeSettings) -> Appearance {
+    match settings.appearance {
+        ThemeAppearanceMode::System => Appearance::System,
+        ThemeAppearanceMode::Light => Appearance::Light,
+        ThemeAppearanceMode::Dark => Appearance::Dark,
     }
 }
 
@@ -75,6 +80,12 @@ impl SurfaceRegistrar for ProfileSurfaceRegistrar {
     fn unmount_surface(&self, surface_id: String) {
         if let Some(controller) = self.controller.upgrade() {
             controller.unmount_nested_surface(&self.parent_surface_id, &surface_id);
+        }
+    }
+
+    fn set_rail_hidden(&self, hidden: bool) {
+        if let Some(controller) = self.controller.upgrade() {
+            controller.set_rail_hidden(&self.parent_surface_id, hidden);
         }
     }
 }
@@ -135,7 +146,7 @@ impl HostController {
 
     /// Returns the current [`Appearance`] for the active theme.
     pub fn appearance(&self) -> Appearance {
-        theme_appearance(self.core.lock().theme_id.preset())
+        theme_appearance(self.core.lock().theme)
     }
 
     /// Looks up a prepared plugin surface by its `surfaceId` prop.
@@ -239,7 +250,7 @@ impl HostController {
     fn configure_shell_channel(self: &Arc<Self>) {
         let (theme_json, initial_shell_value) = {
             let core = self.core.lock();
-            let theme = core.theme_id.preset().to_json();
+            let theme = core.theme.to_json();
             let shell = serde_json::to_value(core.build_shell_state()).unwrap_or(Value::Null);
             (theme, shell)
         };
@@ -254,13 +265,22 @@ impl HostController {
 
             self.shell_channel
                 .handle("canopy.shell.setTheme", move |call| {
-                    if let Some(id) = call
-                        .data()
+                    let data = call.data();
+                    let theme_id = data
                         .get("name")
                         .and_then(Value::as_str)
-                        .and_then(|raw| raw.parse::<ThemeId>().ok())
-                    {
-                        controller.set_theme(id);
+                        .and_then(|raw| raw.parse::<ThemeId>().ok());
+                    let appearance = data
+                        .get("appearance")
+                        .and_then(Value::as_str)
+                        .and_then(|raw| raw.parse::<ThemeAppearanceMode>().ok());
+                    let radius = data
+                        .get("radius")
+                        .and_then(Value::as_str)
+                        .and_then(|raw| raw.parse::<ThemeRadius>().ok());
+
+                    if theme_id.is_some() || appearance.is_some() || radius.is_some() {
+                        controller.update_theme(theme_id, appearance, radius);
                     }
 
                     call.resolve(json!({ "ok": true }));
@@ -346,11 +366,16 @@ impl HostController {
         self.push_shell_state(&core);
     }
 
-    fn set_theme(&self, theme_id: ThemeId) {
+    fn update_theme(
+        &self,
+        theme_id: Option<ThemeId>,
+        appearance: Option<ThemeAppearanceMode>,
+        radius: Option<ThemeRadius>,
+    ) {
         let (theme_json, channels): (Value, Vec<HostChannel>) = {
             let mut core = self.core.lock();
-            let preset = core.set_theme(theme_id);
-            let appearance = theme_appearance(preset);
+            let settings = core.update_theme(theme_id, appearance, radius);
+            let appearance = theme_appearance(settings);
 
             for entry in core.surfaces_mut() {
                 entry.payload.prepared.appearance = appearance;
@@ -362,7 +387,7 @@ impl HostController {
                 .collect();
 
             self.push_shell_state(&core);
-            (preset.to_json(), channels)
+            (settings.to_json(), channels)
         };
 
         let _ = self
@@ -429,11 +454,12 @@ impl HostController {
         let controller = Arc::clone(self);
 
         self.runtime.spawn(async move {
-            match controller
-                .login
-                .login(&name, &server, label, AuthorizeOptions::default())
-                .await
-            {
+            let options = AuthorizeOptions {
+                tenant: label.clone(),
+                ..Default::default()
+            };
+
+            match controller.login.login(&name, &server, label, options).await {
                 Ok(profile) => {
                     let profile_name = profile.name.clone();
 
@@ -492,14 +518,21 @@ impl HostController {
     }
 
     fn begin_bootstrap(self: &Arc<Self>, name: ProfileName, client: CanopyClient) {
-        {
+        let expected_tenant = {
             let mut core = self.core.lock();
 
-            if let Some(session) = core.sessions.get_mut(&name) {
+            let expected = core.sessions.get_mut(&name).map(|session| {
                 session.state = ProfileSessionState::Loading;
+
+                session.profile.label.clone()
+            });
+
+            if expected.is_some() {
                 self.push_shell_state(&core);
             }
-        }
+
+            expected.flatten()
+        };
 
         let controller = Arc::clone(self);
 
@@ -523,6 +556,20 @@ impl HostController {
                 }
             };
 
+            if let Some(expected) = expected_tenant.as_deref()
+                && !expected.eq_ignore_ascii_case(&bootstrap.tenant_info.slug)
+            {
+                controller.mark_profile_signed_out(
+                    &name,
+                    Some(format!(
+                        "Signed in to tenant '{}' instead of requested tenant '{}'",
+                        bootstrap.tenant_info.slug, expected
+                    )),
+                );
+
+                return;
+            }
+
             let meta = match MountedPluginMeta::try_from(bootstrap.root_plugin) {
                 Ok(meta) => meta,
                 Err(error) => {
@@ -534,7 +581,9 @@ impl HostController {
                 }
             };
 
-            let source = match fetch_plugin_source(&client, &meta.identity()).await {
+            let identity = meta.identity();
+
+            let source = match fetch_plugin_source(&client, &identity).await {
                 Ok(source) => source,
                 Err(error) => {
                     controller.mark_profile_signed_out(
@@ -556,7 +605,54 @@ impl HostController {
                 }
             };
 
-            controller.mount_root(&name, client, current_user, meta, bundle);
+            let user_id = current_user.user_id;
+            let photo_client = client.clone();
+
+            if controller
+                .mount_root(
+                    &name,
+                    client,
+                    bootstrap.tenant_info.slug,
+                    current_user,
+                    None,
+                    meta,
+                    bundle,
+                )
+                .is_some()
+            {
+                controller.fetch_and_apply_user_photo(name, photo_client, user_id);
+            }
+        });
+    }
+
+    fn fetch_and_apply_user_photo(
+        self: &Arc<Self>,
+        name: ProfileName,
+        client: CanopyClient,
+        user_id: uuid::Uuid,
+    ) {
+        let controller = Arc::clone(self);
+
+        self.runtime.spawn(async move {
+            let Ok(Some(photo_url)) = tokio::time::timeout(
+                USER_PHOTO_TIMEOUT,
+                fetch_user_photo_data_url(&client, user_id),
+            )
+            .await
+            else {
+                return;
+            };
+
+            let expected_user_id = user_id.to_string();
+            let mut core = controller.core.lock();
+
+            if let Some(session) = core.sessions.get_mut(&name)
+                && let ProfileSessionState::Ready(connected) = &mut session.state
+                && connected.current_user.id == expected_user_id
+            {
+                connected.current_user_photo_url = Some(photo_url);
+                controller.push_shell_state(&core);
+            }
         });
     }
 
@@ -567,7 +663,7 @@ impl HostController {
         current_user: &UserProfileWire,
         meta: &MountedPluginMeta,
         bundle: Bundle,
-        theme: HostThemePreset,
+        theme: ThemeSettings,
     ) -> NativeSurface {
         let host_channel = HostChannel::new();
 
@@ -600,11 +696,14 @@ impl HostController {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn mount_root(
         self: &Arc<Self>,
         name: &ProfileName,
         client: CanopyClient,
+        tenant_slug: String,
         current_user: api_types::UserProfile,
+        current_user_photo_url: Option<String>,
         meta: MountedPluginMeta,
         bundle: Bundle,
     ) -> Option<String> {
@@ -615,7 +714,7 @@ impl HostController {
             return None;
         }
 
-        let theme = core.theme_id.preset();
+        let theme = core.theme;
         let current_user_wire = user_profile_to_wire(current_user.clone());
 
         let payload = self.prepare_surface(
@@ -630,7 +729,9 @@ impl HostController {
         if core.install_root_surface(
             name,
             client,
+            tenant_slug,
             current_user,
+            current_user_photo_url,
             meta,
             surface_id.clone(),
             payload,
@@ -659,7 +760,7 @@ impl HostController {
         let surface_id = NativeCore::next_surface_id(&profile, meta.instance_id);
 
         let mut core = self.core.lock();
-        let theme = core.theme_id.preset();
+        let theme = core.theme;
 
         let current_user = core
             .sessions
@@ -668,14 +769,8 @@ impl HostController {
             .map(|connected| connected.current_user.clone())
             .ok_or_else(|| "profile is not connected".to_owned())?;
 
-        let payload = self.prepare_surface(
-            &surface_id,
-            &client,
-            &current_user,
-            &meta,
-            bundle,
-            theme,
-        );
+        let payload =
+            self.prepare_surface(&surface_id, &client, &current_user, &meta, bundle, theme);
 
         core.install_child_surface(
             &profile,
@@ -692,6 +787,14 @@ impl HostController {
         self.core
             .lock()
             .unmount_child_surface(parent_surface_id, target_surface_id);
+    }
+
+    fn set_rail_hidden(&self, surface_id: &str, hidden: bool) {
+        let mut core = self.core.lock();
+
+        if core.set_rail_hidden(surface_id, hidden) {
+            self.push_shell_state(&core);
+        }
     }
 }
 
@@ -845,7 +948,9 @@ mod tests {
             .mount_root(
                 &work_name,
                 client,
+                "acme-work".to_owned(),
                 current_user,
+                Some("data:image/png;base64,iVBORw0KGgo=".to_owned()),
                 root_meta,
                 Bundle::source("export default () => null;".to_owned()),
             )
@@ -857,8 +962,36 @@ mod tests {
 
             assert_eq!(shell.mode, ShellMode::Ready);
             assert_eq!(shell.profiles[0].status, ShellProfileStatus::Ready);
+            assert_eq!(shell.profiles[0].label, "acme-work");
             assert_eq!(shell.profiles[1].status, ShellProfileStatus::SignedOut);
+
+            let user = shell.current_user.as_ref().unwrap();
+
+            assert_eq!(user.display_name, "Test User");
+            assert_eq!(user.email.as_deref(), Some("test@example.com"));
+
+            assert_eq!(
+                user.photo_url.as_deref(),
+                Some("data:image/png;base64,iVBORw0KGgo=")
+            );
         }
+
+        // Opening add-profile clears selectedProfile and currentUser explicitly in serialized JSON.
+        controller.open_add_profile();
+
+        {
+            let core = controller.core.lock();
+            let shell = controller.build_shell_state(&core);
+            let encoded = serde_json::to_value(&shell).unwrap();
+
+            assert_eq!(shell.mode, ShellMode::Login);
+            assert!(shell.selected_profile.is_none());
+            assert!(shell.current_user.is_none());
+            assert_eq!(encoded.get("selectedProfile"), Some(&Value::Null));
+            assert_eq!(encoded.get("currentUser"), Some(&Value::Null));
+        }
+
+        controller.select_profile(work_name.clone());
 
         assert!(controller.surface(&root_key).is_some());
 
@@ -914,7 +1047,7 @@ mod tests {
         assert!(controller.surface(&widget_b_key).is_some());
         assert!(controller.surface(&nested_key).is_some());
 
-        controller.set_theme(ThemeId::Paper);
+        controller.update_theme(Some(ThemeId::Neutral), Some(ThemeAppearanceMode::Light), None);
 
         assert_eq!(controller.appearance(), Appearance::Light);
         assert_eq!(
@@ -932,5 +1065,28 @@ mod tests {
         assert!(controller.surface(&widget_a_key).is_none());
         assert!(controller.surface(&nested_key).is_none());
         assert!(controller.surface(&widget_b_key).is_some());
+    }
+
+    #[test]
+    fn allowed_raster_content_type_rejects_svg_and_data_uri_injection() {
+        assert_eq!(
+            crate::core::parse_allowed_raster_content_type("IMAGE/PNG; charset=binary"),
+            Some("image/png")
+        );
+
+        assert_eq!(
+            crate::core::parse_allowed_raster_content_type("image/webp"),
+            Some("image/webp")
+        );
+
+        for rejected in [
+            "image/svg+xml",
+            "image/png,injected",
+            "image/",
+            "text/html",
+            "application/octet-stream",
+        ] {
+            assert_eq!(crate::core::parse_allowed_raster_content_type(rejected), None);
+        }
     }
 }

@@ -137,6 +137,7 @@ fn app(tokens: Vec<ApiToken>) -> axum::Router {
 
     router(service, origins)
         .layer(Extension(session::verifier()))
+        .layer(Extension(session::scoped_tenant()))
         .layer(Extension(bearer))
 }
 

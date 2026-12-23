@@ -16,6 +16,7 @@ pub struct Model {
     pub max_age_seconds: Option<i64>,
     pub created_at: DateTimeUtc,
     pub return_path: String,
+    pub oauth_transaction_id: Option<Uuid>,
     pub expires_at: DateTimeUtc,
 }
 

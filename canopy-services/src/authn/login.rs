@@ -55,8 +55,26 @@ impl AuthenticationService {
     ) -> Result<TenantLogin, AuthenticationServiceError> {
         let http_client = http_client(self.config.allow_insecure_loopback)?;
 
-        self.login_tenant_with_return_path_and_http_client(tenant_slug, return_path, &http_client)
+        self.login_tenant_inner(tenant_slug, return_path, None, &http_client)
             .await
+    }
+
+    /// Starts an upstream OIDC login bound to a pending OAuth authorization transaction.
+    pub async fn login_tenant_for_oauth(
+        &self,
+        tenant_slug: &str,
+        oauth_transaction_id: uuid::Uuid,
+    ) -> Result<TenantLogin, AuthenticationServiceError> {
+        let http_client = http_client(self.config.allow_insecure_loopback)?;
+        let return_path = format!("/oauth/consent?txn={oauth_transaction_id}");
+
+        self.login_tenant_inner(
+            tenant_slug,
+            Some(&return_path),
+            Some(oauth_transaction_id),
+            &http_client,
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -68,14 +86,15 @@ impl AuthenticationService {
     where
         C: for<'c> AsyncHttpClient<'c, Future: Send> + Sync,
     {
-        self.login_tenant_with_return_path_and_http_client(tenant_slug, None, http_client)
+        self.login_tenant_inner(tenant_slug, None, None, http_client)
             .await
     }
 
-    async fn login_tenant_with_return_path_and_http_client<C>(
+    async fn login_tenant_inner<C>(
         &self,
         tenant_slug: &str,
         return_path: Option<&str>,
+        oauth_transaction_id: Option<uuid::Uuid>,
         http_client: &C,
     ) -> Result<TenantLogin, AuthenticationServiceError>
     where
@@ -149,6 +168,7 @@ impl AuthenticationService {
             max_age_seconds: config.max_age_seconds,
             created_at,
             return_path,
+            oauth_transaction_id,
             expires_at,
         };
 

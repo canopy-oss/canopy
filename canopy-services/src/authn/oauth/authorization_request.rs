@@ -103,6 +103,12 @@ impl CanopyAuthorizationRequest {
 
         let mut client = document.to_client();
 
+        if client.allowed_scopes.is_empty()
+            && let Ok(allowed) = ScopeSet::parse(&config.supported_scopes.join(" "))
+        {
+            client.allowed_scopes = allowed;
+        }
+
         if client.default_scopes.is_empty()
             && let Ok(defaults) = ScopeSet::parse(&config.default_scopes.join(" "))
         {

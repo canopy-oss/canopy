@@ -2,8 +2,10 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use axum::{
     Json,
+    body::Body,
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
+    response::Response,
 };
 use axum_extra::extract::WithRejection;
 use canopy_protocol::{
@@ -13,6 +15,7 @@ use canopy_protocol::{
 use canopy_services::user::{
     ApiTokenName, ApiTokenSummary, CreateApiToken, IssuedApiToken, UserService, UserServiceError,
 };
+use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -214,6 +217,13 @@ impl From<IssuedApiToken> for CreatedApiTokenResponse {
     }
 }
 
+#[allow(dead_code)]
+#[derive(utoipa::ToSchema)]
+#[schema(value_type = String, format = Binary)]
+struct ProfilePhotoBody(Vec<u8>);
+
+const PROFILE_PHOTO_CSP: &str = "sandbox; default-src 'none'; frame-ancestors 'none'";
+
 pub fn router<S>() -> OpenApiRouter<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -223,6 +233,7 @@ where
         OpenApiRouter::default()
             .routes(routes!(me))
             .routes(routes!(get_user))
+            .routes(routes!(get_user_photo))
             .routes(routes!(batch_users))
             .routes(routes!(list_personal_tokens, create_personal_token))
             .routes(routes!(revoke_personal_token)),
@@ -280,6 +291,63 @@ async fn get_user(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "User not found"))?;
 
     Ok(Json(profile.into()))
+}
+
+/// Read a user profile photo by ID within the signed-in tenant.
+#[utoipa::path(
+    get,
+    path = "/api/users/{id}/photo",
+    tag = "user",
+    operation_id = "get_user_photo",
+    params(("id" = Uuid, Path, description = "User identifier")),
+    security(("session" = []), ("bearer" = [])),
+    responses(
+        (status = 200, description = "User profile photo", body = inline(ProfilePhotoBody), content_type = "image/*"),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Access denied", body = ErrorResponse),
+        (status = 404, description = "User profile photo not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    )
+)]
+async fn get_user_photo(
+    principal: ApiPrincipal<ApiRead>,
+    State(users): State<Arc<UserService>>,
+    WithRejection(Path(id), _): WithRejection<Path<UserId>, ApiError>,
+) -> Result<Response, ApiError> {
+    let image = users
+        .get_user_photo(&principal, id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "User profile photo not found"))?;
+
+    let content_type = HeaderValue::from_str(&image.content_type).map_err(|error| {
+        tracing::error!(%error, user_id = %id, "stored user profile photo has invalid content-type");
+
+        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    })?;
+
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::X_FRAME_OPTIONS, "DENY")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header("cross-origin-resource-policy", "same-origin")
+        .header(header::CONTENT_SECURITY_POLICY, PROFILE_PHOTO_CSP);
+
+    if let Some(content_length) = image.content_length {
+        builder = builder.header(header::CONTENT_LENGTH, content_length);
+    }
+
+    let body = image.body.inspect_err(move |error| {
+        tracing::error!(%error, user_id = %id, "failed while streaming user profile photo");
+    });
+
+    builder.body(Body::from_stream(body)).map_err(|error| {
+        tracing::error!(%error, user_id = %id, "failed to build user profile photo response");
+
+        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    })
 }
 
 /// Fetch user profiles by ID within the signed-in tenant.
@@ -420,6 +488,10 @@ impl From<UserServiceError> for ApiError {
             UserServiceError::BatchTooLarge => {
                 Self::new(StatusCode::BAD_REQUEST, "Batch size exceeds maximum")
             }
+            UserServiceError::InvalidImageMediaType => Self::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Unsupported image media type",
+            ),
             UserServiceError::Internal(error) => {
                 tracing::error!(%error, "user request failed");
 

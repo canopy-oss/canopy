@@ -56,6 +56,7 @@ fn pending() -> PendingLogin {
         created_at,
         expires_at: created_at + chrono::Duration::minutes(10),
         return_path: "/".into(),
+        oauth_transaction_id: None,
     }
 }
 
@@ -417,10 +418,13 @@ async fn successful_callback_commits_the_user_and_issues_a_canopy_session_once()
 
     let provider = Provider::new(claims);
 
-    let session = auth
+    let CallbackOutcome::WebSession(session) = auth
         .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected web session outcome");
+    };
 
     assert_eq!(session.tenant_slug, "acme");
     assert_eq!(session.token, "issued-session-token");
@@ -435,6 +439,38 @@ async fn successful_callback_commits_the_user_and_issues_a_canopy_session_once()
         Err(AuthenticationServiceError::InvalidLoginTransaction)
     ));
     assert_eq!(provider.requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn oauth_callback_resolves_user_without_issuing_a_browser_session() {
+    let oauth_txn = Uuid::new_v4();
+    let mut oauth_pending = pending();
+    oauth_pending.oauth_transaction_id = Some(oauth_txn);
+    oauth_pending.return_path = format!("/oauth/consent?txn={oauth_txn}");
+
+    let auth = build_service(
+        vec![Some(oauth_pending)],
+        vec![AuthConfig::Oidc(config()), AuthConfig::Oidc(config())],
+        Some(transaction(false)),
+        MockSessionIssuer::new(),
+        MockObjectStorage::new(),
+        cache_miss_and_insert(),
+    );
+
+    let provider = Provider::new(claims());
+
+    let CallbackOutcome::OAuthLogin(oauth_login) = auth
+        .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+        .await
+        .unwrap()
+    else {
+        panic!("expected OAuth login outcome");
+    };
+
+    assert_eq!(oauth_login.tenant_id, tenant_id());
+    assert_eq!(oauth_login.tenant_slug, "acme");
+    assert_eq!(oauth_login.oauth_transaction_id, oauth_txn);
+    assert_eq!(oauth_login.state, callback().state);
 }
 
 #[tokio::test]
@@ -869,10 +905,13 @@ async fn missing_response_issuer_is_accepted_when_provider_does_not_advertise_rf
         cache_miss_and_insert(),
     );
 
-    let session = auth
+    let CallbackOutcome::WebSession(session) = auth
         .callback_tenant_with_http_client(tenant_id(), cb, &provider)
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected web session outcome");
+    };
 
     assert_eq!(session.tenant_slug, "acme");
 }
@@ -893,10 +932,13 @@ async fn missing_auth_time_is_accepted_without_max_age_and_rejected_with_max_age
         cache_miss_and_insert(),
     );
 
-    let session = auth
+    let CallbackOutcome::WebSession(session) = auth
         .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected web session outcome");
+    };
 
     assert_eq!(session.tenant_slug, "acme");
 
@@ -938,10 +980,13 @@ async fn client_secret_post_authenticates_token_request_in_form_body() {
         cache_miss_and_insert(),
     );
 
-    let session = auth
+    let CallbackOutcome::WebSession(session) = auth
         .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected web session outcome");
+    };
 
     assert_eq!(session.tenant_slug, "acme");
 }

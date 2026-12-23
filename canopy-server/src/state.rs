@@ -54,6 +54,7 @@ pub struct AppState {
     pub users: Arc<UserService>,
     pub tenants: Arc<TenantService>,
     pub plugins: Arc<PluginAssetService>,
+    pub disable_plugin_asset_cache: bool,
     pub events: Arc<EventService>,
     pub health_check: Arc<HealthCheckService>,
     pub bootstrap: Arc<BootstrapService>,
@@ -149,10 +150,12 @@ impl AppState {
             config.oidc_provider_cache.clone(),
         ));
 
+        let pending_login_repository = Arc::new(SeaOrmPendingLoginRepository::new(db.clone()));
+
         let auth = AuthenticationService::new(
             user_repository.clone(),
             tenant_repository.clone(),
-            Arc::new(SeaOrmPendingLoginRepository::new(db.clone())),
+            pending_login_repository.clone(),
             sessions.clone(),
             profile_storage,
             provider_cache,
@@ -286,6 +289,7 @@ impl AppState {
                     sessions: sessions.clone(),
                     oauth_store: Arc::new(SeaOrmOAuthRepository::new(db.clone())),
                     pending_oauth: pending_oauth_repository,
+                    pending_logins: pending_login_repository,
                     wakeup: task_wakeup,
                     sweep_expired: config.database.sweep_expired,
                     sweeps: config.worker.sweeps.clone(),
@@ -339,6 +343,7 @@ impl AppState {
             webhooks,
             acp,
             plugins: Arc::new(PluginAssetService::new(plugins)),
+            disable_plugin_asset_cache: config.allow_insecure_loopback,
             events: Arc::new(EventService::new(
                 authorization,
                 events_bus,

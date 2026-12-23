@@ -107,6 +107,8 @@ fn service_account_and_admin_login_commands_parse_arguments() {
         "login",
         "--server",
         "https://example.com",
+        "--tenant",
+        "acme",
         "--admin",
     ])
     .unwrap();
@@ -114,8 +116,12 @@ fn service_account_and_admin_login_commands_parse_arguments() {
     assert!(matches!(
         login.command,
         Command::Auth {
-            command: AuthCommand::Login { admin: true, .. }
-        }
+            command: AuthCommand::Login {
+                admin: true,
+                ref tenant,
+                ..
+            }
+        } if tenant.as_deref() == Some("acme")
     ));
 
     let sa_id = uuid::Uuid::from_u128(77);

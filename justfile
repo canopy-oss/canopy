@@ -22,3 +22,12 @@ web-build:
 # Regenerate the TypeScript plugin SDK wire types and NSH ambient declarations.
 plugin-sdk-generate:
     @cargo run --quiet --locked -p canopy-plugin --features ts --bin generate-plugin-sdk-ts
+
+# Run a native Canopy target (e.g. `just run ios` or `just run ios "iPhone 17"`).
+run target *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{target}}" in
+        ios) exec bash scripts/run-ios.sh {{args}} ;;
+        *) echo "Unknown target: {{target}} (supported: ios)" >&2; exit 1 ;;
+    esac

@@ -19,7 +19,7 @@ use url::Url;
 
 use crate::{
     object_storage::{ObjectStorageError, ObjectStream},
-    user::UserProfileImageKey,
+    user::{MAX_PROFILE_IMAGE_BYTES, ProfileImageMediaType, UserProfileImageKey},
     utils::http::{CanopyHttpClient, HttpConfig},
 };
 
@@ -29,7 +29,6 @@ use super::{
     login,
 };
 
-const MAX_PROFILE_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 const PROFILE_IMAGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
@@ -53,12 +52,27 @@ pub struct LoginSession {
     pub return_path: String,
 }
 
+/// Server-only OAuth broker login result bound to a pending OAuth authorization transaction.
+pub struct OAuthLoginResult {
+    pub tenant_id: TenantId,
+    pub tenant_slug: String,
+    pub user_id: UserId,
+    pub state: String,
+    pub oauth_transaction_id: uuid::Uuid,
+}
+
+/// Outcome of completing an upstream OIDC callback.
+pub enum CallbackOutcome {
+    WebSession(LoginSession),
+    OAuthLogin(OAuthLoginResult),
+}
+
 impl AuthenticationService {
     pub async fn callback_tenant(
         &self,
         tenant_id: TenantId,
         callback: LoginCallback,
-    ) -> Result<LoginSession, AuthenticationServiceError> {
+    ) -> Result<CallbackOutcome, AuthenticationServiceError> {
         let http_client = login::http_client(self.config.allow_insecure_loopback)?;
 
         self.callback_tenant_with_http_client(tenant_id, callback, &http_client)
@@ -70,7 +84,7 @@ impl AuthenticationService {
         tenant_id: TenantId,
         callback: LoginCallback,
         http_client: &C,
-    ) -> Result<LoginSession, AuthenticationServiceError>
+    ) -> Result<CallbackOutcome, AuthenticationServiceError>
     where
         C: for<'c> AsyncHttpClient<'c, Future: Send> + Sync,
     {
@@ -300,6 +314,16 @@ impl AuthenticationService {
         // Recheck after upstream I/O and user commit so disabled/reconfigured tenants get no session.
         let (tenant_slug, _) = self.current_login_config(tenant_id, &pending).await?;
 
+        if let Some(oauth_transaction_id) = pending.oauth_transaction_id {
+            return Ok(CallbackOutcome::OAuthLogin(OAuthLoginResult {
+                tenant_id,
+                tenant_slug,
+                user_id: user.id,
+                state: pending.state,
+                oauth_transaction_id,
+            }));
+        }
+
         let (token, expires_at) = self
             .session_issuer
             .issue(
@@ -310,13 +334,13 @@ impl AuthenticationService {
             )
             .await?;
 
-        Ok(LoginSession {
+        Ok(CallbackOutcome::WebSession(LoginSession {
             tenant_slug,
             token,
             expires_at,
             state: pending.state,
             return_path: pending.return_path,
-        })
+        }))
     }
 
     async fn current_login_config(
@@ -417,17 +441,9 @@ impl AuthenticationService {
             .headers()
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .map(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase()
-            })
-            .filter(|value| value.starts_with("image/"))
+            .and_then(|value| ProfileImageMediaType::try_from(value).ok())
         else {
-            tracing::warn!(%tenant_id, %user_id, "OIDC profile image response lacked an image content-type");
+            tracing::warn!(%tenant_id, %user_id, "OIDC profile image response lacked a supported raster image content-type");
 
             return;
         };
@@ -447,6 +463,7 @@ impl AuthenticationService {
 
         let stream = ObjectStream::new(content_type, content_length, body)
             .with_max_bytes(MAX_PROFILE_IMAGE_BYTES);
+
         let key = UserProfileImageKey::new(tenant_id, user_id).into();
 
         if let Err(error) = self.profile_storage.put(&key, stream).await {

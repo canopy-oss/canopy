@@ -9,6 +9,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use canopy_protocol::Scope;
 use canopy_server_repositories::{
     oauth::{OAuthRepositoryError, PendingOAuthAuthorization, PendingOAuthAuthorizationRepository},
+    tenant::TenantSlug,
     users::UserRole,
 };
 use chrono::{DateTime, Duration, Utc};
@@ -38,8 +39,12 @@ pub enum OAuthConsentError {
     InvalidClientMetadata,
     #[error("invalid or expired authorization transaction")]
     InvalidTransaction,
-    #[error("signed-in session changed while reviewing consent")]
-    SessionChanged,
+    #[error("invalid tenant slug")]
+    InvalidTenantSlug,
+    #[error("authentication is required for this authorization request")]
+    AuthenticationRequired,
+    #[error("authenticated account belongs to a different tenant than requested")]
+    TenantMismatch,
     #[error("user is inactive or tenant is disabled")]
     AccountUnavailable,
     #[error("tenant management role required for requested scopes")]
@@ -98,13 +103,13 @@ impl std::fmt::Debug for StartedAuthorization {
     }
 }
 
-/// Outcome of starting an OAuth authorization request.
+/// Outcome of completing OIDC authentication for a pending OAuth authorization.
 #[derive(Debug)]
-pub enum AuthorizationStart {
-    /// First-party client auto-approved for an already signed-in user.
+pub enum OAuthLoginCompletion {
+    /// First-party non-admin client auto-approved and ready to redirect to the client.
     Approved(AuthorizationRedirect),
-    /// Pending authorization awaiting login and/or explicit user consent.
-    Pending(StartedAuthorization),
+    /// Explicit consent required before issuing an authorization code.
+    RequiresConsent { transaction_id: Uuid },
 }
 
 /// Consent screen details for an authenticated user reviewing a pending OAuth request.
@@ -121,7 +126,6 @@ pub struct ConsentDetails {
     pub tenant_slug: String,
     pub user_display_name: String,
     pub user_email: String,
-    pub redirect_url: Option<String>,
 }
 
 /// Redirect target produced after approving an OAuth consent request.
@@ -166,8 +170,8 @@ impl OAuthConsentService {
     pub async fn start_authorization(
         &self,
         request: CanopyAuthorizationRequest,
-        subject: Option<CanopyOAuthSubject>,
-    ) -> Result<AuthorizationStart, OAuthConsentError> {
+        requested_tenant: Option<TenantSlug>,
+    ) -> Result<StartedAuthorization, OAuthConsentError> {
         let client_name = request
             .prepare_client(
                 &self.config,
@@ -184,18 +188,6 @@ impl OAuthConsentService {
             .map(|scope| scope.as_str().to_owned())
             .collect();
 
-        if RequestClient::from(validated.client_id.as_str()).auto_approves()
-            && let Some(subject) = subject
-        {
-            let ActiveAccount { user, .. } = self.verify_account(subject).await?;
-
-            validate_role_for_scopes(user.role, &scopes)?;
-
-            let redirect = self.issue_approved_redirect(&validated, subject).await?;
-
-            return Ok(AuthorizationStart::Approved(redirect));
-        }
-
         let now = Utc::now();
         let expires_at = now + Duration::seconds(self.config.pending_authorization_ttl_seconds);
         let browser_binding = generate_secret();
@@ -211,9 +203,9 @@ impl OAuthConsentService {
             resource: validated.resource.into_iter().next().unwrap_or_default(),
             scopes,
             browser_binding_hash: sha256_hex(&browser_binding),
+            requested_tenant_slug: requested_tenant.map(Into::into),
             reviewed_tenant_id: None,
             reviewed_user_id: None,
-            reviewed_session_id: None,
             created_at: now,
             expires_at,
         };
@@ -223,19 +215,129 @@ impl OAuthConsentService {
             .create_pending_authorization(pending)
             .await?;
 
-        Ok(AuthorizationStart::Pending(StartedAuthorization {
+        Ok(StartedAuthorization {
             transaction_id: created.id,
             browser_binding,
             expires_at: created.expires_at,
-        }))
+        })
+    }
+
+    /// Consumes a pending authorization and builds an RFC 6749 error redirect to the client.
+    pub async fn fail_pending_authorization(
+        &self,
+        transaction_id: Uuid,
+        error: &str,
+    ) -> Result<AuthorizationRedirect, OAuthConsentError> {
+        let consumed = self
+            .pending_repository
+            .delete_pending_authorization(transaction_id)
+            .await?
+            .ok_or(OAuthConsentError::InvalidTransaction)?;
+
+        let location = error_redirect_location(
+            &self.config.issuer,
+            &consumed.redirect_uri,
+            error,
+            consumed.state.as_deref(),
+        )?;
+
+        Ok(AuthorizationRedirect { location })
+    }
+
+    /// Validates a pending authorization and tenant slug before starting an OIDC login for it.
+    pub async fn validate_pending_for_login(
+        &self,
+        transaction_id: Uuid,
+        browser_binding: &str,
+        tenant_slug: &str,
+    ) -> Result<TenantSlug, OAuthConsentError> {
+        let pending = self
+            .pending_repository
+            .get_pending_authorization(transaction_id)
+            .await?
+            .ok_or(OAuthConsentError::InvalidTransaction)?;
+
+        validate_pending(&pending, browser_binding, Utc::now())?;
+
+        if pending.reviewed_tenant_id.is_some() || pending.reviewed_user_id.is_some() {
+            return Err(OAuthConsentError::InvalidTransaction);
+        }
+
+        let slug = TenantSlug::try_from(tenant_slug.trim().to_owned())
+            .map_err(|_| OAuthConsentError::InvalidTenantSlug)?;
+
+        if let Some(expected) = pending.requested_tenant_slug.as_deref()
+            && slug.as_ref() != expected
+        {
+            return Err(OAuthConsentError::TenantMismatch);
+        }
+
+        Ok(slug)
+    }
+
+    /// Completes OIDC authentication for a pending OAuth authorization transaction.
+    pub async fn complete_oauth_login(
+        &self,
+        transaction_id: Uuid,
+        browser_binding: &str,
+        subject: CanopyOAuthSubject,
+    ) -> Result<OAuthLoginCompletion, OAuthConsentError> {
+        let pending = self
+            .pending_repository
+            .get_pending_authorization(transaction_id)
+            .await?
+            .ok_or(OAuthConsentError::InvalidTransaction)?;
+
+        validate_pending(&pending, browser_binding, Utc::now())?;
+
+        if pending.reviewed_tenant_id.is_some() || pending.reviewed_user_id.is_some() {
+            return Err(OAuthConsentError::InvalidTransaction);
+        }
+
+        let ActiveAccount { tenant, user } = self.verify_account(subject).await?;
+
+        if let Some(expected) = pending.requested_tenant_slug.as_deref()
+            && tenant.slug.as_ref() != expected
+        {
+            return Err(OAuthConsentError::TenantMismatch);
+        }
+
+        if RequestClient::from(pending.client_id.as_str()).auto_approves()
+            && !requires_management_scope(&pending.scopes)
+        {
+            validate_role_for_scopes(user.role, &pending.scopes)?;
+
+            let consumed = self
+                .pending_repository
+                .delete_pending_authorization(transaction_id)
+                .await?
+                .ok_or(OAuthConsentError::InvalidTransaction)?;
+
+            let validated = CanopyAuthorizationRequest::from(consumed)
+                .validate(&self.config, self.server.as_ref())
+                .await?;
+
+            let redirect = self.issue_approved_redirect(&validated, subject).await?;
+
+            return Ok(OAuthLoginCompletion::Approved(redirect));
+        }
+
+        let bound = self
+            .pending_repository
+            .bind_pending_authorization_account(transaction_id, subject.tenant_id, subject.user_id)
+            .await?;
+
+        if !bound {
+            return Err(OAuthConsentError::InvalidTransaction);
+        }
+
+        Ok(OAuthLoginCompletion::RequiresConsent { transaction_id })
     }
 
     pub async fn get_consent_details(
         &self,
         transaction_id: Uuid,
         browser_binding: &str,
-        subject: CanopyOAuthSubject,
-        session_id: Uuid,
     ) -> Result<ConsentDetails, OAuthConsentError> {
         let pending = self
             .pending_repository
@@ -245,7 +347,20 @@ impl OAuthConsentService {
 
         validate_pending(&pending, browser_binding, Utc::now())?;
 
+        let (Some(tenant_id), Some(user_id)) =
+            (pending.reviewed_tenant_id, pending.reviewed_user_id)
+        else {
+            return Err(OAuthConsentError::AuthenticationRequired);
+        };
+
+        let subject = CanopyOAuthSubject::new(tenant_id, user_id);
         let ActiveAccount { tenant, user } = self.verify_account(subject).await?;
+
+        if let Some(expected) = pending.requested_tenant_slug.as_deref()
+            && tenant.slug.as_ref() != expected
+        {
+            return Err(OAuthConsentError::TenantMismatch);
+        }
 
         validate_role_for_scopes(user.role, &pending.scopes)?;
 
@@ -256,49 +371,6 @@ impl OAuthConsentService {
 
         let (redirect_host, redirect_is_loopback) = redirect_display(&pending.redirect_uri);
         let user_email = user.email().unwrap_or_default().to_owned();
-
-        if RequestClient::from(pending.client_id.as_str()).auto_approves() {
-            let consumed = self
-                .pending_repository
-                .delete_pending_authorization(transaction_id)
-                .await?
-                .ok_or(OAuthConsentError::InvalidTransaction)?;
-
-            let client_id = consumed.client_id.clone();
-            let client_name = consumed.client_name.clone();
-            let resource = consumed.resource.clone();
-            let scopes = consumed.scopes.clone();
-
-            let validated = CanopyAuthorizationRequest::from(consumed)
-                .validate(&self.config, self.server.as_ref())
-                .await?;
-
-            let redirect = self.issue_approved_redirect(&validated, subject).await?;
-
-            return Ok(ConsentDetails {
-                transaction_id,
-                client_id,
-                client_name,
-                client_host,
-                redirect_host,
-                redirect_is_loopback,
-                resource,
-                scopes,
-                tenant_slug: tenant.slug.into(),
-                user_display_name: user.display_name,
-                user_email,
-                redirect_url: Some(redirect.location),
-            });
-        }
-
-        self.pending_repository
-            .bind_pending_authorization_account(
-                transaction_id,
-                subject.tenant_id,
-                subject.user_id,
-                session_id,
-            )
-            .await?;
 
         Ok(ConsentDetails {
             transaction_id: pending.id,
@@ -312,7 +384,6 @@ impl OAuthConsentService {
             tenant_slug: tenant.slug.into(),
             user_display_name: user.display_name,
             user_email,
-            redirect_url: None,
         })
     }
 
@@ -320,8 +391,6 @@ impl OAuthConsentService {
         &self,
         transaction_id: Uuid,
         browser_binding: &str,
-        subject: CanopyOAuthSubject,
-        session_id: Uuid,
     ) -> Result<AuthorizationRedirect, OAuthConsentError> {
         let pending = self
             .pending_repository
@@ -331,23 +400,28 @@ impl OAuthConsentService {
 
         validate_pending(&pending, browser_binding, Utc::now())?;
 
-        let matches_reviewed = pending.reviewed_tenant_id == Some(subject.tenant_id)
-            && pending.reviewed_user_id == Some(subject.user_id)
-            && pending.reviewed_session_id == Some(session_id);
+        let (Some(tenant_id), Some(user_id)) =
+            (pending.reviewed_tenant_id, pending.reviewed_user_id)
+        else {
+            return Err(OAuthConsentError::AuthenticationRequired);
+        };
 
-        if !matches_reviewed {
-            return Err(OAuthConsentError::SessionChanged);
+        let subject = CanopyOAuthSubject::new(tenant_id, user_id);
+        let ActiveAccount { tenant, user } = self.verify_account(subject).await?;
+
+        if let Some(expected) = pending.requested_tenant_slug.as_deref()
+            && tenant.slug.as_ref() != expected
+        {
+            return Err(OAuthConsentError::TenantMismatch);
         }
+
+        validate_role_for_scopes(user.role, &pending.scopes)?;
 
         let consumed = self
             .pending_repository
             .delete_pending_authorization(transaction_id)
             .await?
             .ok_or(OAuthConsentError::InvalidTransaction)?;
-
-        let ActiveAccount { user, .. } = self.verify_account(subject).await?;
-
-        validate_role_for_scopes(user.role, &consumed.scopes)?;
 
         let validated = CanopyAuthorizationRequest::from(consumed)
             .validate(&self.config, self.server.as_ref())
@@ -489,14 +563,16 @@ fn sha256_hex(value: &str) -> String {
     hex::encode(digest(&SHA256, value.as_bytes()))
 }
 
-fn validate_role_for_scopes(role: UserRole, scopes: &[String]) -> Result<(), OAuthConsentError> {
-    let requires_manager = scopes.iter().any(|scope| {
+fn requires_management_scope(scopes: &[String]) -> bool {
+    scopes.iter().any(|scope| {
         scope
             .parse::<Scope>()
             .is_ok_and(Scope::requires_management_role)
-    });
+    })
+}
 
-    if requires_manager && !matches!(role, UserRole::Admin | UserRole::Owner) {
+fn validate_role_for_scopes(role: UserRole, scopes: &[String]) -> Result<(), OAuthConsentError> {
+    if requires_management_scope(scopes) && !matches!(role, UserRole::Admin | UserRole::Owner) {
         return Err(OAuthConsentError::ForbiddenScope);
     }
 

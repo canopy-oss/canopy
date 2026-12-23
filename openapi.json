@@ -1602,16 +1602,6 @@
               }
             }
           },
-          "409": {
-            "description": "Session changed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -1622,12 +1612,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ]
+        }
       }
     },
     "/api/oauth/consent/decision": {
@@ -1696,8 +1681,117 @@
               }
             }
           },
-          "409": {
-            "description": "Session changed",
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/consent/login": {
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Start tenant OIDC sign-in for a pending OAuth authorization transaction.",
+        "operationId": "login_oauth_consent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsentLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Identity provider redirect URL and expiration",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Set the login binding cookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid authorization request, tenant slug, or missing binding cookie",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Requested tenant mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Tenant not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -1745,13 +1839,18 @@
                 }
               }
             }
+          },
+          "502": {
+            "description": "Identity provider unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ]
+        }
       }
     },
     "/api/oauth/grants": {
@@ -3902,6 +4001,98 @@
           }
         ]
       }
+    },
+    "/api/users/{id}/photo": {
+      "get": {
+        "tags": [
+          "user"
+        ],
+        "summary": "Read a user profile photo by ID within the signed-in tenant.",
+        "operationId": "get_user_photo",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "User profile photo",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "User profile photo not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -4331,9 +4522,6 @@
           "redirect_is_loopback": {
             "type": "boolean"
           },
-          "redirect_url": {
-            "type": "string"
-          },
           "resource": {
             "type": "string"
           },
@@ -4355,6 +4543,22 @@
           },
           "user_email": {
             "type": "string"
+          }
+        }
+      },
+      "ConsentLoginRequest": {
+        "type": "object",
+        "required": [
+          "txn",
+          "tenant_slug"
+        ],
+        "properties": {
+          "tenant_slug": {
+            "type": "string"
+          },
+          "txn": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -5159,7 +5363,7 @@
       "session": {
         "type": "apiKey",
         "in": "cookie",
-        "name": "__Host-canopy_session"
+        "name": "__Secure-canopy_session"
       }
     }
   }

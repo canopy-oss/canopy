@@ -209,7 +209,7 @@ fn callback_input_uses_the_tenant_query_and_only_the_cookie_for_its_state() {
             format!("__Host-canopy_login_{}", "X".repeat(43)),
             "wrong-cookie",
         ));
-    let input = CallbackHttpRequest::try_from((query, cookies, AuthCookies::Secure)).unwrap();
+    let input = CallbackHttpRequest::try_from((query, &cookies, AuthCookies::Secure)).unwrap();
 
     assert_eq!(
         input.tenant_id.to_string(),
@@ -295,7 +295,7 @@ fn loopback_login_cookie_survives_the_callback_and_uses_matching_session_policy(
     let response = LoginHttpResponse::try_from((login, policy)).unwrap();
     let cookie = Cookie::parse(response.cookie.to_str().unwrap().to_owned()).unwrap();
 
-    assert_eq!(cookie.name(), format!("canopy_dev_login_{state}"));
+    assert_eq!(cookie.name(), format!("canopy_login_{state}"));
     assert_eq!(cookie.secure(), None);
     assert_eq!(cookie.http_only(), Some(true));
     assert_eq!(cookie.same_site(), Some(SameSite::Lax));
@@ -310,8 +310,8 @@ fn loopback_login_cookie_survives_the_callback_and_uses_matching_session_policy(
         error: None,
     };
 
-    let input =
-        CallbackHttpRequest::try_from((query, CookieJar::new().add(cookie), policy)).unwrap();
+    let cookies = CookieJar::new().add(cookie);
+    let input = CallbackHttpRequest::try_from((query, &cookies, policy)).unwrap();
 
     assert_eq!(input.callback.browser_binding, Some(binding));
 
@@ -335,9 +335,9 @@ fn loopback_login_cookie_survives_the_callback_and_uses_matching_session_policy(
         .collect();
 
     assert_eq!(cookies.len(), 2);
-    assert_eq!(cookies[0].name(), "canopy_dev_session");
+    assert_eq!(cookies[0].name(), "canopy_session");
     assert_eq!(cookies[0].path(), Some("/t/acme/"));
-    assert_eq!(cookies[1].name(), format!("canopy_dev_login_{state}"));
+    assert_eq!(cookies[1].name(), format!("canopy_login_{state}"));
     assert_eq!(cookies[1].max_age(), Some(time::Duration::ZERO));
     assert_eq!(cookies[1].path(), Some("/"));
 
@@ -347,4 +347,73 @@ fn loopback_login_cookie_survives_the_callback_and_uses_matching_session_policy(
         assert_eq!(cookie.same_site(), Some(SameSite::Lax));
         assert_eq!(cookie.domain(), None);
     }
+}
+
+#[test]
+fn callback_output_for_oauth_completion_never_sets_a_web_session_cookie() {
+    let state = "S".repeat(43);
+    let txn_id = Uuid::from_u128(1);
+
+    let approved = CallbackHttpResponse::oauth_completion(
+        &state,
+        txn_id,
+        OAuthLoginCompletion::Approved(canopy_services::authn::oauth::AuthorizationRedirect {
+            location: "canopy://callback?code=abc&state=s1".into(),
+        }),
+        AuthCookies::Secure,
+    )
+    .unwrap()
+    .0;
+
+    assert_eq!(approved.status(), StatusCode::SEE_OTHER);
+
+    assert_eq!(
+        approved.headers()[header::LOCATION],
+        "canopy://callback?code=abc&state=s1"
+    );
+
+    assert_eq!(approved.headers()[header::REFERRER_POLICY], "no-referrer");
+    assert_eq!(approved.headers()[header::X_FRAME_OPTIONS], "DENY");
+
+    let cookies: Vec<_> = approved
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| Cookie::parse(value.to_str().unwrap()).unwrap())
+        .collect();
+
+    assert_eq!(cookies.len(), 2);
+    assert_eq!(cookies[0].name(), format!("__Host-canopy_login_{state}"));
+    assert_eq!(cookies[0].max_age(), Some(time::Duration::ZERO));
+    assert_eq!(cookies[1].name(), format!("__Host-canopy_oauth_{txn_id}"));
+    assert_eq!(cookies[1].max_age(), Some(time::Duration::ZERO));
+
+    let requires_consent = CallbackHttpResponse::oauth_completion(
+        &state,
+        txn_id,
+        OAuthLoginCompletion::RequiresConsent {
+            transaction_id: txn_id,
+        },
+        AuthCookies::Secure,
+    )
+    .unwrap()
+    .0;
+
+    assert_eq!(requires_consent.status(), StatusCode::SEE_OTHER);
+
+    assert_eq!(
+        requires_consent.headers()[header::LOCATION],
+        format!("/oauth/consent?txn={txn_id}")
+    );
+
+    let cookies: Vec<_> = requires_consent
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| Cookie::parse(value.to_str().unwrap()).unwrap())
+        .collect();
+
+    assert_eq!(cookies.len(), 1);
+    assert_eq!(cookies[0].name(), format!("__Host-canopy_login_{state}"));
+    assert_eq!(cookies[0].max_age(), Some(time::Duration::ZERO));
 }

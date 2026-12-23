@@ -12,6 +12,7 @@ pub const HOST_CALL_MOUNT_SURFACE: &str = "canopy.mountSurface";
 pub const HOST_CALL_UNMOUNT_SURFACE: &str = "canopy.unmountSurface";
 pub const HOST_CALL_GET_USERS: &str = "canopy.users.get";
 pub const HOST_CALL_LIST_USERS: &str = "canopy.users.list";
+pub const HOST_CALL_SET_RAIL_HIDDEN: &str = "canopy.setRailHidden";
 pub const HOST_EVENT_THEME: &str = "canopy.theme";
 pub const HOST_EVENT_PLUGIN: &str = "canopy.event";
 pub const HOST_EVENT_LINK_STATE: &str = "canopy.linkState";
@@ -34,11 +35,12 @@ pub struct HostLinkStatePayload {
     pub state: HostLinkStateWire,
 }
 
-/// Light or dark color scheme advertised by a Canopy host theme.
+/// Light, dark, or system color scheme advertised by a Canopy host theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeAppearance {
+    System,
     Dark,
     Light,
 }
@@ -140,6 +142,14 @@ pub struct GetUsersRequest {
 #[serde(rename_all = "camelCase")]
 pub struct GetUsersResponse {
     pub users: Vec<UserProfileWire>,
+}
+
+/// Request payload for `canopy.setRailHidden`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SetRailHiddenRequest {
+    pub hidden: bool,
 }
 
 /// Standard acknowledgment resolved by host lifecycle calls.

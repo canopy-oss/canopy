@@ -28,11 +28,19 @@ pub(crate) fn router(web_dir: impl Into<PathBuf>) -> Router {
         .layer(no_store.clone())
         .service(ServeFile::new(dir.join("shell.js")));
 
+    let consent_service = ServiceBuilder::new()
+        .layer(no_store.clone())
+        .layer(SetResponseHeaderLayer::overriding(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        ))
+        .service(ServeFile::new(dir.join("index.html")));
+
     Router::new()
         .route_service("/nsh-web/shell.js", shell_js_service)
         .nest_service("/nsh-web", ServeDir::new(&dir))
         .route_service("/", index_service())
-        .route_service("/oauth/consent", index_service())
+        .route_service("/oauth/consent", consent_service)
         .layer(SetResponseHeaderLayer::appending(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("frame-ancestors 'none'"),

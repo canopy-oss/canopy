@@ -1,5 +1,11 @@
 import { host } from "nsh";
-import type { ShellState } from "./types";
+import type { ShellState, ThemeAppearanceMode, ThemeRadius } from "./types";
+
+export interface ThemePatch {
+  name?: string;
+  appearance?: ThemeAppearanceMode;
+  radius?: ThemeRadius;
+}
 
 export function onShellState(handler: (patch: Partial<ShellState>) => void): void {
   host.on("canopy.shell.state", (patch: unknown) => {
@@ -8,7 +14,7 @@ export function onShellState(handler: (patch: Partial<ShellState>) => void): voi
 }
 
 export const shellHost = {
-  setTheme: (name: string) => host.call("canopy.shell.setTheme", { name }),
+  setTheme: (patch: ThemePatch) => host.call("canopy.shell.setTheme", patch),
   selectProfile: (name: string) => host.call("canopy.shell.selectProfile", { name }),
   addProfile: () => host.call("canopy.shell.addProfile", {}),
   logout: () => host.call("canopy.shell.logout", {}),

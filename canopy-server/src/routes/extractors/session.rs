@@ -64,7 +64,12 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
             .copied()
             .unwrap_or_default();
 
-        let scoped_tenant = parts.extensions.get::<ScopedTenantSlug>().cloned();
+        let ScopedTenantSlug(slug) = parts
+            .extensions
+            .get::<ScopedTenantSlug>()
+            .cloned()
+            .ok_or_else(unauthorized)?;
+
         let cookies = CookieJar::from_headers(&parts.headers);
 
         let service = parts
@@ -72,24 +77,13 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
             .get::<Arc<SessionService>>()
             .ok_or_else(ApiError::unavailable)?;
 
-        match scoped_tenant {
-            Some(ScopedTenantSlug(slug)) => {
-                let cookie = cookies
-                    .get(policy.tenant_session_name())
-                    .ok_or_else(unauthorized)?;
+        let cookie = cookies
+            .get(policy.session_name())
+            .ok_or_else(unauthorized)?;
 
-                Ok(Self(
-                    service.verify_for_tenant(cookie.value(), &slug).await?,
-                ))
-            }
-            None => {
-                let cookie = cookies
-                    .get(policy.session_name())
-                    .ok_or_else(unauthorized)?;
-
-                Ok(Self(service.verify(cookie.value()).await?))
-            }
-        }
+        Ok(Self(
+            service.verify_for_tenant(cookie.value(), &slug).await?,
+        ))
     }
 }
 
@@ -234,7 +228,11 @@ pub(in crate::routes) mod tests {
     use super::*;
 
     pub(in crate::routes) fn cookie(id: Uuid) -> String {
-        format!("__Host-canopy_session={}{}", "x".repeat(11), id.simple())
+        format!("__Secure-canopy_session={}{}", "x".repeat(11), id.simple())
+    }
+
+    pub(in crate::routes) fn scoped_tenant() -> ScopedTenantSlug {
+        ScopedTenantSlug("acme".into())
     }
 
     pub(in crate::routes) fn verifier() -> Arc<SessionService> {
@@ -319,6 +317,7 @@ pub(in crate::routes) mod tests {
         let (mut parts, _) = axum::http::Request::builder()
             .header(header::COOKIE, &cookie)
             .extension(verifier())
+            .extension(scoped_tenant())
             .body(())
             .unwrap()
             .into_parts();

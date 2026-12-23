@@ -2,7 +2,12 @@ use std::time::Duration;
 
 use anyhow::Context;
 use async_trait::async_trait;
-use axum::{Router, extract::OriginalUri, http::StatusCode, routing::get};
+use axum::{
+    Router,
+    extract::OriginalUri,
+    http::{StatusCode, header},
+    routing::get,
+};
 use tokio::{net::TcpListener, sync::mpsc};
 
 use super::{OAuthAuthorizationRequest, OAuthBrowser, OAuthError};
@@ -43,43 +48,56 @@ impl OAuthBrowser for LoopbackOAuthBrowser {
                 let tx = tx.clone();
 
                 async move {
+                    let headers = [
+                        (header::CACHE_CONTROL, "no-store"),
+                        (header::REFERRER_POLICY, "no-referrer"),
+                    ];
+
                     let full_url = match url::Url::parse(&format!("{callback_origin}{uri}")) {
                         Ok(url) => url,
-                        Err(_) => return (StatusCode::BAD_REQUEST, "Invalid login callback"),
+                        Err(_) => {
+                            return (StatusCode::BAD_REQUEST, headers, "Invalid login callback");
+                        }
                     };
 
                     let mut state = None;
                     let mut iss = None;
                     let mut code = None;
                     let mut error = None;
+                    let mut duplicate = false;
 
                     for (key, value) in full_url.query_pairs() {
                         match key.as_ref() {
-                            "state" => state = Some(value.into_owned()),
-                            "iss" => iss = Some(value.into_owned()),
-                            "code" => code = Some(value.into_owned()),
-                            "error" => error = Some(value.into_owned()),
+                            "state" => duplicate |= state.replace(value.into_owned()).is_some(),
+                            "iss" => duplicate |= iss.replace(value.into_owned()).is_some(),
+                            "code" => duplicate |= code.replace(value.into_owned()).is_some(),
+                            "error" => duplicate |= error.replace(value.into_owned()).is_some(),
                             _ => {}
                         }
                     }
 
-                    let valid = state.as_deref() == Some(expected_state.as_str())
+                    let valid = !duplicate
+                        && state.as_deref() == Some(expected_state.as_str())
                         && iss.as_deref() == Some(expected_issuer.as_str());
 
                     if !valid {
-                        return (StatusCode::BAD_REQUEST, "Invalid login callback");
+                        return (StatusCode::BAD_REQUEST, headers, "Invalid login callback");
                     }
 
                     let approved = error.is_none() && code.is_some();
 
                     if tx.try_send(full_url).is_err() {
-                        return (StatusCode::BAD_REQUEST, "Login already handled");
+                        return (StatusCode::BAD_REQUEST, headers, "Login already handled");
                     }
 
                     if approved {
-                        (StatusCode::OK, "Authorization received. Return to Canopy.")
+                        (
+                            StatusCode::OK,
+                            headers,
+                            "Authorization received. Return to Canopy.",
+                        )
                     } else {
-                        (StatusCode::FORBIDDEN, "Authorization declined.")
+                        (StatusCode::FORBIDDEN, headers, "Authorization declined.")
                     }
                 }
             }),

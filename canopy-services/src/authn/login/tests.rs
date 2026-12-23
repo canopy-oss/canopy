@@ -229,7 +229,7 @@ async fn login_persists_bound_transactions_and_uses_cache_across_calls() {
         for (index, return_path) in [(0, Some("/workspace")), (1, Some("//attacker.example"))] {
             let before = Utc::now();
             let login = service
-                .login_tenant_with_return_path_and_http_client("acme", return_path, &provider)
+                .login_tenant_inner("acme", return_path, None, &provider)
                 .await
                 .unwrap();
             let stored = stored.lock().unwrap();

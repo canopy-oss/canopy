@@ -497,11 +497,11 @@ impl AcpService {
         let mcp_servers = vec![mcp_server];
         let content = vec![ContentBlock::from(rendered_prompt)];
 
-        let remote_id = match session.state {
+        match session.state {
             AcpSessionState::Creating => {
                 match self
                     .client
-                    .new_session(&endpoint, mcp_servers.clone())
+                    .new_session_and_prompt(&endpoint, mcp_servers, content)
                     .await
                 {
                     Ok(remote_id) => {
@@ -514,8 +514,6 @@ impl AcpService {
                                 },
                             )
                             .await?;
-
-                        remote_id
                     }
                     Err(error) => {
                         if !matches!(error, AcpClientError::Unavailable(_)) {
@@ -526,13 +524,15 @@ impl AcpService {
                     }
                 }
             }
-            AcpSessionState::Ready { remote_session_id } => SessionId::new(remote_session_id),
-            AcpSessionState::Failed => return Err(AcpServiceError::NotFound),
-        };
+            AcpSessionState::Ready { remote_session_id } => {
+                let remote_id = SessionId::new(remote_session_id);
 
-        self.client
-            .prompt(&endpoint, &remote_id, mcp_servers, content)
-            .await?;
+                self.client
+                    .prompt(&endpoint, &remote_id, mcp_servers, content)
+                    .await?;
+            }
+            AcpSessionState::Failed => return Err(AcpServiceError::NotFound),
+        }
 
         Ok(())
     }

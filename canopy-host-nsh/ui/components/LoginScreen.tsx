@@ -134,6 +134,7 @@ export function RegistrationScreen(props: {
 }
 
 export function WebLoginScreen(props: {
+  hasProfiles: boolean;
   error?: string | null;
   busy: () => boolean;
   onSubmit: (tenantSlug: string) => void;
@@ -156,10 +157,12 @@ export function WebLoginScreen(props: {
         <CardHeader>
           <View class="flex-row items-center gap-2.5">
             <View class="w-3 h-3 rounded-full bg-primary" />
-            <CardTitle>Canopy</CardTitle>
+            <CardTitle>{props.hasProfiles ? "Add profile" : "Canopy"}</CardTitle>
           </View>
           <CardDescription>
-            Sign in with your organization SSO provider to continue.
+            {props.hasProfiles
+              ? "Enter a tenant slug to sign in with SSO."
+              : "Sign in with your organization SSO provider to continue."}
           </CardDescription>
         </CardHeader>
 

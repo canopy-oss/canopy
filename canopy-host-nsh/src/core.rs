@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 
+use base64::Engine as _;
 use canopy_client::{
     CanopyClient, HostBusEvent, HostLinkState, IdempotencyKey, InstanceUserQuery, Profile,
     ProfileName, ServerOrigin, api_types,
@@ -15,12 +16,16 @@ use canopy_plugin::{
     },
 };
 use canopy_protocol::{PluginIdentity, PluginInstanceId, PluginName, PluginVersion, UserId};
+use futures::StreamExt;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::{
-    HostThemePreset, ShellMode, ShellProfileStatus, ShellProfileSummary, ShellState, ThemeId,
+    ShellMode, ShellProfileStatus, ShellProfileSummary, ShellState, ShellUserSummary,
+    ThemeAppearanceMode, ThemeId, ThemeRadius, ThemeSettings,
 };
+
+const MAX_USER_PHOTO_BYTES: usize = 5 * 1024 * 1024;
 
 /// Identity metadata for a mounted plugin surface.
 #[derive(Debug, Clone)]
@@ -54,14 +59,39 @@ impl TryFrom<api_types::PluginInstance> for MountedPluginMeta {
 /// Active OAuth consent prompt state shown by the shell UI.
 #[derive(Debug, Clone)]
 pub struct ConsentPrompt {
-    pub client: String,
+    pub client: Option<String>,
+    pub client_host: Option<String>,
+    pub redirect_host: Option<String>,
+    pub redirect_is_loopback: bool,
+    pub tenant_slug: Option<String>,
+    pub user_display_name: Option<String>,
+    pub user_email: Option<String>,
     pub scopes: Vec<String>,
+    pub error: Option<String>,
+}
+
+impl ConsentPrompt {
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            client: None,
+            client_host: None,
+            redirect_host: None,
+            redirect_is_loopback: false,
+            tenant_slug: None,
+            user_display_name: None,
+            user_email: None,
+            scopes: Vec::new(),
+            error: Some(message.into()),
+        }
+    }
 }
 
 /// Active session resources guaranteed present once a profile finishes bootstrap.
 pub struct ConnectedProfile {
     pub client: CanopyClient,
+    pub tenant_slug: String,
     pub current_user: UserProfileWire,
+    pub current_user_photo_url: Option<String>,
     pub root_meta: MountedPluginMeta,
     pub root_surface_id: String,
 }
@@ -108,9 +138,9 @@ impl ProfileSession {
 
     pub fn summary(&self) -> ShellProfileSummary {
         let label = self
-            .profile
-            .label
-            .clone()
+            .connected()
+            .map(|connected| connected.tenant_slug.clone())
+            .or_else(|| self.profile.label.clone())
             .unwrap_or_else(|| self.profile.name.to_string());
 
         ShellProfileSummary {
@@ -132,26 +162,28 @@ pub struct SurfaceEntry<S> {
 
 /// Shared multi-profile ViewModel and surface tree driving both native/TUI and web NSH hosts.
 pub struct HostCore<S> {
-    pub theme_id: ThemeId,
+    pub theme: ThemeSettings,
     pub fixed_server: bool,
     pub profile_order: Vec<ProfileName>,
     pub sessions: HashMap<ProfileName, ProfileSession>,
     pub selected_profile: Option<ProfileName>,
     pub add_profile_error: Option<String>,
     pub consent: Option<ConsentPrompt>,
+    pub rail_hidden: bool,
     surfaces: HashMap<String, SurfaceEntry<S>>,
 }
 
 impl<S> HostCore<S> {
     pub fn new(fixed_server: bool) -> Self {
         Self {
-            theme_id: ThemeId::default(),
+            theme: ThemeSettings::default(),
             fixed_server,
             profile_order: Vec::new(),
             sessions: HashMap::new(),
             selected_profile: None,
             add_profile_error: None,
             consent: None,
+            rail_hidden: false,
             surfaces: HashMap::new(),
         }
     }
@@ -198,6 +230,7 @@ impl<S> HostCore<S> {
         );
         self.selected_profile = Some(name);
         self.add_profile_error = None;
+        self.rail_hidden = false;
     }
 
     pub fn select_profile(&mut self, name: ProfileName) -> bool {
@@ -207,17 +240,35 @@ impl<S> HostCore<S> {
 
         self.selected_profile = Some(name);
         self.add_profile_error = None;
+        self.rail_hidden = false;
         true
     }
 
     pub fn begin_add_profile(&mut self) {
         self.selected_profile = None;
         self.add_profile_error = None;
+        self.rail_hidden = false;
     }
 
-    pub fn set_theme(&mut self, theme_id: ThemeId) -> HostThemePreset {
-        self.theme_id = theme_id;
-        theme_id.preset()
+    pub fn update_theme(
+        &mut self,
+        theme_id: Option<ThemeId>,
+        appearance: Option<ThemeAppearanceMode>,
+        radius: Option<ThemeRadius>,
+    ) -> ThemeSettings {
+        if let Some(id) = theme_id {
+            self.theme.theme = id;
+        }
+
+        if let Some(mode) = appearance {
+            self.theme.appearance = mode;
+        }
+
+        if let Some(r) = radius {
+            self.theme.radius = r;
+        }
+
+        self.theme
     }
 
     pub fn mark_signed_out(&mut self, name: &ProfileName, error: Option<String>) -> bool {
@@ -268,6 +319,25 @@ impl<S> HostCore<S> {
 
     pub fn remove_profile_surfaces(&mut self, name: &ProfileName) {
         self.surfaces.retain(|_, entry| entry.profile != *name);
+
+        if self.selected_profile.as_ref() == Some(name) {
+            self.rail_hidden = false;
+        }
+    }
+
+    /// Updates whether the shell's left profile rail should be hidden on compact mobile screens.
+    pub fn set_rail_hidden(&mut self, surface_id: &str, hidden: bool) -> bool {
+        let is_selected = self
+            .surfaces
+            .get(surface_id)
+            .is_some_and(|entry| self.selected_profile.as_ref() == Some(&entry.profile));
+
+        if !is_selected || self.rail_hidden == hidden {
+            return false;
+        }
+
+        self.rail_hidden = hidden;
+        true
     }
 
     pub fn rpc_target(
@@ -315,11 +385,14 @@ impl<S> HostCore<S> {
         Ok((parent.profile.clone(), connected.client.clone()))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn install_root_surface(
         &mut self,
         name: &ProfileName,
         client: CanopyClient,
+        tenant_slug: String,
         current_user: api_types::UserProfile,
+        current_user_photo_url: Option<String>,
         meta: MountedPluginMeta,
         surface_id: String,
         payload: S,
@@ -344,7 +417,9 @@ impl<S> HostCore<S> {
 
         session.state = ProfileSessionState::Ready(ConnectedProfile {
             client,
+            tenant_slug,
             current_user: user_profile_to_wire(current_user),
+            current_user_photo_url,
             root_meta: meta,
             root_surface_id: surface_id,
         });
@@ -425,12 +500,20 @@ impl<S> HostCore<S> {
             .collect();
 
         if let Some(consent) = &self.consent {
-            let mut shell = ShellState::new(ShellMode::Consent, self.theme_id, "");
+            let mut shell = ShellState::new(ShellMode::Consent, self.theme);
             shell.fixed_server = self.fixed_server;
             shell.profiles = profiles;
             shell.selected_profile = self.selected_profile.as_ref().map(ToString::to_string);
-            shell.consent_client = Some(consent.client.clone());
+            shell.consent_client = consent.client.clone();
+            shell.consent_client_host = consent.client_host.clone();
+            shell.consent_redirect_host = consent.redirect_host.clone();
+            shell.consent_redirect_is_loopback = consent.redirect_is_loopback;
+            shell.consent_tenant_slug = consent.tenant_slug.clone();
+            shell.consent_user_display_name = consent.user_display_name.clone();
+            shell.consent_user_email = consent.user_email.clone();
             shell.consent_scopes = consent.scopes.clone();
+            shell.error = consent.error.clone();
+
             return shell;
         }
 
@@ -439,12 +522,8 @@ impl<S> HostCore<S> {
             .as_ref()
             .and_then(|name| self.sessions.get(name));
 
-        let (mode, user_label, error) = match selected {
-            None => (
-                ShellMode::Login,
-                String::new(),
-                self.add_profile_error.clone(),
-            ),
+        let (mode, error) = match selected {
+            None => (ShellMode::Login, self.add_profile_error.clone()),
             Some(session) => {
                 let mode = match session.status() {
                     ShellProfileStatus::Loading => ShellMode::Loading,
@@ -452,21 +531,11 @@ impl<S> HostCore<S> {
                     ShellProfileStatus::SignedOut => ShellMode::Login,
                 };
 
-                let label = if self.fixed_server {
-                    session
-                        .profile
-                        .label
-                        .clone()
-                        .unwrap_or_else(|| session.profile.name.to_string())
-                } else {
-                    session.profile.server.as_str().to_owned()
-                };
-
-                (mode, label, session.error().map(ToOwned::to_owned))
+                (mode, session.error().map(ToOwned::to_owned))
             }
         };
 
-        let mut shell = ShellState::new(mode, self.theme_id, user_label);
+        let mut shell = ShellState::new(mode, self.theme);
         shell.fixed_server = self.fixed_server;
         shell.profiles = profiles;
         shell.selected_profile = self.selected_profile.as_ref().map(ToString::to_string);
@@ -474,6 +543,14 @@ impl<S> HostCore<S> {
 
         if let Some(connected) = selected.and_then(ProfileSession::connected) {
             shell.root_surface_id = Some(connected.root_surface_id.clone());
+            shell.rail_hidden = self.rail_hidden;
+
+            shell.current_user = Some(ShellUserSummary {
+                id: connected.current_user.id.clone(),
+                display_name: connected.current_user.display_name.clone(),
+                email: connected.current_user.email.clone(),
+                photo_url: connected.current_user_photo_url.clone(),
+            });
         }
 
         shell
@@ -495,6 +572,64 @@ pub async fn fetch_plugin_source(
                 identity.name, identity.version
             )
         })
+}
+
+/// Validates that a `Content-Type` header names a supported raster image format.
+pub(crate) fn parse_allowed_raster_content_type(raw: &str) -> Option<&'static str> {
+    let essence = raw
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    match essence.as_str() {
+        "image/png" => Some("image/png"),
+        "image/jpeg" => Some("image/jpeg"),
+        "image/webp" => Some("image/webp"),
+        "image/gif" => Some("image/gif"),
+        "image/avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+/// Downloads a user's raster profile photo via `client` and encodes it as a `data:` URI.
+pub async fn fetch_user_photo_data_url(client: &CanopyClient, user_id: Uuid) -> Option<String> {
+    let response = client.api().get_user_photo(&user_id).await.ok()?;
+
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_allowed_raster_content_type)?;
+
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_USER_PHOTO_BYTES as u64)
+    {
+        return None;
+    }
+
+    let mut stream = response.into_inner_stream();
+    let mut bytes = Vec::new();
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+
+        if bytes.len().saturating_add(chunk.len()) > MAX_USER_PHOTO_BYTES {
+            return None;
+        }
+
+        bytes.extend_from_slice(&chunk);
+    }
+
+    if bytes.is_empty() {
+        return None;
+    }
+
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+
+    Some(format!("data:{content_type};base64,{encoded}"))
 }
 
 /// Parses a `canopy.rpc` host call payload and invokes it on `client` for `instance_id`.
@@ -636,7 +771,7 @@ pub async fn dispatch_list_users(
 
 /// Builds the initial `host.params` map injected into a mounted plugin surface (`theme`, `linkState`, and `currentUser`).
 pub fn plugin_host_params(
-    theme: HostThemePreset,
+    theme: ThemeSettings,
     link_state: HostLinkStateWire,
     current_user: &UserProfileWire,
 ) -> Map<String, Value> {
@@ -733,6 +868,14 @@ pub fn parse_unmount_surface_payload(payload: &Value) -> Result<String, &'static
         .filter(|id| !id.is_empty())
         .map(ToOwned::to_owned)
         .ok_or("INVALID_ARGUMENT: canopy.unmountSurface requires a non-empty surfaceId")
+}
+
+/// Parses a `canopy.setRailHidden` host call payload into a boolean flag.
+pub fn parse_set_rail_hidden_payload(payload: &Value) -> Result<bool, &'static str> {
+    payload
+        .get("hidden")
+        .and_then(Value::as_bool)
+        .ok_or("INVALID_ARGUMENT: canopy.setRailHidden requires a boolean hidden field")
 }
 
 fn collect_surface_subtree<V>(

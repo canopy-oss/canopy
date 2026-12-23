@@ -32,9 +32,9 @@ impl TryFrom<Model> for PendingOAuthAuthorization {
             resource: model.resource,
             scopes,
             browser_binding_hash: model.browser_binding_hash,
+            requested_tenant_slug: model.requested_tenant_slug,
             reviewed_tenant_id: model.reviewed_tenant_id.map(TenantId::from),
             reviewed_user_id: model.reviewed_user_id.map(UserId::from),
-            reviewed_session_id: model.reviewed_session_id,
             created_at: model.created_at,
             expires_at: model.expires_at,
         })
@@ -73,9 +73,9 @@ impl PendingOAuthAuthorizationRepository for SeaOrmPendingOAuthAuthorizationRepo
             resource: Set(pending.resource),
             scopes: Set(scopes),
             browser_binding_hash: Set(pending.browser_binding_hash),
+            requested_tenant_slug: Set(pending.requested_tenant_slug),
             reviewed_tenant_id: Set(pending.reviewed_tenant_id.map(Uuid::from)),
             reviewed_user_id: Set(pending.reviewed_user_id.map(Uuid::from)),
-            reviewed_session_id: Set(pending.reviewed_session_id),
             created_at: Set(pending.created_at),
             expires_at: Set(pending.expires_at),
         };
@@ -106,7 +106,6 @@ impl PendingOAuthAuthorizationRepository for SeaOrmPendingOAuthAuthorizationRepo
         id: Uuid,
         tenant_id: TenantId,
         user_id: UserId,
-        session_id: Uuid,
     ) -> Result<bool, Error> {
         let result = Entity::update_many()
             .col_expr(
@@ -117,8 +116,9 @@ impl PendingOAuthAuthorizationRepository for SeaOrmPendingOAuthAuthorizationRepo
                 Column::ReviewedUserId,
                 Expr::value(Some(Uuid::from(user_id))),
             )
-            .col_expr(Column::ReviewedSessionId, Expr::value(Some(session_id)))
             .filter(Column::Id.eq(id))
+            .filter(Column::ReviewedTenantId.is_null())
+            .filter(Column::ReviewedUserId.is_null())
             .exec(&self.db)
             .await
             .map_err(|error| Error::EngineError(error.into()))?;

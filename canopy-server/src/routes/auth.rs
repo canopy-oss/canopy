@@ -1,12 +1,15 @@
 use axum::{
     Extension, Json,
     extract::Query,
-    http::{HeaderValue, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
 use axum_extra::extract::{WithRejection, cookie::CookieJar};
-use canopy_services::authn::AuthenticationService;
+use canopy_services::authn::{
+    AuthenticationService, CallbackOutcome,
+    oauth::{CanopyOAuthSubject, OAuthConsentService},
+};
 use std::sync::Arc;
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -20,14 +23,14 @@ use super::{
 };
 
 pub(crate) mod cookies;
-mod http;
+pub(crate) mod http;
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
-struct LoginResponse {
-    authorization_url: String,
+pub(crate) struct LoginResponse {
+    pub authorization_url: String,
     /// RFC 3339 timestamp for the pending login's expiry.
     #[schema(format = "date-time")]
-    expires_at: String,
+    pub expires_at: String,
 }
 
 impl From<canopy_services::authn::TenantLogin> for LoginResponse {
@@ -82,16 +85,13 @@ where
 async fn logout(
     _: VerifiedOrigin,
     session: super::extractors::session::AuthenticatedSession,
-    scoped: Option<Extension<super::extractors::session::ScopedTenantSlug>>,
+    Extension(scoped): Extension<super::extractors::session::ScopedTenantSlug>,
     Extension(sessions): Extension<Arc<canopy_services::authn::SessionService>>,
     Extension(policy): Extension<AuthCookies>,
 ) -> Result<impl IntoResponse, ApiError> {
     sessions.revoke(session.id()).await?;
 
-    Ok(clear_session(
-        policy,
-        scoped.as_ref().map(|Extension(slug)| slug.0.as_str()),
-    ))
+    Ok(clear_session(policy, &scoped.0))
 }
 
 /// Revoke all sessions and application grants for the signed-in account.
@@ -112,7 +112,7 @@ async fn logout_everywhere(
     Extension(oauth): Extension<Arc<canopy_services::authn::oauth::OAuthConsentService>>,
     _: VerifiedOrigin,
     session: super::extractors::session::AuthenticatedSession,
-    scoped: Option<Extension<super::extractors::session::ScopedTenantSlug>>,
+    Extension(scoped): Extension<super::extractors::session::ScopedTenantSlug>,
     Extension(sessions): Extension<Arc<canopy_services::authn::SessionService>>,
     Extension(policy): Extension<AuthCookies>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -120,25 +120,16 @@ async fn logout_everywhere(
         .logout_everywhere(session.session(), &oauth)
         .await?;
 
-    Ok(clear_session(
-        policy,
-        scoped.as_ref().map(|Extension(slug)| slug.0.as_str()),
-    ))
+    Ok(clear_session(policy, &scoped.0))
 }
 
-fn clear_session(policy: AuthCookies, tenant_slug: Option<&str>) -> impl IntoResponse + use<> {
+fn clear_session(policy: AuthCookies, tenant_slug: &str) -> impl IntoResponse + use<> {
     let secure = if policy.secure() { "; Secure" } else { "" };
-
-    let (name, path) = match tenant_slug {
-        Some(slug) => (
-            policy.tenant_session_name(),
-            AuthCookies::tenant_session_path(slug),
-        ),
-        None => (policy.session_name(), "/".to_owned()),
-    };
+    let name = policy.session_name();
+    let path = AuthCookies::tenant_session_path(tenant_slug);
 
     (
-        axum::http::StatusCode::NO_CONTENT,
+        StatusCode::NO_CONTENT,
         [(
             header::SET_COOKIE,
             format!("{name}=; Path={path}; Max-Age=0; HttpOnly; SameSite=Lax{secure}"),
@@ -148,19 +139,51 @@ fn clear_session(policy: AuthCookies, tenant_slug: Option<&str>) -> impl IntoRes
 
 async fn oidc_callback(
     Extension(auth): Extension<Arc<AuthenticationService>>,
+    Extension(oauth): Extension<Arc<OAuthConsentService>>,
     Query(query): Query<CallbackQuery>,
     cookies: CookieJar,
     Extension(policy): Extension<AuthCookies>,
 ) -> Result<Response, ApiError> {
-    let request = CallbackHttpRequest::try_from((query, cookies, policy))?;
+    let request = CallbackHttpRequest::try_from((query, &cookies, policy))?;
 
-    let session = auth
+    match auth
         .callback_tenant(request.tenant_id, request.callback)
-        .await?;
+        .await?
+    {
+        CallbackOutcome::WebSession(session) => {
+            let response = CallbackHttpResponse::try_from((session, policy))?;
 
-    let response = CallbackHttpResponse::try_from((session, policy))?;
+            Ok(response.0)
+        }
+        CallbackOutcome::OAuthLogin(oauth_login) => {
+            let cookie_name = policy.oauth_name(&oauth_login.oauth_transaction_id.to_string());
 
-    Ok(response.0)
+            let browser_binding = cookies
+                .get(&cookie_name)
+                .map(|cookie| cookie.value())
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        "Missing authorization session cookie",
+                    )
+                })?;
+
+            let subject = CanopyOAuthSubject::new(oauth_login.tenant_id, oauth_login.user_id);
+
+            let completion = oauth
+                .complete_oauth_login(oauth_login.oauth_transaction_id, browser_binding, subject)
+                .await?;
+
+            let response = CallbackHttpResponse::oauth_completion(
+                &oauth_login.state,
+                oauth_login.oauth_transaction_id,
+                completion,
+                policy,
+            )?;
+
+            Ok(response.0)
+        }
+    }
 }
 
 /// Start tenant sign-in and set the browser binding cookie.

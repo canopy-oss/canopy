@@ -1,11 +1,15 @@
-use std::sync::Arc;
+use std::{num::NonZeroU16, sync::Arc};
 
-use canopy_protocol::{AcpSubscriptionId, JsonObject, rpc::RpcRequest};
+use canopy_protocol::{AcpSubscriptionId, JsonObject, UserId, rpc::RpcRequest};
 use canopy_services::{
     acp::{AcpEventSubscription, AcpService},
     authn::AuthenticatedPrincipal as CanopyPrincipal,
     bootstrap::BootstrapService,
-    rpc::{IdempotencyKey, PluginInstanceId, PluginService},
+    rpc::{
+        IdempotencyKey, InstanceUserProfilePage, InstanceUserQuery, PluginInstanceId,
+        PluginService, PluginServiceError,
+    },
+    user::{UserKind, UserProfile, UserService},
 };
 use rmcp::{
     ErrorData as McpError, ServerHandler,
@@ -21,7 +25,7 @@ use rmcp::{
     tool, tool_router,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{PrincipalExtractor, error::json_result};
 
@@ -31,6 +35,7 @@ pub struct CanopyMcpServer {
     bootstrap: Arc<BootstrapService>,
     rpc: Arc<PluginService>,
     acp: Arc<AcpService>,
+    users: Arc<UserService>,
     principal_extractor: Arc<dyn PrincipalExtractor>,
     base_router: ToolRouter<Self>,
     agent_router: ToolRouter<Self>,
@@ -41,6 +46,7 @@ impl CanopyMcpServer {
         bootstrap: Arc<BootstrapService>,
         rpc: Arc<PluginService>,
         acp: Arc<AcpService>,
+        users: Arc<UserService>,
         principal_extractor: Arc<dyn PrincipalExtractor>,
     ) -> Self {
         let base_router = Self::base_tool_router();
@@ -50,6 +56,7 @@ impl CanopyMcpServer {
             bootstrap,
             rpc,
             acp,
+            users,
             principal_extractor,
             base_router,
             agent_router,
@@ -140,6 +147,125 @@ struct ListEventSubscriptionsArgs {
     plugin_instance_id: Option<PluginInstanceId>,
 }
 
+const DEFAULT_USER_PAGE_LIMIT: u16 = 50;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListPluginUsersArgs {
+    #[schemars(
+        with = "String",
+        description = "UUID of the plugin instance whose accessible users should be listed."
+    )]
+    instance_id: PluginInstanceId,
+    #[serde(default)]
+    #[schemars(description = "Optional case-insensitive substring filter matching display name or email.")]
+    query: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "Optional list of account kinds to include (\"human\", \"service_account\", \"agent\").")]
+    kinds: Option<Vec<String>>,
+    #[serde(default)]
+    #[schemars(description = "Whether to include inactive accounts (defaults to false).")]
+    include_inactive: Option<bool>,
+    #[serde(default)]
+    #[schemars(description = "Pagination cursor display_name returned by a previous page.")]
+    after_display_name: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        with = "Option<String>",
+        description = "Pagination cursor user ID returned by a previous page."
+    )]
+    after_id: Option<UserId>,
+    #[serde(default)]
+    #[schemars(description = "Maximum number of users to return (1-100, default 50).")]
+    limit: Option<u16>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GetUserArgs {
+    #[schemars(with = "String", description = "UUID of the user to fetch.")]
+    user_id: UserId,
+}
+
+#[derive(Serialize)]
+struct McpUserCursor {
+    display_name: String,
+    id: UserId,
+}
+
+#[derive(Serialize)]
+struct McpUserPage {
+    users: Vec<UserProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<McpUserCursor>,
+}
+
+impl From<InstanceUserProfilePage> for McpUserPage {
+    fn from(page: InstanceUserProfilePage) -> Self {
+        Self {
+            users: page.users,
+            next: page.next.map(|cursor| McpUserCursor {
+                display_name: cursor.display_name,
+                id: cursor.id,
+            }),
+        }
+    }
+}
+
+impl TryFrom<ListPluginUsersArgs> for (PluginInstanceId, InstanceUserQuery) {
+    type Error = PluginServiceError;
+
+    fn try_from(args: ListPluginUsersArgs) -> Result<Self, Self::Error> {
+        let mut kinds = Vec::new();
+
+        if let Some(raw_kinds) = args.kinds {
+            for raw in raw_kinds {
+                let kind = match raw.trim() {
+                    "human" => UserKind::Human,
+                    "service_account" => UserKind::ServiceAccount,
+                    "agent" => UserKind::Agent,
+                    other => {
+                        return Err(PluginServiceError::InvalidRequest(format!(
+                            "invalid user kind '{other}'"
+                        )));
+                    }
+                };
+
+                kinds.push(kind);
+            }
+        }
+
+        let after = match (args.after_display_name, args.after_id) {
+            (Some(display_name), Some(id)) => Some(canopy_services::rpc::InstanceUserCursor {
+                display_name,
+                id,
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(PluginServiceError::InvalidRequest(
+                    "after_display_name and after_id must both be provided together".into(),
+                ));
+            }
+        };
+
+        let raw_limit = args.limit.unwrap_or(DEFAULT_USER_PAGE_LIMIT);
+        let limit = NonZeroU16::new(raw_limit).ok_or_else(|| {
+            PluginServiceError::InvalidRequest("limit must be at least 1".into())
+        })?;
+
+        Ok((
+            args.instance_id,
+            InstanceUserQuery {
+                query: args.query,
+                kinds,
+                include_inactive: args.include_inactive.unwrap_or(false),
+                after,
+                limit,
+            },
+        ))
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct UnsubscribeEventsArgs {
@@ -223,6 +349,55 @@ impl CanopyMcpServer {
                 IdempotencyKey::generate(),
             )
             .await;
+
+        json_result(result)
+    }
+
+    #[tool(
+        name = "canopy_list_plugin_users",
+        description = "Lists or searches users (humans, service accounts, and agents) who have access to a plugin instance.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn canopy_list_plugin_users(
+        &self,
+        AuthenticatedPrincipal(principal): AuthenticatedPrincipal,
+        Parameters(args): Parameters<ListPluginUsersArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (instance_id, query) = match <(PluginInstanceId, InstanceUserQuery)>::try_from(args) {
+            Ok(parsed) => parsed,
+            Err(error) => return json_result::<McpUserPage, PluginServiceError>(Err(error)),
+        };
+
+        let result = self
+            .rpc
+            .list_instance_users(&principal, instance_id, query)
+            .await
+            .map(McpUserPage::from);
+
+        json_result(result)
+    }
+
+    #[tool(
+        name = "canopy_get_user",
+        description = "Returns profile details for a single user in the current tenant by user_id.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn canopy_get_user(
+        &self,
+        AuthenticatedPrincipal(principal): AuthenticatedPrincipal,
+        Parameters(args): Parameters<GetUserArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self.users.get_user(&principal, args.user_id).await;
 
         json_result(result)
     }

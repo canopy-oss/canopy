@@ -23,8 +23,14 @@ pub use core::{
     ConnectedProfile, ConsentPrompt, HostCore, MountedPluginMeta, ProfileSession,
     ProfileSessionState, SurfaceEntry,
 };
-pub use shell_state::{ShellMode, ShellProfileStatus, ShellProfileSummary, ShellState};
-pub use theme::{HOST_THEMES, HostThemePreset, ThemeId, UnknownThemeError};
+pub use shell_state::{
+    ShellMode, ShellProfileStatus, ShellProfileSummary, ShellState, ShellThemeOption,
+    ShellUserSummary,
+};
+pub use theme::{
+    HOST_THEMES, HostThemePreset, ThemeAppearanceMode, ThemeId, ThemePalette, ThemeRadius,
+    ThemeSettings, UnknownThemeError,
+};
 
 /// Compiled NSH shell frontend bundle.
 pub const SHELL_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/shell.js"));

@@ -258,16 +258,18 @@ fn build_app() -> Router {
     )
     .build();
 
+    let user_service = Arc::new(canopy_services::user::UserService::new(
+        users.clone(),
+        accounts,
+        tokens,
+        Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
+    ));
+
     let acp = Arc::new(canopy_services::acp::AcpService::new(
         Arc::new(canopy_acp::MockAcpClient::new()),
         Arc::new(canopy_server_repositories::acp_session::MockAcpSessionRepository::new()),
         users.clone(),
-        Arc::new(canopy_services::user::UserService::new(
-            users.clone(),
-            accounts,
-            tokens,
-            Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
-        )),
+        user_service.clone(),
         authorization.clone(),
         acp_config,
     ));
@@ -281,14 +283,21 @@ fn build_app() -> Router {
     let rpc = Arc::new(PluginService::new(
         plugins,
         Arc::new(idempotency),
-        Arc::new(MockUserRepository::new()),
+        users.clone(),
         authorization,
         Arc::new(executor),
         None,
         PluginServiceConfig::default(),
     ));
 
-    router(bearer, bootstrap, rpc, acp, Some(ORIGIN.parse().unwrap()))
+    router(
+        bearer,
+        bootstrap,
+        rpc,
+        acp,
+        user_service,
+        Some(ORIGIN.parse().unwrap()),
+    )
 }
 
 #[tokio::test]
@@ -443,7 +452,9 @@ async fn protected_resource_metadata_and_authenticated_tools_work_with_mocks() {
         vec![
             "canopy_describe_plugin_rpc",
             "canopy_discover",
-            "canopy_invoke_plugin_rpc"
+            "canopy_get_user",
+            "canopy_invoke_plugin_rpc",
+            "canopy_list_plugin_users",
         ]
     );
 
@@ -455,7 +466,7 @@ async fn protected_resource_metadata_and_authenticated_tools_work_with_mocks() {
             .is_some_and(|desc| !desc.is_empty())
     );
 
-    let invoke_schema = &list_body["result"]["tools"][2]["inputSchema"]["properties"];
+    let invoke_schema = &list_body["result"]["tools"][3]["inputSchema"]["properties"];
 
     assert!(
         invoke_schema["method"]["description"]
@@ -770,16 +781,18 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
     )
     .build();
 
+    let user_service = Arc::new(canopy_services::user::UserService::new(
+        users.clone(),
+        accounts,
+        tokens,
+        Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
+    ));
+
     let acp = Arc::new(canopy_services::acp::AcpService::new(
         Arc::new(canopy_acp::MockAcpClient::new()),
         Arc::new(canopy_server_repositories::acp_session::MockAcpSessionRepository::new()),
         users.clone(),
-        Arc::new(canopy_services::user::UserService::new(
-            users.clone(),
-            accounts,
-            tokens,
-            Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
-        )),
+        user_service.clone(),
         authorization.clone(),
         acp_config,
     ));
@@ -794,7 +807,14 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
         PluginServiceConfig::default(),
     ));
 
-    let app = router(bearer, bootstrap, rpc, acp, Some(ORIGIN.parse().unwrap()));
+    let app = router(
+        bearer,
+        bootstrap,
+        rpc,
+        acp,
+        user_service,
+        Some(ORIGIN.parse().unwrap()),
+    );
 
     let discover = serde_json::json!({
         "jsonrpc": "2.0",
@@ -955,7 +975,7 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
         Arc::new(MockAcpClient::new()),
         Arc::new(MockAcpSessionRepository::new()),
         users.clone(),
-        user_service,
+        user_service.clone(),
         authorization.clone(),
         acp_config,
     ));
@@ -995,7 +1015,14 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
         PluginServiceConfig::default(),
     ));
 
-    let app = router(bearer, bootstrap, rpc, acp, Some(ORIGIN.parse().unwrap()));
+    let app = router(
+        bearer,
+        bootstrap,
+        rpc,
+        acp,
+        user_service,
+        Some(ORIGIN.parse().unwrap()),
+    );
 
     let list_tools_body = serde_json::json!({
         "jsonrpc": "2.0",
@@ -1033,6 +1060,8 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
     let human_text = std::str::from_utf8(&human_bytes).unwrap();
 
     assert!(human_text.contains("canopy_discover"));
+    assert!(human_text.contains("canopy_list_plugin_users"));
+    assert!(human_text.contains("canopy_get_user"));
     assert!(!human_text.contains("canopy_subscribe_events"));
     assert!(!human_text.contains("canopy_list_event_subscriptions"));
     assert!(!human_text.contains("canopy_unsubscribe_events"));
@@ -1060,7 +1089,58 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
     let agent_text = std::str::from_utf8(&agent_bytes).unwrap();
 
     assert!(agent_text.contains("canopy_discover"));
+    assert!(agent_text.contains("canopy_list_plugin_users"));
+    assert!(agent_text.contains("canopy_get_user"));
     assert!(agent_text.contains("canopy_subscribe_events"));
     assert!(agent_text.contains("canopy_list_event_subscriptions"));
     assert!(agent_text.contains("canopy_unsubscribe_events"));
+}
+
+#[tokio::test]
+async fn get_user_tool_returns_profile_and_not_found() {
+    let app = build_app();
+
+    let get_existing = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "canopy_get_user",
+            "arguments": {
+                "user_id": Uuid::from(user_id()).to_string(),
+            },
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": ProtocolVersion::LATEST.as_str(),
+                "io.modelcontextprotocol/clientCapabilities": {}
+            }
+        }
+    });
+
+    let ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, "canopy.example.com")
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::AUTHORIZATION, format!("Bearer {VALID_TOKEN}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header("mcp-protocol-version", ProtocolVersion::LATEST.as_str())
+                .header("mcp-method", "tools/call")
+                .header("mcp-name", "canopy_get_user")
+                .body(Body::from(get_existing.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    let ok_bytes = ok_resp.into_body().collect().await.unwrap().to_bytes();
+    let ok_text = std::str::from_utf8(&ok_bytes).unwrap();
+
+    assert!(ok_text.contains("Grace Hopper"));
+    assert!(ok_text.contains("grace@acme.example"));
 }

@@ -8,3 +8,4 @@ history.txt
 .worktrees
 node_modules/
 canopy-plugin/types/
+dev/agents.local.json

@@ -44,7 +44,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
     let api_state = routes::ApiState {
         origins: origins.clone(),
         tenants: state.tenants,
-        users: state.users,
+        users: state.users.clone(),
         health: state.health_check,
         rpc: state.rpc.clone(),
         webhooks: state.webhooks.clone(),
@@ -102,7 +102,10 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
                 }),
             )
             .merge(routes::webhooks::trigger_router(state.webhooks))
-            .merge(routes::plugin::router(state.plugins))
+            .merge(routes::plugin::router(
+                state.plugins,
+                state.disable_plugin_asset_cache,
+            ))
             .merge(events)
             .merge(agent_streams)
             .merge(routes::oauth::router(
@@ -114,6 +117,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
                 state.bootstrap.clone(),
                 state.rpc,
                 state.acp,
+                state.users.clone(),
                 state.public_origin.clone(),
             ))
             .route(

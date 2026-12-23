@@ -11,7 +11,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::*;
-use crate::routes::extractors::session::tests::{cookie, verifier};
+use crate::routes::extractors::session::tests::{cookie, scoped_tenant, verifier};
 
 fn app(root: Option<PluginInstanceId>) -> Router {
     let tenant_id = TenantId::from(Uuid::from_u128(1));
@@ -78,6 +78,7 @@ fn app(root: Option<PluginInstanceId>) -> Router {
     Router::from(router())
         .layer(Extension(Arc::new(bootstrap)))
         .layer(Extension(verifier()))
+        .layer(Extension(scoped_tenant()))
 }
 
 #[tokio::test]

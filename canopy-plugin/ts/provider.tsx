@@ -3,6 +3,7 @@ import {
   context,
   effect,
   host,
+  setColorScheme,
   setTheme,
   signal,
   type Accessor,
@@ -60,6 +61,7 @@ export interface CanopyHook<S> {
   useUsers(
     ids: Accessor<readonly string[]> | readonly string[],
   ): Accessor<Record<string, UserProfileWire>>;
+  setRailHidden(hidden: boolean): Promise<void>;
 }
 
 interface CanopyContextValue {
@@ -70,6 +72,7 @@ interface CanopyContextValue {
   subscribe(handler: (event: PluginEventPayload) => void): () => void;
   getUsers(ids: readonly string[]): Promise<Record<string, UserProfileWire>>;
   listUsers(query?: UserQueryRequest): Promise<UserPageWire>;
+  setRailHidden(hidden: boolean): Promise<void>;
 }
 
 const CanopyContext = context<CanopyContextValue | null>(null);
@@ -86,6 +89,14 @@ function applyHostTheme(theme: unknown): void {
   }
 
   setTheme(candidate as CanopyTheme);
+
+  if (
+    candidate.appearance === "light" ||
+    candidate.appearance === "dark" ||
+    candidate.appearance === "system"
+  ) {
+    setColorScheme(candidate.appearance);
+  }
 }
 
 function initialLinkState(params: CanopyHostParams): HostLinkStateWire {
@@ -145,6 +156,14 @@ export function CanopyProvider(props: CanopyProviderProps): JSX.Element {
     return (await host.call(HOST_CHANNELS.listUsers, query ?? {})) as UserPageWire;
   };
 
+  const setRailHidden = async (hidden: boolean): Promise<void> => {
+    try {
+      await host.call(HOST_CHANNELS.setRailHidden, { hidden });
+    } catch {
+      // Ignore on hosts that do not expose shell chrome controls.
+    }
+  };
+
   if (params.theme) {
     applyHostTheme(params.theme);
   }
@@ -197,6 +216,7 @@ export function CanopyProvider(props: CanopyProviderProps): JSX.Element {
     },
     getUsers,
     listUsers,
+    setRailHidden,
   };
 
   return <CanopyContext.Provider value={value}>{props.children}</CanopyContext.Provider>;
@@ -305,5 +325,6 @@ export function useCanopy<S = unknown>(): CanopyHook<S> {
     listUsers: ctx.listUsers,
     useUser,
     useUsers,
+    setRailHidden: ctx.setRailHidden,
   };
 }

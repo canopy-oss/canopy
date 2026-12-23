@@ -329,6 +329,9 @@ pub enum AuthCommand {
     Login {
         #[arg(long)]
         server: ServerOrigin,
+        /// Optional tenant slug to redirect directly to that tenant's SSO provider.
+        #[arg(long)]
+        tenant: Option<String>,
         /// Print the sign-in URL instead of opening the browser.
         #[arg(long)]
         no_browser: bool,
@@ -454,14 +457,23 @@ pub async fn run(
             command:
                 AuthCommand::Login {
                     server,
+                    tenant,
                     no_browser,
                     admin,
                 },
         } => {
             let name = cli.profile.unwrap_or_default();
 
-            ctx.login(&name, &server, AuthorizeOptions { no_browser, admin })
-                .await?;
+            ctx.login(
+                &name,
+                &server,
+                AuthorizeOptions {
+                    no_browser,
+                    admin,
+                    tenant,
+                },
+            )
+            .await?;
 
             println!("Signed in to {}", server.as_str());
         }

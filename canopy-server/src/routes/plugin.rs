@@ -19,20 +19,32 @@ pub struct PluginPath {
     pub path: String,
 }
 
-pub fn router(service: Arc<PluginAssetService>) -> Router {
+#[derive(Clone)]
+struct PluginAssetRouteState {
+    service: Arc<PluginAssetService>,
+    disable_cache: bool,
+}
+
+pub fn router(service: Arc<PluginAssetService>, disable_cache: bool) -> Router {
+    let state = PluginAssetRouteState {
+        service,
+        disable_cache,
+    };
+
     Router::new()
         .route(
             "/plugins/{namespace}/{name}/{version}/files/{*path}",
             get(file),
         )
-        .with_state(service)
+        .with_state(state)
 }
 
 async fn file(
-    State(service): State<Arc<PluginAssetService>>,
+    State(state): State<PluginAssetRouteState>,
     Path(path): Path<PluginPath>,
 ) -> Result<Response, StatusCode> {
-    let asset = service
+    let asset = state
+        .service
         .file(AssetRequest {
             name: &format!("{}/{}", path.namespace, path.name),
             version: &path.version,
@@ -41,8 +53,14 @@ async fn file(
         .await
         .map_err(map_asset_error)?;
 
+    let cache_control = if state.disable_cache {
+        "no-store"
+    } else {
+        asset.cache_control
+    };
+
     let response = Response::builder()
-        .header(header::CACHE_CONTROL, asset.cache_control)
+        .header(header::CACHE_CONTROL, cache_control)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(
             header::CONTENT_SECURITY_POLICY,

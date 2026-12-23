@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     authn::{AccountVerifier, AuthenticatedPrincipal, AuthenticationContext},
+    object_storage::{MockObjectStorage, ObjectKey, ObjectStorageError, ObjectStream},
     token::{MockTokenFactory, PublicToken, SecretToken},
 };
 
@@ -63,6 +64,14 @@ fn user_service_with_tokens(
     repository: MockUserRepository,
     tokens: MockTokenFactory,
 ) -> UserService {
+    user_service_with_storage(repository, tokens, MockObjectStorage::new())
+}
+
+fn user_service_with_storage(
+    repository: MockUserRepository,
+    tokens: MockTokenFactory,
+    profile_storage: MockObjectStorage,
+) -> UserService {
     let repository = Arc::new(repository);
     let accounts = AccountVerifier::new(repository.clone(), enabled_tenants());
 
@@ -70,7 +79,7 @@ fn user_service_with_tokens(
         repository,
         accounts,
         Arc::new(tokens),
-        Arc::new(crate::object_storage::MockObjectStorage::new()),
+        Arc::new(profile_storage),
     )
 }
 
@@ -285,4 +294,107 @@ async fn personal_token_operations_require_active_human_session_and_role_scopes(
             .await
             .is_ok()
     );
+}
+
+#[tokio::test]
+async fn get_user_photo_reads_from_the_authenticated_tenant_namespace() {
+    let tenant_id = TenantId::from(Uuid::from_u128(1));
+    let target_user_id = UserId::from(Uuid::from_u128(10));
+    let missing_user_id = UserId::from(Uuid::from_u128(11));
+    let failing_user_id = UserId::from(Uuid::from_u128(12));
+    let deleted_user_id = UserId::from(Uuid::from_u128(13));
+    let svg_user_id = UserId::from(Uuid::from_u128(14));
+
+    let expected_key: ObjectKey = UserProfileImageKey::new(tenant_id, target_user_id).into();
+    let missing_key: ObjectKey = UserProfileImageKey::new(tenant_id, missing_user_id).into();
+    let failing_key: ObjectKey = UserProfileImageKey::new(tenant_id, failing_user_id).into();
+    let svg_key: ObjectKey = UserProfileImageKey::new(tenant_id, svg_user_id).into();
+
+    let mut repository = MockUserRepository::new();
+
+    repository.expect_get().returning(move |_, id| {
+        if id == deleted_user_id {
+            Ok(None)
+        } else {
+            let mut found = user();
+            found.id = id;
+
+            Ok(Some(found))
+        }
+    });
+
+    let mut storage = MockObjectStorage::new();
+
+    storage
+        .expect_get()
+        .with(eq(expected_key))
+        .once()
+        .return_once(|_| {
+            Ok(Some(ObjectStream::from_bytes(
+                "image/png",
+                &b"png-bytes"[..],
+            )))
+        });
+
+    storage
+        .expect_get()
+        .with(eq(missing_key))
+        .once()
+        .return_once(|_| Ok(None));
+
+    storage
+        .expect_get()
+        .with(eq(failing_key))
+        .once()
+        .return_once(|_| Err(ObjectStorageError::Storage(anyhow::anyhow!("io failure"))));
+
+    storage
+        .expect_get()
+        .with(eq(svg_key))
+        .once()
+        .return_once(|_| {
+            Ok(Some(ObjectStream::from_bytes(
+                "image/svg+xml",
+                &b"<svg/>"[..],
+            )))
+        });
+
+    let service = user_service_with_storage(repository, MockTokenFactory::new(), storage);
+    let principal = AuthenticatedPrincipal::session(tenant_id, user().id, Uuid::nil());
+
+    let image = service
+        .get_user_photo(&principal, target_user_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(image.content_type, "image/png");
+    assert_eq!(image.content_length, Some(9));
+    assert_eq!(image.collect_bytes().await.unwrap().as_ref(), b"png-bytes");
+
+    assert!(
+        service
+            .get_user_photo(&principal, missing_user_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    assert!(
+        service
+            .get_user_photo(&principal, deleted_user_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    assert!(matches!(
+        service.get_user_photo(&principal, failing_user_id).await,
+        Err(UserServiceError::Internal(_))
+    ));
+
+    assert!(matches!(
+        service.get_user_photo(&principal, svg_user_id).await,
+        Err(UserServiceError::Internal(_))
+    ));
 }

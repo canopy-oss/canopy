@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    authn::tasks::{SweepOAuthStorageConfig, SweepPendingOAuthConfig, SweepSessionsConfig},
+    authn::tasks::{
+        SweepOAuthStorageConfig, SweepPendingLoginsConfig, SweepPendingOAuthConfig,
+        SweepSessionsConfig,
+    },
     idempotency::tasks::SweepIdempotencyKeysConfig,
     tasks::SweepTerminalTasksConfig,
 };
@@ -15,4 +18,5 @@ pub struct WorkerSweeps {
     pub sessions: SweepSessionsConfig,
     pub oauth_storage: SweepOAuthStorageConfig,
     pub pending_oauth: SweepPendingOAuthConfig,
+    pub pending_logins: SweepPendingLoginsConfig,
 }

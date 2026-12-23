@@ -1,4 +1,4 @@
-import { mount, nativeComponent, signal, View } from "nsh";
+import { horizontalSizeClass, mount, nativeComponent, platform, signal, View } from "nsh";
 import { CanopyProvider, PLUGIN_SURFACE_COMPONENT } from "@canopy/plugin-sdk/client";
 import { ConsentScreen } from "./components/ConsentScreen";
 import { LoadingScreen } from "./components/LoadingScreen";
@@ -8,9 +8,9 @@ import {
   WebLoginScreen,
 } from "./components/LoginScreen";
 import { ProfileRail } from "./components/ProfileRail";
-import { TopBar } from "./components/TopBar";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { onShellState, shellHost } from "./host";
-import { initialState, type ShellState } from "./types";
+import { initialState, normalizeShellState, type ShellState } from "./types";
 
 const NativePluginSurface = nativeComponent<{ surfaceId: string }, {}>(
   PLUGIN_SURFACE_COMPONENT,
@@ -20,9 +20,10 @@ const NativePluginSurface = nativeComponent<{ surfaceId: string }, {}>(
 function ShellApp() {
   const state = signal<ShellState>(initialState());
   const busy = signal(false);
+  const settingsOpen = signal(false);
 
-  onShellState((patch) => {
-    state.set({ ...state(), ...patch });
+  onShellState((next) => {
+    state.set(normalizeShellState(next));
     busy.set(false);
   });
 
@@ -77,6 +78,7 @@ function ShellApp() {
         if (current.fixedServer) {
           return (
             <WebLoginScreen
+              hasProfiles={current.profiles.length > 0}
               error={current.error}
               busy={busy}
               onSubmit={(slug) => void runAction(() => shellHost.loginWeb(slug))}
@@ -100,6 +102,12 @@ function ShellApp() {
         return (
           <ConsentScreen
             clientName={current.consentClient}
+            clientHost={current.consentClientHost}
+            redirectHost={current.consentRedirectHost}
+            redirectIsLoopback={current.consentRedirectIsLoopback}
+            tenantSlug={current.consentTenantSlug}
+            userDisplayName={current.consentUserDisplayName}
+            userEmail={current.consentUserEmail}
             scopes={current.consentScopes}
             error={current.error}
             busy={busy}
@@ -123,31 +131,32 @@ function ShellApp() {
     }
   };
 
+  const hideRail = () =>
+    !platform.desktop &&
+    horizontalSizeClass() === "compact" &&
+    Boolean(state().railHidden);
+
   return (
     <View class="flex-1 flex-row bg-background">
-      {state().profiles.length > 0 && (
+      {state().mode !== "consent" && state().profiles.length > 0 && !hideRail() && (
         <ProfileRail
-          profiles={() => state().profiles}
-          selected={() => state().selectedProfile}
+          state={state}
+          busy={busy}
           onSelect={(name) => void shellHost.selectProfile(name)}
           onAdd={() => void shellHost.addProfile()}
+          onOpenSettings={() => settingsOpen.set(true)}
+          onSignOut={() => void runAction(() => shellHost.logout())}
         />
       )}
 
-      <View class="flex-1">
-        {state().profiles.length > 0 && (
-          <TopBar
-            class="h-14"
-            state={state}
-            busy={busy}
-            showSignOut={state().mode === "ready"}
-            onSelectTheme={(name) => void shellHost.setTheme(name)}
-            onSignOut={() => void runAction(() => shellHost.logout())}
-          />
-        )}
+      <View class="flex-1">{renderMainPane()}</View>
 
-        {renderMainPane()}
-      </View>
+      <SettingsDialog
+        open={settingsOpen()}
+        onOpenChange={(open) => settingsOpen.set(open)}
+        state={state}
+        onUpdateTheme={(patch) => void shellHost.setTheme(patch)}
+      />
     </View>
   );
 }

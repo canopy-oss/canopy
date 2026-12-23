@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::ThemeId;
+use super::{ThemeAppearanceMode, ThemeId, ThemeRadius, ThemeSettings};
 
 /// Active presentation mode of the first-party Canopy shell frontend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,45 +31,108 @@ pub struct ShellProfileSummary {
     pub status: ShellProfileStatus,
 }
 
+/// Signed-in user summary for the currently selected profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellUserSummary {
+    pub id: String,
+    pub display_name: String,
+    pub email: Option<String>,
+    pub photo_url: Option<String>,
+}
+
+/// Metadata for a host theme preset rendered in the Settings theme picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellThemeOption {
+    pub id: String,
+    pub name: String,
+    pub swatch: String,
+    pub light_bg: String,
+    pub dark_bg: String,
+}
+
+impl From<ThemeId> for ShellThemeOption {
+    fn from(id: ThemeId) -> Self {
+        let preset = id.preset();
+
+        Self {
+            id: id.slug().to_owned(),
+            name: preset.name.to_owned(),
+            swatch: preset.swatch.to_owned(),
+            light_bg: preset.light.background.to_owned(),
+            dark_bg: preset.dark.background.to_owned(),
+        }
+    }
+}
+
 /// Wire state pushed by Canopy hosts to `canopy.shell.state`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellState {
     pub mode: ShellMode,
     pub theme_name: String,
-    pub themes: Vec<String>,
-    pub user_label: String,
+    pub theme_id: String,
+    pub theme_appearance: ThemeAppearanceMode,
+    pub theme_radius: ThemeRadius,
+    pub themes: Vec<ShellThemeOption>,
+    pub current_user: Option<ShellUserSummary>,
     pub error: Option<String>,
     #[serde(default)]
     pub fixed_server: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub profiles: Vec<ShellProfileSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub selected_profile: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub root_surface_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    pub rail_hidden: bool,
+    #[serde(default)]
     pub consent_client: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
+    pub consent_client_host: Option<String>,
+    #[serde(default)]
+    pub consent_redirect_host: Option<String>,
+    #[serde(default)]
+    pub consent_redirect_is_loopback: bool,
+    #[serde(default)]
+    pub consent_tenant_slug: Option<String>,
+    #[serde(default)]
+    pub consent_user_display_name: Option<String>,
+    #[serde(default)]
+    pub consent_user_email: Option<String>,
+    #[serde(default)]
     pub consent_scopes: Vec<String>,
 }
 
 impl ShellState {
-    pub fn new(mode: ShellMode, theme: ThemeId, user_label: impl Into<String>) -> Self {
+    pub fn new(mode: ShellMode, settings: ThemeSettings) -> Self {
         Self {
             mode,
-            theme_name: theme.display_name().to_owned(),
+            theme_name: settings.theme.display_name().to_owned(),
+            theme_id: settings.theme.slug().to_owned(),
+            theme_appearance: settings.appearance,
+            theme_radius: settings.radius,
             themes: ThemeId::ALL
                 .iter()
-                .map(|id| id.display_name().to_owned())
+                .copied()
+                .map(ShellThemeOption::from)
                 .collect(),
-            user_label: user_label.into(),
+            current_user: None,
             error: None,
             fixed_server: false,
             profiles: Vec::new(),
             selected_profile: None,
             root_surface_id: None,
+            rail_hidden: false,
             consent_client: None,
+            consent_client_host: None,
+            consent_redirect_host: None,
+            consent_redirect_is_loopback: false,
+            consent_tenant_slug: None,
+            consent_user_display_name: None,
+            consent_user_email: None,
             consent_scopes: Vec::new(),
         }
     }

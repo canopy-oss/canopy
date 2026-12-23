@@ -1,6 +1,7 @@
 use canopy_protocol::rpc::{PluginStatus, RpcCode};
 use canopy_services::{
     acp::AcpServiceError, bootstrap::BootstrapServiceError, rpc::PluginServiceError,
+    user::UserServiceError,
 };
 use rmcp::{
     ErrorData as McpError,
@@ -162,6 +163,35 @@ impl From<AcpServiceError> for McpToolError {
 
                 Self::Protocol(McpError::internal_error(
                     "agent service is unavailable",
+                    None,
+                ))
+            }
+        }
+    }
+}
+
+impl From<UserServiceError> for McpToolError {
+    fn from(error: UserServiceError) -> Self {
+        match error {
+            UserServiceError::NotFound | UserServiceError::TokenNotFound => {
+                Self::tool(RpcCode::NotFound, error.to_string())
+            }
+            UserServiceError::InactiveUser
+            | UserServiceError::SessionRequired
+            | UserServiceError::ForbiddenScope => {
+                Self::tool(RpcCode::PermissionDenied, error.to_string())
+            }
+            UserServiceError::EmptyScopes
+            | UserServiceError::InvalidExpiration
+            | UserServiceError::BatchTooLarge
+            | UserServiceError::InvalidImageMediaType => {
+                Self::tool(RpcCode::InvalidArgument, error.to_string())
+            }
+            UserServiceError::Internal(error) => {
+                tracing::error!(%error, "MCP user service error");
+
+                Self::Protocol(McpError::internal_error(
+                    "user service is unavailable",
                     None,
                 ))
             }

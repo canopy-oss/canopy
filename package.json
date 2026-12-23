@@ -2,6 +2,7 @@
   "private": true,
   "workspaces": [
     "canopy-plugin",
+    "plugins/chat",
     "plugins/todo",
     "plugins/workspace",
     "canopy-host-nsh"

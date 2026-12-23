@@ -182,6 +182,9 @@ impl From<UserServiceError> for TenantServiceError {
             UserServiceError::BatchTooLarge => {
                 Self::Internal(anyhow::anyhow!("unexpected user batch error"))
             }
+            UserServiceError::InvalidImageMediaType => {
+                Self::Internal(anyhow::anyhow!("unexpected profile image media type error"))
+            }
             UserServiceError::Internal(error) => Self::Internal(error),
         }
     }

@@ -2,6 +2,22 @@ import type { ServiceEvent } from "@canopy/plugin-sdk/client";
 import type WorkspaceService from "./service";
 import type { WorkspaceEntry } from "./service";
 
+function compareEntries(a: WorkspaceEntry, b: WorkspaceEntry): number {
+  if (a.pinned !== b.pinned) {
+    return a.pinned ? -1 : 1;
+  }
+
+  if (a.created_at !== b.created_at) {
+    return a.created_at < b.created_at ? -1 : 1;
+  }
+
+  return a.plugin.instance_id < b.plugin.instance_id
+    ? -1
+    : a.plugin.instance_id > b.plugin.instance_id
+      ? 1
+      : 0;
+}
+
 export class WorkspaceList {
   readonly entries: Map<string, WorkspaceEntry>;
   readonly activeId: string | null;
@@ -14,6 +30,7 @@ export class WorkspaceList {
   static fromEntries(
     items: WorkspaceEntry[],
     previousActiveId: string | null = null,
+    autoSelectFirst = false,
   ): WorkspaceList {
     const entries = new Map<string, WorkspaceEntry>();
 
@@ -21,8 +38,12 @@ export class WorkspaceList {
       entries.set(entry.plugin.instance_id, entry);
     }
 
-    const activeId =
-      previousActiveId && entries.has(previousActiveId) ? previousActiveId : null;
+    let activeId = previousActiveId && entries.has(previousActiveId) ? previousActiveId : null;
+
+    if (activeId === null && autoSelectFirst && entries.size > 0) {
+      const sorted = Array.from(entries.values()).sort(compareEntries);
+      activeId = sorted[0]?.plugin.instance_id ?? null;
+    }
 
     return new WorkspaceList(entries, activeId);
   }
@@ -43,7 +64,7 @@ export class WorkspaceList {
     const entries = new Map(this.entries);
     entries.set(entry.plugin.instance_id, entry);
 
-    return new WorkspaceList(entries, this.activeId);
+    return new WorkspaceList(entries, this.activeId ?? entry.plugin.instance_id);
   }
 
   remove(instanceId: string): WorkspaceList {
@@ -53,7 +74,13 @@ export class WorkspaceList {
 
     const entries = new Map(this.entries);
     entries.delete(instanceId);
-    const activeId = this.activeId === instanceId ? null : this.activeId;
+
+    let activeId = this.activeId === instanceId ? null : this.activeId;
+
+    if (activeId === null && entries.size > 0) {
+      const sorted = Array.from(entries.values()).sort(compareEntries);
+      activeId = sorted[0]?.plugin.instance_id ?? null;
+    }
 
     return new WorkspaceList(entries, activeId);
   }
@@ -68,21 +95,7 @@ export class WorkspaceList {
   }
 
   ordered(): WorkspaceEntry[] {
-    const list = Array.from(this.entries.values());
-
-    list.sort((a, b) => {
-      if (a.created_at !== b.created_at) {
-        return a.created_at < b.created_at ? -1 : 1;
-      }
-
-      return a.plugin.instance_id < b.plugin.instance_id
-        ? -1
-        : a.plugin.instance_id > b.plugin.instance_id
-          ? 1
-          : 0;
-    });
-
-    return list;
+    return Array.from(this.entries.values()).sort(compareEntries);
   }
 }
 

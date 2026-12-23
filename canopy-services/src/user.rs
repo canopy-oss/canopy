@@ -21,16 +21,21 @@ use crate::{
 
 mod api_token_name;
 mod profile_image_key;
+mod profile_image_media_type;
 mod profile_storage;
 #[cfg(test)]
 mod tests;
 
 pub use api_token_name::{ApiTokenName, InvalidApiTokenName};
 pub(crate) use profile_image_key::UserProfileImageKey;
+pub use profile_image_media_type::{InvalidProfileImageMediaType, ProfileImageMediaType};
 pub use profile_storage::{UserProfileStorage, UserProfileStorageConfig};
 
 /// Maximum number of user IDs accepted in a single batch lookup.
 pub const MAX_USER_BATCH_SIZE: usize = 100;
+
+/// Maximum byte size accepted when storing or serving a user profile image.
+pub const MAX_PROFILE_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UserProfile {
@@ -137,6 +142,8 @@ pub enum UserServiceError {
     TokenNotFound,
     #[error("batch size exceeds maximum of {MAX_USER_BATCH_SIZE}")]
     BatchTooLarge,
+    #[error("unsupported profile image media type")]
+    InvalidImageMediaType,
     #[error("internal user error: {0}")]
     Internal(#[source] anyhow::Error),
 }
@@ -197,11 +204,19 @@ impl UserService {
         &self,
         tenant_id: TenantId,
         user_id: UserId,
-        image: ObjectStream,
+        mut image: ObjectStream,
     ) -> Result<(), UserServiceError> {
+        let media_type = ProfileImageMediaType::try_from(image.content_type.as_str())
+            .map_err(|_| UserServiceError::InvalidImageMediaType)?;
+
+        image.content_type = media_type.into();
+
         let key = UserProfileImageKey::new(tenant_id, user_id).into();
 
-        Ok(self.profile_storage.put(&key, image).await?)
+        Ok(self
+            .profile_storage
+            .put(&key, image.with_max_bytes(MAX_PROFILE_IMAGE_BYTES))
+            .await?)
     }
 
     /// Reads the authenticated user's current profile within the verified tenant.
@@ -237,6 +252,42 @@ impl UserService {
             .await?;
 
         Ok(user.map(Into::into))
+    }
+
+    /// Opens a streaming read of one user's profile photo within the authenticated tenant.
+    pub async fn get_user_photo(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        user_id: UserId,
+    ) -> Result<Option<ObjectStream>, UserServiceError> {
+        if self
+            .user_repository
+            .get(principal.tenant_id, user_id)
+            .await?
+            .is_none()
+        {
+            return Ok(None);
+        }
+
+        let Some(mut image) = self.get_profile_image(principal.tenant_id, user_id).await? else {
+            return Ok(None);
+        };
+
+        let media_type = ProfileImageMediaType::try_from(image.content_type.as_str())
+            .map_err(|error| UserServiceError::Internal(error.into()))?;
+
+        if image
+            .content_length
+            .is_some_and(|len| len > MAX_PROFILE_IMAGE_BYTES)
+        {
+            return Err(UserServiceError::Internal(anyhow::anyhow!(
+                "stored profile image exceeds maximum size"
+            )));
+        }
+
+        image.content_type = media_type.into();
+
+        Ok(Some(image.with_max_bytes(MAX_PROFILE_IMAGE_BYTES)))
     }
 
     /// Reads profiles for a batch of user IDs within the authenticated tenant.

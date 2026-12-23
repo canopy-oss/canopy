@@ -17,6 +17,7 @@ use canopy_services::{
     authn::{BearerAuthError, BearerAuthService},
     bootstrap::BootstrapService,
     rpc::PluginService,
+    user::UserService,
 };
 use rmcp::{
     model::ProtocolVersion,
@@ -80,6 +81,7 @@ pub fn router(
     bootstrap: Arc<BootstrapService>,
     rpc: Arc<PluginService>,
     acp: Arc<AcpService>,
+    users: Arc<UserService>,
     public_origin: Option<PublicOrigin>,
 ) -> Router {
     let mut config = StreamableHttpServerConfig::default();
@@ -108,7 +110,7 @@ pub fn router(
         }
     }
 
-    let server = CanopyMcpServer::new(bootstrap, rpc, acp, Arc::new(AxumPrincipalExtractor));
+    let server = CanopyMcpServer::new(bootstrap, rpc, acp, users, Arc::new(AxumPrincipalExtractor));
 
     let mcp_service = StreamableHttpService::new(
         move || Ok(server.clone()),

@@ -6,6 +6,7 @@ use canopy_server_event_bus::EventBus;
 use canopy_server_repositories::{
     idempotency::IdempotencyRepository,
     oauth::PendingOAuthAuthorizationRepository,
+    pending_login::PendingLoginRepository,
     task::{NewTask, TaskId, TaskRepository},
 };
 use chrono::{DateTime, Utc};
@@ -20,7 +21,7 @@ use crate::{
     authn::{
         SessionService,
         oauth::Storage,
-        tasks::{SweepOAuthStorage, SweepPendingOAuth, SweepSessions},
+        tasks::{SweepOAuthStorage, SweepPendingLogins, SweepPendingOAuth, SweepSessions},
     },
     idempotency::tasks::SweepIdempotencyKeys,
     rpc::tasks::PluginEventHandler,
@@ -98,6 +99,7 @@ pub struct CanopyTasks<O: Storage + Send + Sync + 'static> {
     pub sessions: Arc<SessionService>,
     pub oauth_store: Arc<O>,
     pub pending_oauth: Arc<dyn PendingOAuthAuthorizationRepository>,
+    pub pending_logins: Arc<dyn PendingLoginRepository>,
     pub wakeup: Option<Arc<Notify>>,
     pub sweep_expired: bool,
     pub sweeps: WorkerSweeps,
@@ -136,6 +138,10 @@ pub fn register_canopy_tasks<R: TaskRegistry, O: Storage + Send + Sync + 'static
             .register_scheduled(SweepPendingOAuth::new(
                 deps.pending_oauth,
                 deps.sweeps.pending_oauth,
+            ))
+            .register_scheduled(SweepPendingLogins::new(
+                deps.pending_logins,
+                deps.sweeps.pending_logins,
             ));
     }
 

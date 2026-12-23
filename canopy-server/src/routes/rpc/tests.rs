@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::routes::extractors::{
     idempotency::IDEMPOTENCY_KEY_HEADER,
-    session::tests::{cookie as token, verifier},
+    session::tests::{cookie as token, scoped_tenant, verifier},
 };
 use axum::{
     Extension, Router,
@@ -72,7 +72,9 @@ fn app_with_idempotency(
         PluginServiceConfig::default(),
     );
 
-    axum::Router::from(router().with_state(Arc::new(rpc))).layer(Extension(verifier()))
+    axum::Router::from(router().with_state(Arc::new(rpc)))
+        .layer(Extension(verifier()))
+        .layer(Extension(scoped_tenant()))
 }
 
 async fn call(
@@ -807,8 +809,9 @@ async fn instance_user_batch_and_list_endpoints_return_sanitized_profiles() {
         PluginServiceConfig::default(),
     );
 
-    let router =
-        axum::Router::from(router().with_state(Arc::new(rpc))).layer(Extension(verifier()));
+    let router = axum::Router::from(router().with_state(Arc::new(rpc)))
+        .layer(Extension(verifier()))
+        .layer(Extension(scoped_tenant()));
 
     let list_req = Request::builder()
         .method("GET")

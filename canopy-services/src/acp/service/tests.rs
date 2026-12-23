@@ -149,20 +149,11 @@ async fn execute_start_session_mints_mcp_token_creates_remote_session_and_prompt
     let mut client = MockAcpClient::new();
 
     client
-        .expect_new_session()
+        .expect_new_session_and_prompt()
         .once()
-        .returning(|_, mcp_servers| {
+        .returning(|_, mcp_servers, prompt| {
             assert_eq!(mcp_servers.len(), 1);
             assert!(matches!(mcp_servers[0], McpServer::Http(_)));
-
-            Ok(SessionId::new("remote-1"))
-        });
-
-    client
-        .expect_prompt()
-        .once()
-        .returning(|_, remote_id, _, prompt| {
-            assert_eq!(remote_id.0.as_ref(), "remote-1");
             assert_eq!(prompt.len(), 1);
 
             let rendered = serde_json::to_string(&prompt[0]).unwrap();
@@ -170,7 +161,7 @@ async fn execute_start_session_mints_mcp_token_creates_remote_session_and_prompt
             assert!(rendered.contains("Be concise."));
             assert!(rendered.contains("Hello agent"));
 
-            Ok(())
+            Ok(SessionId::new("remote-1"))
         });
 
     let service = build_service(
@@ -228,11 +219,14 @@ async fn execute_start_session_preserves_creating_on_transient_error_and_fails_o
 
     let mut client = MockAcpClient::new();
 
-    client.expect_new_session().once().returning(|_, _| {
-        Err(AcpClientError::Unavailable(anyhow::anyhow!(
-            "agent restarting"
-        )))
-    });
+    client
+        .expect_new_session_and_prompt()
+        .once()
+        .returning(|_, _, _| {
+            Err(AcpClientError::Unavailable(anyhow::anyhow!(
+                "agent restarting"
+            )))
+        });
 
     let service = build_service(
         client,
@@ -299,9 +293,9 @@ async fn execute_start_session_preserves_creating_on_transient_error_and_fails_o
     let mut client = MockAcpClient::new();
 
     client
-        .expect_new_session()
+        .expect_new_session_and_prompt()
         .once()
-        .returning(|_, _| Err(AcpClientError::Unauthorized(anyhow::anyhow!("bad token"))));
+        .returning(|_, _, _| Err(AcpClientError::Unauthorized(anyhow::anyhow!("bad token"))));
 
     let service = build_service(
         client,

@@ -1,6 +1,7 @@
 use crate::tenant::TenantId;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingLogin {
@@ -18,6 +19,7 @@ pub struct PendingLogin {
     /// Retained so max_age=0 can be checked against transaction start, with bounded clock skew.
     pub created_at: DateTime<Utc>,
     pub return_path: String,
+    pub oauth_transaction_id: Option<Uuid>,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -43,4 +45,9 @@ pub trait PendingLoginRepository: Send + Sync {
         tenant_id: TenantId,
         state: &str,
     ) -> Result<Option<PendingLogin>, PendingLoginRepositoryError>;
+
+    async fn delete_expired(
+        &self,
+        before: DateTime<Utc>,
+    ) -> Result<u64, PendingLoginRepositoryError>;
 }

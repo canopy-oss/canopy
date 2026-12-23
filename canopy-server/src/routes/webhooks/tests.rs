@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::routes::extractors::session::tests::{cookie as token, verifier};
+use crate::routes::extractors::session::tests::{cookie as token, scoped_tenant, verifier};
 
 use super::*;
 
@@ -126,7 +126,9 @@ fn build_service(
 }
 
 fn management_app(service: Arc<WebhookService>) -> Router {
-    axum::Router::from(router().with_state(service)).layer(Extension(verifier()))
+    axum::Router::from(router().with_state(service))
+        .layer(Extension(verifier()))
+        .layer(Extension(scoped_tenant()))
 }
 
 #[tokio::test]

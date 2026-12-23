@@ -22,7 +22,7 @@ async fn streams_plugin_frontend_files_with_cache_and_sandbox_headers() {
         ))))
     });
 
-    let app = router(Arc::new(PluginAssetService::new(Arc::new(cache))));
+    let app = router(Arc::new(PluginAssetService::new(Arc::new(cache))), false);
 
     let response = app
         .oneshot(
@@ -34,6 +34,7 @@ async fn streams_plugin_frontend_files_with_cache_and_sandbox_headers() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
+
     assert_eq!(
         response.headers()[header::CACHE_CONTROL],
         "public, max-age=31536000, immutable",
@@ -46,10 +47,41 @@ async fn streams_plugin_frontend_files_with_cache_and_sandbox_headers() {
 }
 
 #[tokio::test]
+async fn disables_plugin_frontend_cache_when_configured() {
+    let mut cache = MockPluginCache::new();
+
+    cache.expect_open().returning(|_, path| {
+        let content = match path.to_string().as_str() {
+            "frontend.js" => "console.log('plugin');",
+            _ => return Ok(None),
+        };
+
+        Ok(Some(Box::new(std::io::Cursor::new(
+            content.as_bytes().to_vec(),
+        ))))
+    });
+
+    let app = router(Arc::new(PluginAssetService::new(Arc::new(cache))), true);
+
+    let response = app
+        .oneshot(
+            Request::get("/plugins/canopy/hello_world/1.0.0/files/frontend.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+}
+
+#[tokio::test]
 async fn server_modules_and_invalid_plugin_identifiers_never_reach_the_cache() {
-    let app = router(Arc::new(PluginAssetService::new(Arc::new(
-        MockPluginCache::new(),
-    ))));
+    let app = router(
+        Arc::new(PluginAssetService::new(Arc::new(MockPluginCache::new()))),
+        false,
+    );
 
     for path in [
         "/plugins/canopy/hello_world/1.0.0/files/server.js",

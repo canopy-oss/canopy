@@ -8,7 +8,7 @@ use std::{
 
 use canopy_client::{
     CredentialStore, MOBILE_CLIENT_ID, OAuthClient, OAuthError, StandardOAuthClient,
-    services::credentials::keyring::KeyringCredentialStore,
+    services::credentials::{file::FileCredentialStore, keyring::KeyringCredentialStore},
 };
 use canopy_host_nsh::{HostController, PLUGIN_SURFACE_COMPONENT};
 use nsh_platform_ios::{
@@ -65,6 +65,7 @@ impl PluginSurface {
         options.asset_base = Some(AssetBase::Http(prepared.asset_base_url));
 
         let view = AppView::new(self.mtm, self.container.bounds(), options);
+        view.set_appearance(prepared.appearance);
         self.container.addSubview(view.view());
         view.load(prepared.bundle);
 
@@ -115,7 +116,11 @@ fn register_ios_components(components: &Components) {
     );
 }
 
-pub(crate) fn credential_store(_data_dir: &Path) -> Arc<dyn CredentialStore> {
+pub(crate) fn credential_store(data_dir: &Path) -> Arc<dyn CredentialStore> {
+    if std::env::var("CANOPY_APP_CREDENTIAL_STORE").as_deref() == Ok("file") {
+        return Arc::new(FileCredentialStore::new(Some(data_dir.to_path_buf())));
+    }
+
     Arc::new(KeyringCredentialStore::for_service("dev.canopy.app"))
 }
 

@@ -66,7 +66,9 @@ fn app(users: MockUserRepository, tenants: MockTenantRepository) -> axum::Router
 
     let service = Arc::new(TenantService::new(tenants, users, authz, user_service));
 
-    axum::Router::from(super::router().with_state(service)).layer(Extension(session::verifier()))
+    axum::Router::from(super::router().with_state(service))
+        .layer(Extension(session::verifier()))
+        .layer(Extension(session::scoped_tenant()))
 }
 
 fn request(

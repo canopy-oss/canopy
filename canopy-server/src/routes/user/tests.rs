@@ -12,6 +12,7 @@ use canopy_server_repositories::{
 };
 use canopy_services::{
     authn::AccountVerifier,
+    object_storage::{MockObjectStorage, ObjectKey, ObjectStorageError, ObjectStream},
     user::{UserService, UserServiceError},
 };
 use http_body_util::BodyExt;
@@ -66,7 +67,9 @@ fn app(mut users: MockUserRepository, role: UserRole) -> axum::Router {
         Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
     ));
 
-    axum::Router::from(super::router().with_state(service)).layer(Extension(session::verifier()))
+    axum::Router::from(super::router().with_state(service))
+        .layer(Extension(session::verifier()))
+        .layer(Extension(session::scoped_tenant()))
 }
 
 #[test]
@@ -326,7 +329,8 @@ async fn get_user_and_batch_users_return_sanitized_profiles() {
     ));
 
     let router = axum::Router::from(super::router().with_state(service))
-        .layer(Extension(session::verifier()));
+        .layer(Extension(session::verifier()))
+        .layer(Extension(session::scoped_tenant()));
 
     let cookie = session::cookie(Uuid::from_u128(2));
 
@@ -388,4 +392,279 @@ async fn get_user_and_batch_users_return_sanitized_profiles() {
         json!("Code reviewer")
     );
     assert!(batch_body["users"][1].get("system_prompt").is_none());
+}
+
+#[tokio::test]
+async fn get_user_photo_streams_image_with_security_headers_and_maps_errors() {
+    let tenant_id = canopy_protocol::TenantId::from(Uuid::from_u128(1));
+    let png_user_id = UserId::from(Uuid::from_u128(10));
+    let chunked_user_id = UserId::from(Uuid::from_u128(11));
+    let missing_user_id = UserId::from(Uuid::from_u128(12));
+    let error_user_id = UserId::from(Uuid::from_u128(13));
+    let bad_header_user_id = UserId::from(Uuid::from_u128(14));
+
+    let png_key: ObjectKey = format!("{tenant_id}/{png_user_id}").parse().unwrap();
+    let chunked_key: ObjectKey = format!("{tenant_id}/{chunked_user_id}").parse().unwrap();
+    let missing_key: ObjectKey = format!("{tenant_id}/{missing_user_id}").parse().unwrap();
+    let error_key: ObjectKey = format!("{tenant_id}/{error_user_id}").parse().unwrap();
+    let bad_header_key: ObjectKey = format!("{tenant_id}/{bad_header_user_id}").parse().unwrap();
+
+    let mut storage = MockObjectStorage::new();
+
+    storage.expect_get().returning(move |key| {
+        if *key == png_key {
+            Ok(Some(ObjectStream::from_bytes(
+                "image/png",
+                &b"\x89PNG\r\n\x1a\n"[..],
+            )))
+        } else if *key == chunked_key {
+            let stream = futures_util::stream::iter([
+                Ok(axum::body::Bytes::from_static(b"webp-")),
+                Ok(axum::body::Bytes::from_static(b"data")),
+            ]);
+
+            Ok(Some(ObjectStream::new(
+                "image/webp",
+                None,
+                Box::pin(stream),
+            )))
+        } else if *key == missing_key {
+            Ok(None)
+        } else if *key == error_key {
+            Err(ObjectStorageError::Storage(anyhow::anyhow!(
+                "private bucket credentials"
+            )))
+        } else if *key == bad_header_key {
+            Ok(Some(ObjectStream::from_bytes(
+                "image/png\r\nX-Injected: 1",
+                &b"png"[..],
+            )))
+        } else {
+            Ok(None)
+        }
+    });
+
+    let mut users = MockUserRepository::new();
+
+    users.expect_get().returning(|_, id| {
+        let now = Utc::now();
+
+        Ok(Some(User {
+            id,
+            display_name: "Alice".into(),
+            status: UserStatus::Active,
+            role: UserRole::Member,
+            revision: 1,
+            details: UserDetails::Human(HumanDetails {
+                email: "alice@example.com".into(),
+                email_verified: true,
+            }),
+            created_at: now,
+        }))
+    });
+
+    let users = Arc::new(users);
+    let accounts = AccountVerifier::new(users.clone(), Arc::new(MockTenantRepository::new()));
+
+    let service = Arc::new(UserService::new(
+        users,
+        accounts,
+        Arc::new(canopy_services::token::TokenGenerator),
+        Arc::new(storage),
+    ));
+
+    let router = axum::Router::from(super::router().with_state(service))
+        .layer(Extension(session::verifier()))
+        .layer(Extension(session::scoped_tenant()));
+
+    let cookie = session::cookie(Uuid::from_u128(2));
+
+    let unauth = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/users/{}/photo", Uuid::from(png_user_id)))
+        .body(Body::empty())
+        .unwrap();
+
+    assert_eq!(
+        router.clone().oneshot(unauth).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let invalid_id = Request::builder()
+        .method(Method::GET)
+        .uri("/api/users/not-a-uuid/photo")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+
+    assert_eq!(
+        router.clone().oneshot(invalid_id).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let ok_request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/users/{}/photo", Uuid::from(png_user_id)))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+
+    let ok_response = router.clone().oneshot(ok_request).await.unwrap();
+
+    assert_eq!(ok_response.status(), StatusCode::OK);
+
+    assert_eq!(
+        ok_response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/png"
+    );
+
+    assert_eq!(
+        ok_response.headers().get(header::CONTENT_LENGTH).unwrap(),
+        "8"
+    );
+
+    assert_eq!(
+        ok_response.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+
+    assert_eq!(
+        ok_response
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .unwrap(),
+        "nosniff"
+    );
+
+    assert_eq!(
+        ok_response.headers().get(header::X_FRAME_OPTIONS).unwrap(),
+        "DENY"
+    );
+
+    assert_eq!(
+        ok_response.headers().get(header::REFERRER_POLICY).unwrap(),
+        "no-referrer"
+    );
+
+    assert_eq!(
+        ok_response
+            .headers()
+            .get("cross-origin-resource-policy")
+            .unwrap(),
+        "same-origin"
+    );
+
+    assert_eq!(
+        ok_response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap(),
+        "sandbox; default-src 'none'; frame-ancestors 'none'"
+    );
+
+    let ok_bytes = ok_response.into_body().collect().await.unwrap().to_bytes();
+
+    assert_eq!(ok_bytes.as_ref(), b"\x89PNG\r\n\x1a\n");
+
+    let chunked_request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/users/{}/photo", Uuid::from(chunked_user_id)))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+
+    let chunked_response = router.clone().oneshot(chunked_request).await.unwrap();
+
+    assert_eq!(chunked_response.status(), StatusCode::OK);
+
+    assert_eq!(
+        chunked_response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap(),
+        "image/webp"
+    );
+
+    assert!(
+        chunked_response
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .is_none()
+    );
+
+    let chunked_bytes = chunked_response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+
+    assert_eq!(chunked_bytes.as_ref(), b"webp-data");
+
+    let missing_request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/users/{}/photo", Uuid::from(missing_user_id)))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+
+    let missing_response = router.clone().oneshot(missing_request).await.unwrap();
+
+    assert_eq!(missing_response.status(), StatusCode::NOT_FOUND);
+
+    let missing_body: serde_json::Value = serde_json::from_slice(
+        &missing_response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        missing_body,
+        json!({ "code": 404, "message": "User profile photo not found" })
+    );
+
+    let error_request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/users/{}/photo", Uuid::from(error_user_id)))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+
+    let error_response = router.clone().oneshot(error_request).await.unwrap();
+
+    assert_eq!(error_response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let error_body: serde_json::Value = serde_json::from_slice(
+        &error_response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        error_body,
+        json!({ "code": 500, "message": "Internal server error" })
+    );
+
+    let bad_header_request = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/users/{}/photo",
+            Uuid::from(bad_header_user_id)
+        ))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+
+    assert_eq!(
+        router.oneshot(bad_header_request).await.unwrap().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
 }

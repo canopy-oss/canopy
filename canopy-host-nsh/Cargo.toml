@@ -6,6 +6,7 @@ description = "Cross-platform NSH shell frontend bundle and multi-profile host r
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 canopy-client = { path = "../canopy-client" }
 canopy-plugin = { path = "../canopy-plugin" }
 canopy-protocol = { path = "../canopy-protocol" }

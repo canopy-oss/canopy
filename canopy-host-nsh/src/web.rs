@@ -9,7 +9,8 @@ use canopy_client::{
 };
 use canopy_plugin::host::{
     HOST_CALL_GET_USERS, HOST_CALL_LIST_USERS, HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC,
-    HOST_CALL_UNMOUNT_SURFACE, HostAck, HostLinkStateWire, MountSurfaceResponse,
+    HOST_CALL_SET_RAIL_HIDDEN, HOST_CALL_UNMOUNT_SURFACE, HostAck, HostLinkStateWire,
+    MountSurfaceResponse,
 };
 use futures::{
     StreamExt,
@@ -21,11 +22,12 @@ use uuid::Uuid;
 use wasm_bindgen::{JsCast, prelude::*};
 
 use crate::{
-    ConsentPrompt, HostCore, MountedPluginMeta, ThemeId,
+    ConsentPrompt, HostCore, MountedPluginMeta, ProfileSessionState, ThemeAppearanceMode, ThemeId,
+    ThemeRadius,
     core::{
         dispatch_get_users, dispatch_list_users, dispatch_rpc, encode_host_bus_event,
-        fetch_plugin_source, parse_mount_surface_payload, parse_unmount_surface_payload,
-        plugin_host_params,
+        fetch_plugin_source, fetch_user_photo_data_url, parse_mount_surface_payload,
+        parse_set_rail_hidden_payload, parse_unmount_surface_payload, plugin_host_params,
     },
 };
 
@@ -225,7 +227,7 @@ impl WebHost {
     /// Returns the active theme preset JSON for bundle startup params.
     #[wasm_bindgen(js_name = initialTheme)]
     pub fn initial_theme(&self) -> Result<JsValue, JsValue> {
-        let theme = self.inner.borrow().core.theme_id.preset().to_json();
+        let theme = self.inner.borrow().core.theme.to_json();
         to_js_json(&theme)
     }
 
@@ -255,7 +257,7 @@ impl WebHost {
         };
 
         let params = Value::Object(plugin_host_params(
-            inner.core.theme_id.preset(),
+            inner.core.theme,
             HostLinkStateWire::Disconnected,
             current_user,
         ));
@@ -316,12 +318,26 @@ impl WebHost {
 
         match name.as_str() {
             "canopy.shell.setTheme" => {
-                if let Some(theme_id) = payload
+                let theme_id = payload
                     .get("name")
                     .and_then(Value::as_str)
-                    .and_then(|raw| raw.parse::<ThemeId>().ok())
-                {
-                    let theme_json = self.inner.borrow_mut().core.set_theme(theme_id).to_json();
+                    .and_then(|raw| raw.parse::<ThemeId>().ok());
+                let appearance = payload
+                    .get("appearance")
+                    .and_then(Value::as_str)
+                    .and_then(|raw| raw.parse::<ThemeAppearanceMode>().ok());
+                let radius = payload
+                    .get("radius")
+                    .and_then(Value::as_str)
+                    .and_then(|raw| raw.parse::<ThemeRadius>().ok());
+
+                if theme_id.is_some() || appearance.is_some() || radius.is_some() {
+                    let theme_json = self
+                        .inner
+                        .borrow_mut()
+                        .core
+                        .update_theme(theme_id, appearance, radius)
+                        .to_json();
 
                     self.emit_theme(&theme_json);
                     self.push_shell_state();
@@ -478,6 +494,21 @@ impl WebHost {
 
                 to_js_json(&HostAck { ok: true })
             }
+            HOST_CALL_SET_RAIL_HIDDEN => {
+                let hidden = parse_set_rail_hidden_payload(&payload).map_err(JsValue::from_str)?;
+
+                let changed = self
+                    .inner
+                    .borrow_mut()
+                    .core
+                    .set_rail_hidden(&surface_id, hidden);
+
+                if changed {
+                    self.push_shell_state();
+                }
+
+                to_js_json(&HostAck { ok: true })
+            }
             _ => Err(JsValue::from_str(&format!("Unsupported host call: {name}"))),
         }
     }
@@ -552,9 +583,11 @@ impl WebHost {
 impl WebHost {
     async fn boot_consent(&self) {
         let Some(txn) = url_query_param("txn").and_then(|raw| raw.parse::<Uuid>().ok()) else {
-            self.inner.borrow_mut().core.add_profile_error =
-                Some("Missing or invalid consent transaction".to_owned());
+            self.inner.borrow_mut().core.consent = Some(ConsentPrompt::error(
+                "Missing or invalid consent transaction",
+            ));
             self.push_shell_state();
+
             return;
         };
 
@@ -564,20 +597,19 @@ impl WebHost {
             Ok(response) => response.into_inner(),
             Err(err) if err.status().map(|status| status.as_u16()) == Some(401) => {
                 self.push_shell_state();
+
                 return;
             }
             Err(err) => {
-                self.inner.borrow_mut().core.add_profile_error =
-                    Some(format!("Consent error: {}", api_error_message(err)));
+                self.inner.borrow_mut().core.consent = Some(ConsentPrompt::error(format!(
+                    "Consent error: {}",
+                    api_error_message(err)
+                )));
                 self.push_shell_state();
+
                 return;
             }
         };
-
-        if let Some(redirect) = info.redirect_url {
-            self.emit_navigate(&redirect);
-            return;
-        }
 
         let client_label = if !info.client_name.is_empty() {
             info.client_name
@@ -588,8 +620,16 @@ impl WebHost {
         };
 
         self.inner.borrow_mut().core.consent = Some(ConsentPrompt {
-            client: client_label,
+            client: Some(client_label),
+            client_host: (!info.client_host.is_empty()).then_some(info.client_host),
+            redirect_host: (!info.redirect_host.is_empty()).then_some(info.redirect_host),
+            redirect_is_loopback: info.redirect_is_loopback,
+            tenant_slug: (!info.tenant_slug.is_empty()).then_some(info.tenant_slug),
+            user_display_name: (!info.user_display_name.is_empty())
+                .then_some(info.user_display_name),
+            user_email: (!info.user_email.is_empty()).then_some(info.user_email),
             scopes: info.scopes,
+            error: None,
         });
 
         self.push_shell_state();
@@ -603,7 +643,7 @@ impl WebHost {
             return;
         };
 
-        let client = match CanopyClient::connect_tenant_cookies(tenant, |api| {
+        let client = match CanopyClient::connect_tenant_cookies(tenant.clone(), |api| {
             Arc::new(InMemoryUserCache::new(
                 api,
                 InMemoryUserCacheConfig::default(),
@@ -651,13 +691,17 @@ impl WebHost {
             }
         };
 
+        let user_id = current_user.user_id;
+        let photo_client = client.clone();
         let surface_id = WebCore::next_surface_id(&name, meta.instance_id);
         let asset_base = client.plugin_asset_base_url(&meta.identity());
 
         let installed = self.inner.borrow_mut().core.install_root_surface(
             &name,
             client,
+            bootstrap.tenant_info.slug,
             current_user,
+            None,
             meta,
             surface_id,
             WebSurface {
@@ -669,6 +713,45 @@ impl WebHost {
 
         if installed {
             self.push_shell_state();
+
+            let inner = Rc::clone(&self.inner);
+            let profile_name = name.clone();
+
+            wasm_bindgen_futures::spawn_local(async move {
+                let Some(photo_url) = fetch_user_photo_data_url(&photo_client, user_id).await
+                else {
+                    return;
+                };
+
+                let expected_user_id = user_id.to_string();
+
+                let callback_state = {
+                    let mut guard = inner.borrow_mut();
+
+                    let updated = if let Some(session) = guard.core.sessions.get_mut(&profile_name)
+                        && let ProfileSessionState::Ready(connected) = &mut session.state
+                        && connected.current_user.id == expected_user_id
+                    {
+                        connected.current_user_photo_url = Some(photo_url);
+                        true
+                    } else {
+                        false
+                    };
+
+                    updated.then(|| {
+                        (
+                            guard.core.build_shell_state(),
+                            guard.callbacks.on_shell_state.clone(),
+                        )
+                    })
+                };
+
+                if let Some((state, callback)) = callback_state
+                    && let Ok(value) = to_js_json(&state)
+                {
+                    let _ = callback.call1(&JsValue::NULL, &value);
+                }
+            });
         }
     }
 
@@ -685,7 +768,7 @@ impl WebHost {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
+            .map(str::to_ascii_lowercase)
             .or_else(|| {
                 self.inner
                     .borrow()
@@ -700,7 +783,40 @@ impl WebHost {
             .parse::<ProfileName>()
             .map_err(|err| JsValue::from_str(&err.to_string()))?;
 
-        let api = {
+        let api = self.inner.borrow().api.clone();
+
+        let location = browser_window()?.location();
+        let pathname = location.pathname().unwrap_or_default();
+        let search = location.search().unwrap_or_default();
+
+        if pathname == "/oauth/consent" {
+            let txn = url_query_param("txn")
+                .and_then(|raw| raw.parse::<Uuid>().ok())
+                .ok_or_else(|| JsValue::from_str("Missing or invalid consent transaction"))?;
+
+            let request = api_types::ConsentLoginRequest {
+                tenant_slug: raw_slug,
+                txn,
+            };
+
+            let response = api
+                .login_oauth_consent(&request)
+                .await
+                .map_err(|err| JsValue::from_str(&api_error_message(err)))?;
+
+            self.emit_navigate(&response.authorization_url);
+
+            return Ok(());
+        }
+
+        let return_path = format!("{pathname}{search}");
+
+        let response = api
+            .login_tenant(Some(&return_path), &raw_slug)
+            .await
+            .map_err(|err| JsValue::from_str(&api_error_message(err)))?;
+
+        {
             let mut inner = self.inner.borrow_mut();
             let origin = inner.origin.clone();
 
@@ -716,21 +832,9 @@ impl WebHost {
 
                 inner.core.profile_order.push(name.clone());
             }
-
-            inner.api.clone()
-        };
+        }
 
         save_selected_profile(Some(&name));
-
-        let location = browser_window()?.location();
-        let pathname = location.pathname().unwrap_or_default();
-        let search = location.search().unwrap_or_default();
-        let return_path = format!("{pathname}{search}");
-
-        let response = api
-            .login_tenant(Some(&return_path), &raw_slug)
-            .await
-            .map_err(|err| JsValue::from_str(&api_error_message(err)))?;
 
         self.emit_navigate(&response.authorization_url);
 

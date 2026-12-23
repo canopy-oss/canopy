@@ -31,12 +31,13 @@ nsh-platform-windows.workspace = true
 async-trait = "0.1"
 block2 = "0.6"
 canopy-client = { path = "../canopy-client", features = ["keyring"] }
+dispatch2 = "0.3"
 nsh-platform-ios.workspace = true
 objc2 = "0.6.5"
 objc2-authentication-services = { version = "0.3.2", features = ["ASWebAuthenticationSession"] }
 objc2-core-foundation = "0.3.2"
-objc2-foundation = { version = "0.3.2", features = ["NSError", "NSString", "NSURL"] }
-objc2-ui-kit = { version = "0.3.2", features = ["UIView"] }
+objc2-foundation = { version = "0.3.2", features = ["NSError", "NSObject", "NSSet", "NSString", "NSURL"] }
+objc2-ui-kit = { version = "0.3.2", features = ["UIApplication", "UIResponder", "UIScene", "UIView", "UIWindow", "UIWindowScene"] }
 url = "2"
 
 [target.'cfg(target_os = "android")'.dependencies]

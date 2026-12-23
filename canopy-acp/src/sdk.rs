@@ -227,16 +227,52 @@ impl AcpClient for AcpSdkClient {
         mcp_servers: Vec<McpServer>,
     ) -> Result<SessionId, AcpClientError> {
         let peer = self.peer(endpoint)?;
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
 
         Client
             .v1()
             .connect_with(peer, async move |cx: ConnectionTo<Agent>| {
                 initialize(&cx).await?;
 
-                let request = NewSessionRequest::new(PathBuf::from("/")).mcp_servers(mcp_servers);
+                let request = NewSessionRequest::new(cwd).mcp_servers(mcp_servers);
                 let response = cx.send_request(request).block_task().await?;
 
                 Ok(response.session_id)
+            })
+            .await
+            .map_err(AcpClientError::from)
+    }
+
+    async fn new_session_and_prompt(
+        &self,
+        endpoint: &AcpEndpoint,
+        mcp_servers: Vec<McpServer>,
+        prompt: Vec<ContentBlock>,
+    ) -> Result<SessionId, AcpClientError> {
+        let peer = self.peer(endpoint)?;
+        let permission_policy = self.config.permission_policy;
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+
+        Client
+            .v1()
+            .on_receive_request(
+                async move |request: RequestPermissionRequest, responder, _cx| {
+                    responder.respond(permission_policy.respond(&request))
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .connect_with(peer, async move |cx: ConnectionTo<Agent>| {
+                initialize(&cx).await?;
+
+                let new_request = NewSessionRequest::new(cwd).mcp_servers(mcp_servers);
+                let response = cx.send_request(new_request).block_task().await?;
+                let session_id = response.session_id;
+
+                let prompt_request = PromptRequest::new(session_id.clone(), prompt);
+
+                cx.send_request(prompt_request).block_task().await?;
+
+                Ok(session_id)
             })
             .await
             .map_err(AcpClientError::from)
@@ -252,6 +288,7 @@ impl AcpClient for AcpSdkClient {
         let peer = self.peer(endpoint)?;
         let session_id = session_id.clone();
         let permission_policy = self.config.permission_policy;
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
 
         Client
             .v1()
@@ -264,7 +301,7 @@ impl AcpClient for AcpSdkClient {
             .connect_with(peer, async move |cx: ConnectionTo<Agent>| {
                 initialize(&cx).await?;
 
-                let load = LoadSessionRequest::new(session_id.clone(), PathBuf::from("/"))
+                let load = LoadSessionRequest::new(session_id.clone(), cwd)
                     .mcp_servers(mcp_servers);
 
                 cx.send_request(load).block_task().await?;

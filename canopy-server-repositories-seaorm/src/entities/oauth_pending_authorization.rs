@@ -14,9 +14,9 @@ pub struct Model {
     pub resource: String,
     pub scopes: Json,
     pub browser_binding_hash: String,
+    pub requested_tenant_slug: Option<String>,
     pub reviewed_tenant_id: Option<Uuid>,
     pub reviewed_user_id: Option<Uuid>,
-    pub reviewed_session_id: Option<Uuid>,
     pub created_at: DateTimeUtc,
     pub expires_at: DateTimeUtc,
 }

@@ -31,12 +31,12 @@ nsh-base = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a
 nsh-bundler = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["bundle"] }
 nsh-engine = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
 nsh-js = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false }
-nsh-platform-tui = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "run-app"] }
-nsh-platform-macos = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
-nsh-platform-linux = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
-nsh-platform-windows = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
-nsh-platform-ios = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
-nsh-platform-android = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
+nsh-platform-tui = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "run-app", "svg"] }
+nsh-platform-macos = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-linux = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-windows = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-ios = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-android = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
 nsh-longbridge = { git = "https://github.com/longbridge/nsh-longbridge.git", rev = "97b47b5eeec9c376f2b7124936c2c30d3cc256b8" }
 
 [patch.crates-io]

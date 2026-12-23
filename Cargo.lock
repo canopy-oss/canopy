@@ -1350,6 +1350,7 @@ dependencies = [
  "canopy-client",
  "canopy-host-nsh",
  "dirs",
+ "dispatch2",
  "jni 0.21.1",
  "ndk-context",
  "nsh-base",
@@ -1452,6 +1453,7 @@ name = "canopy-host-nsh"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "canopy-client",
  "canopy-plugin",
  "canopy-protocol",

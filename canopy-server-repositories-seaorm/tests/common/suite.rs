@@ -364,10 +364,13 @@ pub async fn pending_login_create_and_consume_once(db: &Db) {
         max_age_seconds: None,
         created_at: now - Duration::minutes(10),
         return_path: "/".into(),
+        oauth_transaction_id: None,
         expires_at: now - Duration::minutes(5),
     };
 
     repo.create(tenant, expired.clone()).await.unwrap();
+
+    let oauth_txn = Uuid::new_v4();
 
     let active = PendingLogin {
         tenant_id: tenant,
@@ -381,6 +384,7 @@ pub async fn pending_login_create_and_consume_once(db: &Db) {
         max_age_seconds: Some(60),
         created_at: now,
         return_path: "/workspace".into(),
+        oauth_transaction_id: Some(oauth_txn),
         expires_at: now + Duration::minutes(5),
     };
 
@@ -416,7 +420,19 @@ pub async fn pending_login_create_and_consume_once(db: &Db) {
 
     assert_eq!(consumed.nonce, active.nonce);
     assert_eq!(consumed.max_age_seconds, Some(60));
+    assert_eq!(consumed.oauth_transaction_id, Some(oauth_txn));
     assert!(repo.consume(tenant, &active.state).await.unwrap().is_none());
+
+    let stale = PendingLogin {
+        state: format!("stale-{}", Uuid::new_v4()),
+        expires_at: now - Duration::seconds(1),
+        ..expired
+    };
+
+    repo.create(tenant, stale.clone()).await.unwrap();
+
+    assert_eq!(repo.delete_expired(Utc::now()).await.unwrap(), 1);
+    assert!(repo.consume(tenant, &stale.state).await.unwrap().is_none());
 }
 
 pub async fn plugin_instances_cascade_and_transactions(db: &Db) {
@@ -1488,7 +1504,6 @@ pub async fn oauth_repository_contract(db: &Db) {
         .unwrap();
 
     let now = Utc::now();
-    let session_id = Uuid::new_v4();
     let pending_id = Uuid::new_v4();
 
     let pending = PendingOAuthAuthorization {
@@ -1502,9 +1517,9 @@ pub async fn oauth_repository_contract(db: &Db) {
         resource: "https://canopy.example/mcp".into(),
         scopes: vec!["mcp:access".into()],
         browser_binding_hash: "binding-hash".into(),
+        requested_tenant_slug: None,
         reviewed_tenant_id: None,
         reviewed_user_id: None,
-        reviewed_session_id: None,
         created_at: now,
         expires_at: now + Duration::minutes(10),
     };
@@ -1513,7 +1528,19 @@ pub async fn oauth_repository_contract(db: &Db) {
 
     assert!(
         oauth
-            .bind_pending_authorization_account(pending_id, tenant.id, user.id, session_id)
+            .bind_pending_authorization_account(pending_id, tenant.id, user.id)
+            .await
+            .unwrap()
+    );
+
+    // Binding is write-once: a second bind attempt cannot overwrite the account.
+    assert!(
+        !oauth
+            .bind_pending_authorization_account(
+                pending_id,
+                TenantId::from(Uuid::new_v4()),
+                UserId::from(Uuid::new_v4()),
+            )
             .await
             .unwrap()
     );
@@ -1526,7 +1553,6 @@ pub async fn oauth_repository_contract(db: &Db) {
 
     assert_eq!(bound.reviewed_tenant_id, Some(tenant.id));
     assert_eq!(bound.reviewed_user_id, Some(user.id));
-    assert_eq!(bound.reviewed_session_id, Some(session_id));
 
     assert!(
         oauth
