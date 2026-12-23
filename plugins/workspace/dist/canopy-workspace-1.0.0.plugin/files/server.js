@@ -379,43 +379,65 @@ var AllowedWorkspacePlugin = class {
 	name;
 	version;
 	label;
+	icon;
 	config;
 };
 __decorate([field("Plugin identifier (namespace/name)"), __decorateMetadata("design:type", String)], AllowedWorkspacePlugin.prototype, "name", void 0);
 __decorate([field("Plugin version"), __decorateMetadata("design:type", String)], AllowedWorkspacePlugin.prototype, "version", void 0);
 __decorate([optional("Human-readable label"), __decorateMetadata("design:type", String)], AllowedWorkspacePlugin.prototype, "label", void 0);
+__decorate([optional("nsh-longbridge icon name for this plugin"), __decorateMetadata("design:type", String)], AllowedWorkspacePlugin.prototype, "icon", void 0);
 __decorate([optional("Default configuration passed when creating this child plugin"), __decorateMetadata("design:type", typeof Record === "undefined" ? Object : Record)], AllowedWorkspacePlugin.prototype, "config", void 0);
 var InitialWorkspacePlugin = class {
 	name;
 	version;
 	title;
+	icon;
 	pinned;
 	config;
 };
 __decorate([field("Plugin identifier (namespace/name)"), __decorateMetadata("design:type", String)], InitialWorkspacePlugin.prototype, "name", void 0);
 __decorate([field("Plugin version"), __decorateMetadata("design:type", String)], InitialWorkspacePlugin.prototype, "version", void 0);
 __decorate([field("Initial display title"), __decorateMetadata("design:type", String)], InitialWorkspacePlugin.prototype, "title", void 0);
+__decorate([optional("nsh-longbridge icon name for this plugin"), __decorateMetadata("design:type", String)], InitialWorkspacePlugin.prototype, "icon", void 0);
 __decorate([optional("Whether this initial entry is pinned and cannot be deleted"), __decorateMetadata("design:type", Boolean)], InitialWorkspacePlugin.prototype, "pinned", void 0);
 __decorate([optional("Configuration passed when creating this initial child plugin"), __decorateMetadata("design:type", typeof Record === "undefined" ? Object : Record)], InitialWorkspacePlugin.prototype, "config", void 0);
 var WorkspaceConfig = class {
-	layout;
 	initial_plugins;
 	plugins;
 };
-__decorate([optional("Container layout style", { enum: ["sidebar", "tabs"] }), __decorateMetadata("design:type", Object)], WorkspaceConfig.prototype, "layout", void 0);
 __decorate([optional("Child plugins created automatically when this workspace is first opened", { items: InitialWorkspacePlugin }), __decorateMetadata("design:type", Array)], WorkspaceConfig.prototype, "initial_plugins", void 0);
 __decorate([optional("Plugin types allowed in this workspace", { items: AllowedWorkspacePlugin }), __decorateMetadata("design:type", Array)], WorkspaceConfig.prototype, "plugins", void 0);
 var WorkspaceEvents = class {
 	"workspace.entry_created";
 	"workspace.entry_deleted";
+	"workspace.folder_created";
+	"workspace.folder_deleted";
 };
 __decorate([event("Emitted when a new child plugin instance is created"), __decorateMetadata("design:type", Object)], WorkspaceEvents.prototype, "workspace.entry_created", void 0);
 __decorate([event("Emitted when a child plugin instance is deleted"), __decorateMetadata("design:type", Object)], WorkspaceEvents.prototype, "workspace.entry_deleted", void 0);
+__decorate([event("Emitted when a folder is created"), __decorateMetadata("design:type", Object)], WorkspaceEvents.prototype, "workspace.folder_created", void 0);
+__decorate([event("Emitted when a folder is deleted"), __decorateMetadata("design:type", Object)], WorkspaceEvents.prototype, "workspace.folder_deleted", void 0);
 const MAX_WORKSPACES = 100;
-function toEntry(instance) {
+const FOLDERS_COLLECTION = "folders";
+function newFolderId() {
+	return `${String(Date.now()).padStart(16, "0")}-${Math.random().toString(36).slice(2, 10)}`;
+}
+function toFolder(obj) {
 	return {
-		name: typeof instance.metadata?.title === "string" && instance.metadata.title.length > 0 ? instance.metadata.title : instance.plugin.name,
+		id: obj.value.id,
+		name: obj.value.name,
+		created_at: obj.createdAt
+	};
+}
+function toEntry(instance) {
+	const title = typeof instance.metadata?.title === "string" && instance.metadata.title.length > 0 ? instance.metadata.title : instance.plugin.name;
+	const icon = typeof instance.metadata?.icon === "string" && instance.metadata.icon.length > 0 ? instance.metadata.icon : void 0;
+	const folderId = typeof instance.metadata?.folder_id === "string" && instance.metadata.folder_id.length > 0 ? instance.metadata.folder_id : void 0;
+	return {
+		name: title,
 		pinned: instance.metadata?.pinned === true,
+		...icon ? { icon } : {},
+		...folderId ? { folder_id: folderId } : {},
 		plugin: {
 			instance_id: instance.id,
 			name: instance.plugin.name,
@@ -425,11 +447,64 @@ function toEntry(instance) {
 	};
 }
 let WorkspaceService = class WorkspaceService extends CanopyPlugin {
-	async workspace_layout() {
-		return this.config?.layout === "tabs" ? "tabs" : "sidebar";
-	}
 	async allowed_workspace_plugins() {
-		return Array.isArray(this.config?.plugins) ? this.config.plugins : [];
+		const allowed = Array.isArray(this.config?.plugins) ? this.config.plugins : [];
+		return Promise.all(allowed.map(async (plugin) => {
+			let manifest = null;
+			try {
+				manifest = await this.runtime.describePlugin(plugin.name, plugin.version);
+			} catch {
+				manifest = null;
+			}
+			return {
+				name: plugin.name,
+				version: plugin.version,
+				...plugin.label ? { label: plugin.label } : {},
+				...plugin.icon ? { icon: plugin.icon } : {},
+				...plugin.config ? { config: plugin.config } : {},
+				description: manifest?.description ?? null,
+				config_schema: manifest?.config_schema ?? null
+			};
+		}));
+	}
+	async list_folders() {
+		return (await this.runtime.queryObjects({
+			collectionKey: FOLDERS_COLLECTION,
+			limit: MAX_WORKSPACES,
+			direction: "asc"
+		})).objects.map(toFolder);
+	}
+	async create_folder(name) {
+		const trimmed = name.trim();
+		if (trimmed.length === 0 || trimmed.length > 80) throw CanopyError.invalidArgument("invalid folder name");
+		const id = newFolderId();
+		const folder = toFolder(await this.runtime.putObject({
+			key: {
+				collectionKey: FOLDERS_COLLECTION,
+				rangeKey: id
+			},
+			value: {
+				id,
+				name: trimmed
+			}
+		}));
+		this.emitEvent("workspace.folder_created", folder);
+		return folder;
+	}
+	async delete_folder(id) {
+		if (!id) throw CanopyError.invalidArgument("invalid folder id");
+		const existing = await this.runtime.getObject({
+			collectionKey: FOLDERS_COLLECTION,
+			rangeKey: id
+		});
+		if (!existing) return null;
+		await this.runtime.deleteObject({
+			collectionKey: FOLDERS_COLLECTION,
+			rangeKey: id
+		});
+		const folder = toFolder(existing);
+		this.emitEvent("workspace.folder_deleted", folder);
+		return folder;
 	}
 	async list_workspaces() {
 		const page = await this.runtime.listChildren({ limit: MAX_WORKSPACES });
@@ -444,7 +519,8 @@ let WorkspaceService = class WorkspaceService extends CanopyPlugin {
 					config: initial.config ?? {},
 					metadata: {
 						title: initial.title,
-						pinned: initial.pinned === true
+						pinned: initial.pinned === true,
+						...initial.icon ? { icon: initial.icon } : {}
 					}
 				}));
 				this.emitEvent("workspace.entry_created", entry);
@@ -454,23 +530,37 @@ let WorkspaceService = class WorkspaceService extends CanopyPlugin {
 		}
 		return page.children.map(toEntry);
 	}
-	async create(name, plugin_name, plugin_version, template_label) {
+	async create(name, plugin_name, plugin_version, template_label, folder_id, user_config, access) {
 		const trimmed = name.trim();
 		if (trimmed.length === 0 || trimmed.length > 100) throw CanopyError.invalidArgument("invalid workspace entry name");
 		const allowedPlugins = Array.isArray(this.config?.plugins) ? this.config.plugins : [];
 		const matched = allowedPlugins.find((plugin) => plugin.name === plugin_name && plugin.version === plugin_version && (template_label === void 0 || plugin.label === template_label)) ?? allowedPlugins.find((plugin) => plugin.name === plugin_name && plugin.version === plugin_version);
 		if (!matched) throw CanopyError.permissionDenied("plugin is not allowed in this workspace");
-		const entry = toEntry(await this.runtime.createInstance({
+		const mergedConfig = {
+			...user_config ?? {},
+			...matched.config ?? {}
+		};
+		let resolvedAccess = access ?? { type: "inherited" };
+		if (resolvedAccess.type === "membership") resolvedAccess = {
+			type: "membership",
+			users: Array.from(/* @__PURE__ */ new Set([...resolvedAccess.users ?? [], this.userId])),
+			...resolvedAccess.groups ? { groups: resolvedAccess.groups } : {}
+		};
+		const created = await this.runtime.createInstance({
 			plugin: {
 				name: plugin_name,
 				version: plugin_version
 			},
-			config: matched.config ?? {},
+			config: mergedConfig,
 			metadata: {
 				title: trimmed,
-				pinned: false
+				pinned: false,
+				...matched.icon ? { icon: matched.icon } : {},
+				...folder_id ? { folder_id } : {}
 			}
-		}));
+		});
+		if (resolvedAccess.type !== "inherited") await this.runtime.updateChildAccessPolicy(created.id, resolvedAccess);
+		const entry = toEntry(created);
 		this.emitEvent("workspace.entry_created", entry);
 		return entry;
 	}
@@ -485,17 +575,31 @@ let WorkspaceService = class WorkspaceService extends CanopyPlugin {
 	}
 };
 __decorate([
-	rpc("Get the configured layout mode for this workspace (sidebar or tabs)"),
-	__decorateMetadata("design:type", Function),
-	__decorateMetadata("design:paramtypes", []),
-	__decorateMetadata("design:returntype", Promise)
-], WorkspaceService.prototype, "workspace_layout", null);
-__decorate([
-	rpc("List plugin types allowed in this workspace"),
+	rpc("List plugin types allowed in this workspace with their config schemas"),
 	__decorateMetadata("design:type", Function),
 	__decorateMetadata("design:paramtypes", []),
 	__decorateMetadata("design:returntype", Promise)
 ], WorkspaceService.prototype, "allowed_workspace_plugins", null);
+__decorate([
+	rpc("List folders used to group spaces in this workspace"),
+	__decorateMetadata("design:type", Function),
+	__decorateMetadata("design:paramtypes", []),
+	__decorateMetadata("design:returntype", Promise)
+], WorkspaceService.prototype, "list_folders", null);
+__decorate([
+	rpc("Create a new collapsible folder in this workspace"),
+	__decorateParam(0, param("Folder display name")),
+	__decorateMetadata("design:type", Function),
+	__decorateMetadata("design:paramtypes", [String]),
+	__decorateMetadata("design:returntype", Promise)
+], WorkspaceService.prototype, "create_folder", null);
+__decorate([
+	rpc("Delete a folder; spaces inside it remain ungrouped"),
+	__decorateParam(0, param("Folder ID")),
+	__decorateMetadata("design:type", Function),
+	__decorateMetadata("design:paramtypes", [String]),
+	__decorateMetadata("design:returntype", Promise)
+], WorkspaceService.prototype, "delete_folder", null);
 __decorate([
 	rpc("List child plugin instances in this workspace"),
 	__decorateMetadata("design:type", Function),
@@ -508,12 +612,18 @@ __decorate([
 	__decorateParam(1, param("Plugin name")),
 	__decorateParam(2, param("Plugin version")),
 	__decorateParam(3, param("Optional template label when multiple templates share a plugin identity", { optional: true })),
+	__decorateParam(4, param("Optional folder ID to place the new space inside", { optional: true })),
+	__decorateParam(5, param("Optional user-supplied configuration fields for the child plugin", { optional: true })),
+	__decorateParam(6, param("Optional access policy for the child plugin instance", { optional: true })),
 	__decorateMetadata("design:type", Function),
 	__decorateMetadata("design:paramtypes", [
 		String,
 		String,
 		String,
-		String
+		String,
+		String,
+		typeof Record === "undefined" ? Object : Record,
+		Object
 	]),
 	__decorateMetadata("design:returntype", Promise)
 ], WorkspaceService.prototype, "create", null);
@@ -524,7 +634,7 @@ __decorate([
 	__decorateMetadata("design:paramtypes", [String]),
 	__decorateMetadata("design:returntype", Promise)
 ], WorkspaceService.prototype, "delete", null);
-WorkspaceService = __decorate([service("Workspace container managing child plugin instances in a sidebar or tab bar", {
+WorkspaceService = __decorate([service("Workspace sidebar navigator managing grouped child plugin spaces", {
 	config: WorkspaceConfig,
 	events: WorkspaceEvents
 })], WorkspaceService);

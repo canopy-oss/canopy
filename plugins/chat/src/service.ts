@@ -2,9 +2,13 @@ import {
   CanopyError,
   CanopyPlugin,
   event,
+  field,
+  optional,
   param,
   rpc,
   service,
+  type JsonSchema,
+  type PluginInstanceRecord,
   type StoredObject,
   type UserKind,
 } from "@canopy/plugin-sdk/server";
@@ -54,6 +58,51 @@ export interface ThreadAgentPromptEvent {
   body: string;
 }
 
+export class AllowedTabPlugin {
+  @field("Plugin identifier (namespace/name)")
+  name!: string;
+
+  @field("Plugin version")
+  version!: string;
+
+  @optional("Human-readable label")
+  label?: string;
+
+  @optional("nsh-longbridge icon name for this tab")
+  icon?: string;
+
+  @optional("Default configuration passed when creating this child tab plugin")
+  config?: Record<string, unknown>;
+}
+
+export class ChatConfig {
+  @optional("Plugin types allowed as extra tabs inside this chat channel", {
+    items: AllowedTabPlugin,
+  })
+  tab_plugins?: AllowedTabPlugin[];
+}
+
+export interface AllowedTabDescriptor {
+  name: string;
+  version: string;
+  label?: string;
+  icon?: string;
+  config?: Record<string, unknown>;
+  description?: string | null;
+  config_schema?: JsonSchema | null;
+}
+
+export interface ChatTab {
+  name: string;
+  icon?: string;
+  plugin: {
+    instance_id: string;
+    name: string;
+    version: string;
+  };
+  created_at: string;
+}
+
 export class ChatEvents {
   @event("Emitted when a top-level chat message is posted")
   "chat.message_created"!: ChatMessage;
@@ -78,6 +127,12 @@ export class ChatEvents {
 
   @event("Emitted when an agent updates its progress status on a thread")
   "chat.agent_status_updated"!: AgentStatus;
+
+  @event("Emitted when a child plugin tab is added to this chat channel")
+  "chat.tab_created"!: ChatTab;
+
+  @event("Emitted when a child plugin tab is removed from this chat channel")
+  "chat.tab_deleted"!: ChatTab;
 }
 
 interface StoredMessage {
@@ -216,10 +271,141 @@ function toAgentStatus(obj: StoredObject<StoredAgentStatus>): AgentStatus {
   };
 }
 
-@service("Single-channel chat plugin with Markdown, threads, reactions, and @mention agent sessions", {
+function toTab(instance: PluginInstanceRecord): ChatTab {
+  const title =
+    typeof instance.metadata?.title === "string" && instance.metadata.title.length > 0
+      ? instance.metadata.title
+      : instance.plugin.name;
+  const icon =
+    typeof instance.metadata?.icon === "string" && instance.metadata.icon.length > 0
+      ? instance.metadata.icon
+      : undefined;
+
+  return {
+    name: title,
+    ...(icon ? { icon } : {}),
+    plugin: {
+      instance_id: instance.id,
+      name: instance.plugin.name,
+      version: instance.plugin.version,
+    },
+    created_at: instance.createdAt,
+  };
+}
+
+@service("Channel chat plugin with Markdown, threads, reactions, @mention agent sessions, and child tabs", {
+  config: ChatConfig,
   events: ChatEvents,
 })
-export default class ChatService extends CanopyPlugin<{ events: ChatEvents }> {
+export default class ChatService extends CanopyPlugin<{
+  config: ChatConfig;
+  events: ChatEvents;
+}> {
+  @rpc("List plugin types allowed as tabs inside this chat channel with their config schemas")
+  async allowed_tab_plugins(): Promise<AllowedTabDescriptor[]> {
+    const allowed = Array.isArray(this.config?.tab_plugins) ? this.config.tab_plugins : [];
+
+    return Promise.all(
+      allowed.map(async (plugin) => {
+        let manifest = null;
+
+        try {
+          manifest = await this.runtime.describePlugin(plugin.name, plugin.version);
+        } catch {
+          manifest = null;
+        }
+
+        return {
+          name: plugin.name,
+          version: plugin.version,
+          ...(plugin.label ? { label: plugin.label } : {}),
+          ...(plugin.icon ? { icon: plugin.icon } : {}),
+          ...(plugin.config ? { config: plugin.config } : {}),
+          description: manifest?.description ?? null,
+          config_schema: manifest?.config_schema ?? null,
+        };
+      }),
+    );
+  }
+
+  @rpc("List child plugin tabs mounted in this chat channel")
+  async list_tabs(): Promise<ChatTab[]> {
+    const page = await this.runtime.listChildren({ limit: 50 });
+
+    return page.children.map(toTab);
+  }
+
+  @rpc("Add a new child plugin tab to this chat channel")
+  async create_tab(
+    @param("Display title for the tab") name: string,
+    @param("Plugin name") plugin_name: string,
+    @param("Plugin version") plugin_version: string,
+    @param("Optional template label when multiple templates share a plugin identity", {
+      optional: true,
+    })
+    template_label?: string,
+    @param("Optional user-supplied configuration fields for the child tab plugin", { optional: true })
+    user_config?: Record<string, unknown>,
+  ): Promise<ChatTab> {
+    const trimmed = name.trim();
+
+    if (trimmed.length === 0 || trimmed.length > 100) {
+      throw CanopyError.invalidArgument("invalid tab name");
+    }
+
+    const allowed = Array.isArray(this.config?.tab_plugins) ? this.config.tab_plugins : [];
+    const matched =
+      allowed.find(
+        (plugin) =>
+          plugin.name === plugin_name &&
+          plugin.version === plugin_version &&
+          (template_label === undefined || plugin.label === template_label),
+      ) ??
+      allowed.find(
+        (plugin) => plugin.name === plugin_name && plugin.version === plugin_version,
+      );
+
+    if (!matched) {
+      throw CanopyError.permissionDenied("plugin is not allowed as a tab in this chat");
+    }
+
+    const mergedConfig: Record<string, unknown> = {
+      ...(user_config ?? {}),
+      ...(matched.config ?? {}),
+    };
+
+    const created = await this.runtime.createInstance({
+      plugin: { name: plugin_name, version: plugin_version },
+      config: mergedConfig,
+      metadata: {
+        title: trimmed,
+        ...(matched.icon ? { icon: matched.icon } : {}),
+      },
+    });
+
+    const tab = toTab(created);
+    this.emitEvent("chat.tab_created", tab);
+
+    return tab;
+  }
+
+  @rpc("Remove a child plugin tab from this chat channel")
+  async delete_tab(@param("Child plugin instance ID") instance_id: string): Promise<ChatTab | null> {
+    if (!instance_id) {
+      throw CanopyError.invalidArgument("invalid tab id");
+    }
+
+    const deleted = await this.runtime.deleteChildInstance(instance_id);
+
+    if (!deleted) {
+      return null;
+    }
+
+    const tab = toTab(deleted);
+    this.emitEvent("chat.tab_deleted", tab);
+
+    return tab;
+  }
   @rpc("List top-level messages in chronological order, with cursor pagination for older history")
   async list_messages(
     @param("Maximum number of messages to return (1-100)", {

@@ -1,14 +1,136 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::OnceLock};
 
 use axum::{
     Router,
-    http::{HeaderValue, header},
+    http::{HeaderValue, StatusCode, header},
+    response::IntoResponse,
+    routing::get,
 };
 use tower::ServiceBuilder;
 use tower_http::{
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
 };
+
+static EMBEDDED_INDEX_HTML: &[u8] = include_bytes!("../../canopy-app-web/index.html");
+static EMBEDDED_NSH_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nsh.js"));
+static EMBEDDED_NSH_WASM_ZST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nsh.wasm.zst"));
+static EMBEDDED_BRIDGE_JS: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/canopy_app_web_bridge.js"));
+static EMBEDDED_BRIDGE_WASM_ZST: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/canopy_app_web_bridge_bg.wasm.zst"));
+
+fn embedded_nsh_wasm() -> &'static [u8] {
+    static DECOMPRESSED: OnceLock<Vec<u8>> = OnceLock::new();
+
+    DECOMPRESSED
+        .get_or_init(|| {
+            zstd::stream::decode_all(EMBEDDED_NSH_WASM_ZST)
+                .expect("decompress embedded nsh.wasm")
+        })
+        .as_slice()
+}
+
+fn embedded_bridge_wasm() -> &'static [u8] {
+    static DECOMPRESSED: OnceLock<Vec<u8>> = OnceLock::new();
+
+    DECOMPRESSED
+        .get_or_init(|| {
+            zstd::stream::decode_all(EMBEDDED_BRIDGE_WASM_ZST)
+                .expect("decompress embedded canopy_app_web_bridge_bg.wasm")
+        })
+        .as_slice()
+}
+
+/// Builds the Axum router serving embedded web shell and NSH runtime assets.
+pub(crate) fn embedded_router() -> Router {
+    Router::new()
+        .route(
+            "/",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    EMBEDDED_INDEX_HTML,
+                )
+            }),
+        )
+        .route(
+            "/oauth/consent",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-store"),
+                        (header::REFERRER_POLICY, "no-referrer"),
+                    ],
+                    EMBEDDED_INDEX_HTML,
+                )
+            }),
+        )
+        .route(
+            "/nsh-web/shell.js",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    canopy_host_nsh::SHELL_JS.as_bytes(),
+                )
+            }),
+        )
+        .route(
+            "/nsh-web/nsh.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+                    EMBEDDED_NSH_JS,
+                )
+            }),
+        )
+        .route(
+            "/nsh-web/nsh.wasm",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/wasm")],
+                    embedded_nsh_wasm(),
+                )
+            }),
+        )
+        .route(
+            "/nsh-web/canopy_app_web_bridge.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+                    EMBEDDED_BRIDGE_JS,
+                )
+            }),
+        )
+        .route(
+            "/nsh-web/canopy_app_web_bridge_bg.wasm",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/wasm")],
+                    embedded_bridge_wasm(),
+                )
+            }),
+        )
+        .route(
+            "/nsh-web/{*rest}",
+            get(|| async { StatusCode::NOT_FOUND.into_response() }),
+        )
+        .layer(SetResponseHeaderLayer::appending(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("frame-ancestors 'none'"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+}
 
 /// Builds the Axum router serving static web shell assets from `web_dir`.
 pub(crate) fn router(web_dir: impl Into<PathBuf>) -> Router {
@@ -136,5 +258,28 @@ mod tests {
             .unwrap();
 
         assert_eq!(nsh_res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn embedded_router_serves_shell_and_wasm_assets() {
+        let app = embedded_router();
+
+        for path in [
+            "/",
+            "/oauth/consent",
+            "/nsh-web/shell.js",
+            "/nsh-web/nsh.js",
+            "/nsh-web/nsh.wasm",
+            "/nsh-web/canopy_app_web_bridge.js",
+            "/nsh-web/canopy_app_web_bridge_bg.wasm",
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+
+            assert_eq!(res.status(), StatusCode::OK, "expected 200 for {path}");
+        }
     }
 }

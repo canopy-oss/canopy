@@ -1,6 +1,7 @@
 //! QuickJS-backed [`PluginExecutor`] adapter for executing JavaScript server plugin modules.
 
 use std::{
+    num::NonZeroUsize,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -15,9 +16,10 @@ use canopy_protocol::{
     rpc::{PluginStatus, RpcCode},
 };
 use canopy_services::rpc::{
-    CanopyPluginRuntime, EmittedPluginEvent, InvocationOutput, PluginData, PluginExecutor,
-    PluginExecutorError, PluginInvocation,
+    CanopyPluginRuntime, EmittedPluginEvent, InvocationOutput, PluginData, PluginDescriber,
+    PluginExecutor, PluginExecutorError, PluginInvocation,
 };
+use moka::future::Cache as MokaCache;
 use rquickjs::{
     AsyncContext, AsyncRuntime, CatchResultExt, CaughtError, Ctx, Function, Module, Object,
     Promise, Value, function::This, module::Evaluated,
@@ -33,8 +35,9 @@ const DEFAULT_INVOCATION_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_MAX_MODULE_BYTES: u64 = 16 * 1024 * 1024;
 const DEFAULT_MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_MAX_STACK_BYTES: usize = 1024 * 1024;
+const DEFAULT_MANIFEST_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
-/// Execution limits for [`QuickJsPluginExecutor`].
+/// Execution limits and manifest cache settings for [`QuickJsPluginExecutor`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuickJsExecutorConfig {
@@ -43,6 +46,7 @@ pub struct QuickJsExecutorConfig {
     pub max_module_bytes: u64,
     pub max_memory_bytes: usize,
     pub max_stack_bytes: usize,
+    pub manifest_cache_capacity: Option<NonZeroUsize>,
 }
 
 impl Default for QuickJsExecutorConfig {
@@ -52,19 +56,29 @@ impl Default for QuickJsExecutorConfig {
             max_module_bytes: DEFAULT_MAX_MODULE_BYTES,
             max_memory_bytes: DEFAULT_MAX_MEMORY_BYTES,
             max_stack_bytes: DEFAULT_MAX_STACK_BYTES,
+            manifest_cache_capacity: Some(DEFAULT_MANIFEST_CACHE_CAPACITY),
         }
     }
 }
 
-/// QuickJS-backed [`PluginExecutor`] for executing JavaScript server plugin modules.
+/// QuickJS-backed [`PluginExecutor`] and [`PluginDescriber`] for JavaScript server plugin modules.
 pub struct QuickJsPluginExecutor {
     data: Arc<dyn PluginCache>,
+    manifests: Option<MokaCache<PluginIdentity, PluginData<Arc<PluginApiManifest>>>>,
     config: QuickJsExecutorConfig,
 }
 
 impl QuickJsPluginExecutor {
     pub fn new(data: Arc<dyn PluginCache>, config: QuickJsExecutorConfig) -> Self {
-        Self { data, config }
+        let manifests = config
+            .manifest_cache_capacity
+            .map(|capacity| MokaCache::new(capacity.get() as u64));
+
+        Self {
+            data,
+            manifests,
+            config,
+        }
     }
 
     async fn load_module(&self, identity: &PluginIdentity) -> Result<String, QuickJsExecutorError> {
@@ -474,14 +488,37 @@ fn extract_plugin_status<'js>(
 }
 
 #[async_trait]
-impl PluginExecutor for QuickJsPluginExecutor {
+impl PluginDescriber for QuickJsPluginExecutor {
     async fn describe(
         &self,
         identity: &PluginIdentity,
-    ) -> Result<PluginData<PluginApiManifest>, PluginExecutorError> {
-        self.describe_module(identity).await.map_err(Into::into)
-    }
+    ) -> Result<PluginData<Arc<PluginApiManifest>>, PluginExecutorError> {
+        let Some(manifests) = &self.manifests else {
+            let data = self.describe_module(identity).await?;
 
+            return Ok(PluginData::new(Arc::new(data.value), data.raw_bytes));
+        };
+
+        manifests
+            .try_get_with(identity.clone(), async {
+                let data = self.describe_module(identity).await?;
+
+                Ok::<_, QuickJsExecutorError>(PluginData::new(
+                    Arc::new(data.value),
+                    data.raw_bytes,
+                ))
+            })
+            .await
+            .map_err(|error| {
+                Arc::try_unwrap(error)
+                    .unwrap_or_else(|shared| QuickJsExecutorError::clone_shared(&shared))
+                    .into()
+            })
+    }
+}
+
+#[async_trait]
+impl PluginExecutor for QuickJsPluginExecutor {
     async fn invoke(
         &self,
         invocation: PluginInvocation,
@@ -507,7 +544,8 @@ mod tests {
         users::UserId,
     };
     use canopy_services::rpc::{
-        MockCanopyPluginRuntime, PluginExecutor, PluginExecutorError, PluginInvocation,
+        MockCanopyPluginRuntime, PluginDescriber, PluginExecutor, PluginExecutorError,
+        PluginInvocation,
     };
     use chrono::Utc;
     use serde_json::json;
@@ -583,6 +621,56 @@ mod tests {
 
         assert_eq!(described.value.methods.len(), 1);
         assert_eq!(described.value.methods[0].name, "ping");
+    }
+
+    #[tokio::test]
+    async fn describe_caches_manifest_when_enabled_and_skips_cache_when_disabled() {
+        let script = r#"
+            export async function describe() {
+                return {
+                    description: "Cached plugin",
+                    methods: [],
+                    events: []
+                };
+            }
+        "#;
+
+        let mut cached_store = MockPluginCache::new();
+        let cached_bytes = script.as_bytes().to_vec();
+
+        cached_store.expect_open().once().returning(move |_, _| {
+            Ok(Some(Box::new(Cursor::new(cached_bytes.clone()))))
+        });
+
+        let cached_executor = QuickJsPluginExecutor::new(
+            Arc::new(cached_store),
+            QuickJsExecutorConfig::default(),
+        );
+
+        let first = cached_executor.describe(&test_identity()).await.unwrap();
+        let second = cached_executor.describe(&test_identity()).await.unwrap();
+
+        assert!(Arc::ptr_eq(&first.value, &second.value));
+
+        let mut uncached_store = MockPluginCache::new();
+        let uncached_bytes = script.as_bytes().to_vec();
+
+        uncached_store.expect_open().times(2).returning(move |_, _| {
+            Ok(Some(Box::new(Cursor::new(uncached_bytes.clone()))))
+        });
+
+        let uncached_executor = QuickJsPluginExecutor::new(
+            Arc::new(uncached_store),
+            QuickJsExecutorConfig {
+                manifest_cache_capacity: None,
+                ..QuickJsExecutorConfig::default()
+            },
+        );
+
+        let first_uncached = uncached_executor.describe(&test_identity()).await.unwrap();
+        let second_uncached = uncached_executor.describe(&test_identity()).await.unwrap();
+
+        assert!(!Arc::ptr_eq(&first_uncached.value, &second_uncached.value));
     }
 
     #[tokio::test]

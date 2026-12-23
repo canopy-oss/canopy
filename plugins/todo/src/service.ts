@@ -12,6 +12,7 @@ import {
 export interface Todo {
   id: string;
   title: string;
+  description: string | null;
   completed: boolean;
   created_by: string;
   assignee_id: string | null;
@@ -34,6 +35,7 @@ export class TodoEvents {
 interface StoredValue {
   id: string;
   title: string;
+  description?: string | null;
   completed: boolean;
   created_by?: string;
   assignee_id?: string | null;
@@ -54,6 +56,7 @@ function toTodo(obj: StoredObject<StoredValue>): Todo {
   return {
     id: obj.value.id,
     title: obj.value.title,
+    description: obj.value.description ?? null,
     completed: obj.value.completed,
     created_by: obj.value.created_by ?? "",
     assignee_id: obj.value.assignee_id ?? null,
@@ -68,11 +71,20 @@ function toTodo(obj: StoredObject<StoredValue>): Todo {
 })
 export default class TodoService extends CanopyPlugin<{ events: TodoEvents }> {
   @rpc("Create a new task")
-  async create(@param("Task title") title: string): Promise<Todo> {
+  async create(
+    @param("Task title") title: string,
+    @param("Optional detailed description", { optional: true }) description?: string,
+  ): Promise<Todo> {
     const trimmed = title.trim();
 
     if (trimmed.length === 0 || trimmed.length > 200) {
       throw CanopyError.invalidArgument("invalid task title");
+    }
+
+    const trimmedDesc = typeof description === "string" ? description.trim() : "";
+
+    if (trimmedDesc.length > 4_000) {
+      throw CanopyError.invalidArgument("task description is too long");
     }
 
     const id = crypto.randomUUID();
@@ -83,6 +95,7 @@ export default class TodoService extends CanopyPlugin<{ events: TodoEvents }> {
       value: {
         id,
         title: trimmed,
+        description: trimmedDesc.length > 0 ? trimmedDesc : null,
         completed: false,
         created_by: this.userId,
         assignee_id: null,
@@ -181,6 +194,7 @@ export default class TodoService extends CanopyPlugin<{ events: TodoEvents }> {
           `You (${assignedAgent.displayName}) were assigned a todo in plugin instance ${this.instanceId}:`,
           `- Todo ID: ${todo.id}`,
           `- Title: ${todo.title}`,
+          ...(todo.description ? [`- Description: ${todo.description}`] : []),
           ``,
           `Use your Canopy MCP tools on plugin instance ${this.instanceId} (e.g. list_assignees, create, assign, complete) to fulfill this todo.`,
         ].join("\n"),

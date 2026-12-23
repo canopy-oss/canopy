@@ -1,10 +1,12 @@
 import { Text, View } from "nsh";
 import {
   Avatar,
+  AvatarBadge,
   Button,
   DropdownMenu,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  Separator,
 } from "nsh-longbridge";
 import type { ProfileSummary, ShellState } from "../types";
 
@@ -28,8 +30,8 @@ export function ProfileRail(props: {
   onSignOut: () => void;
 }) {
   return (
-    <View class="w-16 bg-card border-r border-border py-3 items-center justify-between">
-      <View class="w-full items-center gap-2.5">
+    <View class="w-[60px] bg-muted/45 border-r border-border py-3 items-center justify-between">
+      <View class="w-full items-center gap-2">
         {props.state().profiles.map((profile) => {
           const isSelected = props.state().selectedProfile === profile.name;
           const needsAuth = profile.status === "signed-out";
@@ -39,17 +41,23 @@ export function ProfileRail(props: {
             : `${profile.label} (${profile.server})`;
 
           return (
-            <View class="w-full relative items-center justify-center">
-              {isSelected && (
-                <View class="absolute left-0 w-1 h-5 rounded-r-full bg-primary" />
-              )}
+            <View class="group w-full relative items-center justify-center">
+              <View
+                class={`absolute left-0 w-[3px] rounded-r-full bg-primary transition-all duration-150 ${
+                  isSelected
+                    ? "h-6 opacity-100"
+                    : "h-2 opacity-0 group-hover:opacity-60"
+                }`}
+              />
 
               <View class="relative">
                 <Button
                   size="sm"
                   variant={isSelected ? "default" : "secondary"}
                   selected={isSelected}
-                  class="w-10 h-10 rounded-xl px-0"
+                  class={`w-10 h-10 px-0 font-semibold transition-all duration-150 ${
+                    isSelected ? "rounded-xl" : "rounded-2xl hover:rounded-xl"
+                  }`}
                   tooltip={tooltip}
                   accessibilityLabel={
                     isSelected ? `${tooltip} (selected)` : tooltip
@@ -61,7 +69,7 @@ export function ProfileRail(props: {
 
                 {needsAuth && (
                   <View class="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-destructive items-center justify-center border border-card">
-                    <Text class="text-xs font-bold text-destructive-foreground">!</Text>
+                    <Text class="text-[10px] font-bold text-destructive-foreground">!</Text>
                   </View>
                 )}
               </View>
@@ -69,24 +77,34 @@ export function ProfileRail(props: {
           );
         })}
 
+        {props.state().profiles.length > 0 && (
+          <View class="w-7 py-0.5">
+            <Separator />
+          </View>
+        )}
+
         {(() => {
           const isAdding = props.state().selectedProfile === null;
 
           return (
             <View class="w-full relative items-center justify-center">
               {isAdding && (
-                <View class="absolute left-0 w-1 h-5 rounded-r-full bg-primary" />
+                <View class="absolute left-0 w-[3px] h-6 rounded-r-full bg-primary" />
               )}
 
               <Button
                 size="sm"
-                variant={isAdding ? "default" : "outline"}
+                variant={isAdding ? "default" : "ghost"}
                 selected={isAdding}
                 iconOnly
                 icon="plus"
-                class="w-10 h-10 rounded-xl px-0"
-                tooltip="Add profile"
-                accessibilityLabel="Add profile"
+                class={`w-10 h-10 px-0 border border-dashed border-border transition-all duration-150 ${
+                  isAdding
+                    ? "rounded-xl border-solid border-primary"
+                    : "rounded-2xl hover:rounded-xl hover:border-foreground/30 text-muted-foreground hover:text-foreground"
+                }`}
+                tooltip="Add workspace"
+                accessibilityLabel="Add workspace"
                 onPress={props.onAdd}
               />
             </View>
@@ -112,21 +130,23 @@ export function ProfileRail(props: {
                   size="lg"
                   variant="ghost"
                   iconOnly
-                  class="w-10 h-10 rounded-full p-0"
+                  class="w-10 h-10 rounded-full p-0 hover:bg-transparent"
                   tooltip={user.displayName}
                   accessibilityLabel={`Account menu for ${user.displayName}`}
                 >
                   <Avatar
                     src={user.photoUrl}
                     name={user.displayName}
-                    size="lg"
+                    size="md"
                     accessibilityLabel=""
-                  />
+                  >
+                    <AvatarBadge class="bg-primary" />
+                  </Avatar>
                 </Button>
               }
             >
-              <View class="px-2 py-1.5 gap-0.5">
-                <Text class="text-sm font-medium text-foreground">
+              <View class="px-2.5 py-2 gap-0.5">
+                <Text class="text-sm font-semibold text-foreground">
                   {user.displayName}
                 </Text>
                 {user.email && (

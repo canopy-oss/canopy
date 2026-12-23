@@ -21,6 +21,16 @@ impl QuickJsExecutorError {
     pub(crate) fn plugin(error: impl Into<anyhow::Error>) -> Self {
         Self::PluginFault(error.into())
     }
+
+    pub(crate) fn clone_shared(shared: &std::sync::Arc<Self>) -> Self {
+        match shared.as_ref() {
+            Self::MissingServerModule => Self::MissingServerModule,
+            Self::PluginError(status) => Self::PluginError(status.clone()),
+            Self::Timeout => Self::Timeout,
+            Self::PluginFault(error) => Self::PluginFault(anyhow::anyhow!("{error}")),
+            Self::Internal(error) => Self::Internal(anyhow::anyhow!("{error}")),
+        }
+    }
 }
 
 impl From<tokio::time::error::Elapsed> for QuickJsExecutorError {

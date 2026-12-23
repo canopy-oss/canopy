@@ -226,20 +226,18 @@ run_parallel \
     "Docker services (keycloak, registry)::docker compose -f compose.yaml -p canopy-dev up -d --wait --wait-timeout 180" \
     "Rust binaries (server, cli, seed_dev)::cargo build -p canopy-server --bin canopy-server -p canopy-cli --bin canopy -p canopy-server-repositories-seaorm --example seed_dev"
 
-# Phase 2: seed DB, build + push all plugins, and build the web frontend concurrently.
+# Phase 2: seed DB and build + push all plugins concurrently.
 run_parallel \
     "Seed dev database (users + agents)::./target/debug/examples/seed_dev" \
     "Plugin: canopy/todo::./target/debug/canopy plugin build --manifest-path plugins/todo/canopy-plugin.toml --name canopy/todo --output '$staging_dir/todo.plugin' && ./target/debug/canopy plugin push '$staging_dir/todo.plugin' 127.0.0.1:5000/canopy/todo:1.0.0 --plain-http" \
     "Plugin: canopy/chat::./target/debug/canopy plugin build --manifest-path plugins/chat/canopy-plugin.toml --name canopy/chat --output '$staging_dir/chat.plugin' && ./target/debug/canopy plugin push '$staging_dir/chat.plugin' 127.0.0.1:5000/canopy/chat:1.0.0 --plain-http" \
-    "Plugin: canopy/workspace::./target/debug/canopy plugin build --manifest-path plugins/workspace/canopy-plugin.toml --name canopy/workspace --output '$staging_dir/workspace.plugin' && ./target/debug/canopy plugin push '$staging_dir/workspace.plugin' 127.0.0.1:5000/canopy/workspace:1.0.0 --plain-http" \
-    "Web frontend (wasm + shell.js)::bash scripts/build-web.sh"
+    "Plugin: canopy/workspace::./target/debug/canopy plugin build --manifest-path plugins/workspace/canopy-plugin.toml --name canopy/workspace --output '$staging_dir/workspace.plugin' && ./target/debug/canopy plugin push '$staging_dir/workspace.plugin' 127.0.0.1:5000/canopy/workspace:1.0.0 --plain-http"
 
 export CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK="${CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK:-true}"
 export CANOPY_SERVER_PUBLIC_ORIGIN="${CANOPY_SERVER_PUBLIC_ORIGIN:-http://localhost:3000}"
 export CANOPY_SERVER_REGISTRIES="${CANOPY_SERVER_REGISTRIES:-http://127.0.0.1:5000,ghcr.io}"
 export CANOPY_SERVER_AGENTS__ALLOW_STDIO="${CANOPY_SERVER_AGENTS__ALLOW_STDIO:-true}"
 export CANOPY_SERVER_PLUGIN_CACHE__DIRECTORY="${CANOPY_SERVER_PLUGIN_CACHE__DIRECTORY:-$staging_dir/plugin-cache}"
-export CANOPY_NSH_WEB_DIR="${CANOPY_NSH_WEB_DIR:-target/nsh-web}"
 
 python3 - "$CANOPY_SERVER_PUBLIC_ORIGIN" "$dev_agents_source" <<'PY'
 import json, pathlib, re, sys

@@ -10,13 +10,15 @@ use canopy_client::{
         UpdateServiceAccountRequest,
     },
 };
-use canopy_plugin_registry::PluginName;
+use canopy_plugin_registry::{PluginName, PluginVersion};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
     build::{BuildRequest, PluginBuildError, PluginBuildService},
     client::{CliClientError, CliContext},
+    dev::{DevRequest, PluginDevError, PluginSourceArg, run_dev_sandbox},
     publish::{PluginPublishError, PluginPublishService, PublishReference, PublishRequest},
+    scaffold::{PluginScaffoldError, PluginScaffoldService, ScaffoldRequest},
     tui::TuiError,
 };
 
@@ -358,10 +360,82 @@ pub enum PluginCommand {
         #[arg(long, default_value = "{}", value_parser = parse_json)]
         data: serde_json::Value,
     },
+    /// Scaffold a new TypeScript/NSH Canopy plugin project.
+    New(NewPluginArgs),
+    /// Run a local hot-reloading plugin dev workbench without login or external services.
+    Dev(DevArgs),
     /// Build an NSH frontend bundle and optional QuickJS server module into a plugin directory.
     Build(BuildArgs),
     /// Publish a built plugin directory to an OCI registry.
     Push(PushArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct NewPluginArgs {
+    /// Plugin identity, such as `acme/notes`.
+    pub name: PluginName,
+    /// Target directory (defaults to `./<slug>`).
+    #[arg(long, value_name = "DIRECTORY")]
+    pub dir: Option<PathBuf>,
+    /// Initial semantic version for the plugin.
+    #[arg(long, default_value = "0.1.0")]
+    pub version: PluginVersion,
+    /// Path to a local `@canopy/plugin-sdk` directory (for monorepo or offline development).
+    #[arg(long, value_name = "PATH")]
+    pub plugin_sdk: Option<PathBuf>,
+}
+
+impl From<NewPluginArgs> for ScaffoldRequest {
+    fn from(args: NewPluginArgs) -> Self {
+        Self {
+            name: args.name,
+            version: args.version,
+            dir: args.dir,
+            plugin_sdk: args.plugin_sdk,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct DevArgs {
+    /// Path to `canopy-plugin.toml` or its containing directory (defaults to `.`).
+    pub dir: Option<PathBuf>,
+    /// Local port to bind the workbench HTTP/WS server to.
+    #[arg(long, default_value_t = 4173)]
+    pub port: u16,
+    /// Path to `@canopy/plugin-sdk` for local TypeScript SDK resolution.
+    #[arg(long, value_name = "PATH")]
+    pub plugin_sdk: Option<PathBuf>,
+    /// Optional directory containing `nsh.js` and `nsh.wasm` (overrides embedded/workspace web runtime).
+    #[arg(long, value_name = "PATH")]
+    pub web_assets: Option<PathBuf>,
+    /// Initial plugin instance config as a JSON object or path to a JSON file.
+    #[arg(long, value_name = "JSON_OR_FILE")]
+    pub config: Option<String>,
+    /// Optional JSON seed fixture pre-populating stored objects, children, or scenario on startup and reset.
+    #[arg(long, value_name = "FILE")]
+    pub seed: Option<PathBuf>,
+    /// Local child plugin directory to bundle and hot-reload alongside the root plugin (repeatable).
+    #[arg(long = "child", value_name = "DIR")]
+    pub children: Vec<PathBuf>,
+    /// Remote OCI registry for resolving non-local child plugins on demand (repeatable, default: `ghcr.io`).
+    #[arg(long = "plugin-source", value_name = "REGISTRY")]
+    pub plugin_sources: Vec<PluginSourceArg>,
+}
+
+impl From<DevArgs> for DevRequest {
+    fn from(args: DevArgs) -> Self {
+        Self {
+            dir: args.dir,
+            port: args.port,
+            plugin_sdk: args.plugin_sdk,
+            web_assets: args.web_assets,
+            config: args.config,
+            seed: args.seed,
+            children: args.children,
+            plugin_sources: args.plugin_sources,
+        }
+    }
 }
 
 fn parse_json(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
@@ -425,6 +499,10 @@ pub enum CliError {
     PluginRpc(#[from] canopy_client::api_types::PluginStatus),
     #[error(transparent)]
     Build(#[from] PluginBuildError),
+    #[error(transparent)]
+    Scaffold(#[from] PluginScaffoldError),
+    #[error(transparent)]
+    Dev(#[from] PluginDevError),
     #[error(transparent)]
     Publish(#[from] PluginPublishError),
     #[error(transparent)]
@@ -888,6 +966,26 @@ pub async fn run(
                 "{}",
                 serde_json::to_string_pretty(&data).expect("RPC response serializes to JSON")
             );
+        }
+        Command::Plugin {
+            command: PluginCommand::New(args),
+        } => {
+            let request = ScaffoldRequest::from(args);
+            let output = PluginScaffoldService::new().create(&request)?;
+
+            println!(
+                "Created plugin {}@{} in {}",
+                output.name,
+                output.version,
+                output.dir.display()
+            );
+        }
+        Command::Plugin {
+            command: PluginCommand::Dev(args),
+        } => {
+            let request = DevRequest::from(args);
+
+            run_dev_sandbox(&request).await?;
         }
         Command::Plugin {
             command: PluginCommand::Build(args),

@@ -1,0 +1,750 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canopy Plugin Workbench</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #0b0f0d;
+    color: #e6eee9;
+    font: 16px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  #devbar, #inspector {
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  body { display: flex; flex-direction: column; }
+  #devbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    background: #131a17;
+    border-bottom: 1px solid #24312b;
+    flex-wrap: wrap;
+    z-index: 20;
+  }
+  body.frameless #devbar, body.frameless #inspector { display: none !important; }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    margin-right: 4px;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: #34d399;
+    display: inline-block;
+  }
+  .dot.err { background: #f87171; }
+  .dot.warn { background: #fbbf24; }
+  .pill {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #1d2823;
+    border: 1px solid #2d3e36;
+    color: #9bb1a6;
+  }
+  label.ctrl {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: #9bb1a6;
+    font-size: 11px;
+  }
+  select, button {
+    background: #1a2420;
+    color: #e6eee9;
+    border: 1px solid #2d3e36;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font: 12px inherit;
+    cursor: pointer;
+  }
+  select:hover, button:hover { background: #22302a; }
+  button.active {
+    background: #0f766e;
+    border-color: #34d399;
+    color: #fff;
+  }
+  .spacer { flex: 1; }
+  #workspace {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+  }
+  #stage-wrap {
+    flex: 1;
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    background: #080b09;
+    overflow: auto;
+    position: relative;
+  }
+  #stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0f1412;
+  }
+  #stage.viewport-tablet {
+    width: 768px;
+    height: 100%;
+    max-height: 1024px;
+    margin: auto;
+    border: 1px solid #2c3b34;
+    border-radius: 12px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+  }
+  #stage.viewport-mobile {
+    width: 390px;
+    height: 844px;
+    margin: auto;
+    border: 1px solid #2c3b34;
+    border-radius: 28px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+  }
+  #inspector {
+    width: 380px;
+    background: #101613;
+    border-left: 1px solid #24312b;
+    display: none;
+    flex-direction: column;
+    min-height: 0;
+  }
+  #inspector.open { display: flex; }
+  #inspector-tabs {
+    display: flex;
+    gap: 4px;
+    padding: 6px 8px;
+    border-bottom: 1px solid #24312b;
+    flex-wrap: wrap;
+  }
+  #inspector-body {
+    flex: 1;
+    overflow: auto;
+    padding: 8px;
+    font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  #error-overlay {
+    position: absolute;
+    inset: 16px;
+    z-index: 40;
+    background: rgba(24, 10, 12, 0.95);
+    border: 1px solid #ef4444;
+    border-radius: 10px;
+    padding: 16px;
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    overflow: auto;
+  }
+  #error-overlay.visible { display: flex; }
+  #error-overlay pre {
+    margin: 0;
+    font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #fecaca;
+    white-space: pre-wrap;
+  }
+  .mock-child {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(255, 255, 255, 0.02);
+  }
+  .mock-child-card {
+    max-width: 420px;
+    width: 100%;
+    padding: 16px;
+    border-radius: 10px;
+    border: 1px dashed #3a4f45;
+    background: rgba(16, 24, 20, 0.85);
+    color: #cfe0d7;
+  }
+  .mock-child-card h4 { margin: 0 0 6px 0; font-size: 14px; color: #34d399; }
+  .mock-child-card pre {
+    margin: 8px 0 0 0;
+    font: 11px/1.4 ui-monospace, monospace;
+    color: #9bb1a6;
+    white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+<div id="devbar">
+  <div class="brand">
+    <span id="status-dot" class="dot"></span>
+    <span id="plugin-name">Canopy Sandbox</span>
+    <span id="plugin-version" class="pill">dev</span>
+  </div>
+  <label class="ctrl">User
+    <select id="ctrl-user"></select>
+  </label>
+  <label class="ctrl">Theme
+    <select id="ctrl-theme">
+      <option value="forest">Forest</option>
+      <option value="neutral">Neutral</option>
+      <option value="ocean">Ocean</option>
+      <option value="indigo">Indigo</option>
+      <option value="rose">Rose</option>
+      <option value="amber">Amber</option>
+    </select>
+  </label>
+  <label class="ctrl">Mode
+    <select id="ctrl-appearance">
+      <option value="dark">Dark</option>
+      <option value="light">Light</option>
+      <option value="system">System</option>
+    </select>
+  </label>
+  <label class="ctrl">Radius
+    <select id="ctrl-radius">
+      <option value="default">Default</option>
+      <option value="sharp">Sharp</option>
+      <option value="rounded">Rounded</option>
+    </select>
+  </label>
+  <button id="ctrl-link" title="Toggle simulated linkState">Connected</button>
+  <button id="ctrl-auto-reply" title="Toggle simulated agent auto-replies">Agents: Manual</button>
+  <label class="ctrl">View
+    <select id="ctrl-viewport">
+      <option value="desktop">Desktop</option>
+      <option value="tablet">Tablet</option>
+      <option value="mobile">Mobile (390×844)</option>
+    </select>
+  </label>
+  <span class="spacer"></span>
+  <button id="ctrl-inspector">Inspector</button>
+  <button id="ctrl-reset">Reset</button>
+</div>
+
+<div id="workspace">
+  <div id="stage-wrap">
+    <div id="stage"></div>
+    <div id="error-overlay">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong style="color:#fca5a5;">Build / Runtime Error</strong>
+        <button id="error-dismiss">Dismiss</button>
+      </div>
+      <pre id="error-text"></pre>
+    </div>
+  </div>
+  <aside id="inspector">
+    <div id="inspector-tabs">
+      <button data-tab="rpcs" class="active">RPCs</button>
+      <button data-tab="events">Events</button>
+      <button data-tab="agents">Agents</button>
+      <button data-tab="objects">Objects</button>
+      <button data-tab="errors">Errors</button>
+    </div>
+    <div id="inspector-body">Loading...</div>
+  </aside>
+</div>
+
+<script type="module">
+import { createPlayer } from "/nsh-web/nsh.js";
+
+const PLUGIN_SURFACE_COMPONENT = "canopy.plugin-surface";
+const WASM_IMPORTS = {
+  env: {
+    __rquickjs_host_now_us: () => Date.now() * 1000,
+  },
+};
+
+const params = new URLSearchParams(window.location.search);
+if (params.get("frameless") === "1") {
+  document.body.classList.add("frameless");
+}
+
+const stage = document.getElementById("stage");
+const statusDot = document.getElementById("status-dot");
+const pluginNameEl = document.getElementById("plugin-name");
+const pluginVersionEl = document.getElementById("plugin-version");
+const errorOverlay = document.getElementById("error-overlay");
+const errorText = document.getElementById("error-text");
+const inspectorEl = document.getElementById("inspector");
+const inspectorBody = document.getElementById("inspector-body");
+
+const ctrlUser = document.getElementById("ctrl-user");
+const ctrlTheme = document.getElementById("ctrl-theme");
+const ctrlAppearance = document.getElementById("ctrl-appearance");
+const ctrlRadius = document.getElementById("ctrl-radius");
+const ctrlLink = document.getElementById("ctrl-link");
+const ctrlAutoReply = document.getElementById("ctrl-auto-reply");
+const ctrlViewport = document.getElementById("ctrl-viewport");
+const ctrlInspector = document.getElementById("ctrl-inspector");
+const ctrlReset = document.getElementById("ctrl-reset");
+
+let wasmModule = null;
+let activePlayer = null;
+let rootInstanceId = null;
+let currentScenario = null;
+let agentAutoReply = false;
+let inspectorTab = "rpcs";
+
+// Tracks all mounted players (root + nested child surfaces) by instanceId for event/theme fan-out.
+const activePlayersByInstance = new Map();
+const mountedMetaBySurface = new Map();
+
+function registerInstancePlayer(instanceId, player) {
+  let set = activePlayersByInstance.get(instanceId);
+  if (!set) {
+    set = new Set();
+    activePlayersByInstance.set(instanceId, set);
+  }
+  set.add(player);
+}
+
+function unregisterInstancePlayer(instanceId, player) {
+  const set = activePlayersByInstance.get(instanceId);
+  if (!set) return;
+  set.delete(player);
+  if (set.size === 0) activePlayersByInstance.delete(instanceId);
+}
+
+function broadcastToAllPlayers(channel, payload) {
+  for (const set of activePlayersByInstance.values()) {
+    for (const player of set) {
+      try { player.send(channel, payload); } catch {}
+    }
+  }
+}
+
+function reportBrowserError(source, message) {
+  fetch("/__dev/errors", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source, message: String(message) }),
+  }).catch(() => {});
+}
+
+window.addEventListener("error", (ev) => {
+  reportBrowserError("window.error", ev.message || String(ev.error || ev));
+});
+window.addEventListener("unhandledrejection", (ev) => {
+  reportBrowserError("unhandledrejection", ev.reason?.message || String(ev.reason));
+});
+
+function showError(msg) {
+  if (!msg) {
+    errorOverlay.classList.remove("visible");
+    statusDot.classList.remove("err");
+    return;
+  }
+  errorText.textContent = msg;
+  errorOverlay.classList.add("visible");
+  statusDot.classList.add("err");
+}
+
+document.getElementById("error-dismiss").addEventListener("click", () => {
+  errorOverlay.classList.remove("visible");
+});
+
+function startJsBundle(player, sourceText, capabilitiesJson, hostParams) {
+  const enc = new TextEncoder();
+  const srcBytes = enc.encode(sourceText);
+  const capsBytes = enc.encode(capabilitiesJson || "");
+
+  player.runRust({
+    params: hostParams,
+    start: ({ wasm, width, height, dark, pixelRatio }) => {
+      const srcPtr = wasm.canopy_alloc(srcBytes.length);
+      let capsPtr = 0;
+
+      try {
+        new Uint8Array(wasm.memory.buffer, srcPtr, srcBytes.length).set(srcBytes);
+
+        if (capsBytes.length > 0) {
+          capsPtr = wasm.canopy_alloc(capsBytes.length);
+          new Uint8Array(wasm.memory.buffer, capsPtr, capsBytes.length).set(capsBytes);
+        }
+
+        const rc = wasm.canopy_start_js(
+          srcPtr,
+          srcBytes.length,
+          capsPtr,
+          capsBytes.length,
+          width,
+          height,
+          dark,
+          pixelRatio,
+        );
+
+        if (rc < 0) {
+          throw new Error(`NSH start failed with code ${rc}`);
+        }
+
+        return rc;
+      } catch (err) {
+        reportBrowserError("nsh.start", err?.message || String(err));
+        throw err;
+      }
+    },
+  });
+}
+
+async function hostCall(instanceId, channel, args) {
+  const res = await fetch("/__dev/host-call", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      instanceId,
+      channel,
+      args: args ?? {},
+    }),
+  });
+
+  const body = await res.json();
+
+  if (!res.ok || body.error) {
+    throw new Error(body.error || `Host call failed (${res.status})`);
+  }
+
+  if (channel === "canopy.mountSurface" && body.data?.surfaceId) {
+    mountedMetaBySurface.set(body.data.surfaceId, args);
+  }
+
+  return body.data;
+}
+
+function createPluginSurfaceComponent() {
+  const el = document.createElement("div");
+  el.style.position = "relative";
+  el.style.width = "100%";
+  el.style.height = "100%";
+  el.style.overflow = "hidden";
+
+  // Isolate child NSH player DOM events so node IDs cannot collide with parent players.
+  for (const ev of [
+    "pointerdown",
+    "pointerup",
+    "pointermove",
+    "pointercancel",
+    "mousedown",
+    "mouseup",
+    "click",
+    "dblclick",
+    "contextmenu",
+    "keydown",
+    "keyup",
+  ]) {
+    el.addEventListener(ev, (e) => e.stopPropagation());
+  }
+
+  let activeSurfaceId = null;
+  let activeChildPlayer = null;
+  let activeChildInstanceId = null;
+  let gen = 0;
+
+  function unmount() {
+    gen += 1;
+    if (activeChildPlayer && activeChildInstanceId) {
+      unregisterInstancePlayer(activeChildInstanceId, activeChildPlayer);
+    }
+    if (activeChildPlayer) {
+      try { activeChildPlayer.stop(); } catch {}
+      activeChildPlayer = null;
+    }
+    activeChildInstanceId = null;
+    activeSurfaceId = null;
+    el.innerHTML = "";
+  }
+
+  function renderMock(surfaceId, meta) {
+    el.innerHTML = "";
+    const wrap = document.createElement("div");
+    wrap.className = "mock-child";
+    const card = document.createElement("div");
+    card.className = "mock-child-card";
+    const title = meta?.identity
+      ? `${meta.identity.name}@${meta.identity.version}`
+      : meta?.name
+        ? `${meta.name}@${meta.version}`
+        : surfaceId;
+    card.innerHTML = `<h4>Mock Child Surface: ${title}</h4><div>Pass <code>--child &lt;dir&gt;</code> or <code>--plugin-source &lt;registry&gt;</code> to mount the real plugin.</div><pre>${JSON.stringify(meta || { surfaceId }, null, 2)}</pre>`;
+    wrap.appendChild(card);
+    el.appendChild(wrap);
+  }
+
+  async function mount(surfaceId, expectedGen) {
+    try {
+      const res = await fetch(`/__dev/surface/${encodeURIComponent(surfaceId)}`);
+      const surface = await res.json();
+
+      if (expectedGen !== gen) return;
+
+      if (!surface.found) {
+        renderMock(surfaceId, mountedMetaBySurface.get(surfaceId) || surface);
+        return;
+      }
+
+      el.innerHTML = "";
+      const mountRoot = document.createElement("div");
+      mountRoot.style.position = "relative";
+      mountRoot.style.width = "100%";
+      mountRoot.style.height = "100%";
+      el.appendChild(mountRoot);
+
+      const childPlayer = await createPlayer(mountRoot, {
+        wasm: wasmModule,
+        wasmImports: WASM_IMPORTS,
+        assetBase: `${window.location.origin}${surface.assetBase}`,
+        embedded: true,
+        host: {
+          call: (fnName, args) => hostCall(surface.instanceId, fnName, args),
+        },
+      });
+
+      if (expectedGen !== gen) {
+        try { childPlayer.stop(); } catch {}
+        return;
+      }
+
+      childPlayer.registerComponent(PLUGIN_SURFACE_COMPONENT, createPluginSurfaceComponent);
+      activeSurfaceId = surfaceId;
+      activeChildPlayer = childPlayer;
+      activeChildInstanceId = surface.instanceId;
+      registerInstancePlayer(surface.instanceId, childPlayer);
+
+      startJsBundle(childPlayer, surface.frontendCode, surface.capabilities, surface.params);
+    } catch (err) {
+      if (expectedGen === gen) {
+        renderMock(surfaceId, { surfaceId, error: String(err) });
+      }
+    }
+  }
+
+  return {
+    element: el,
+    setProp(name, value) {
+      if (name !== "surfaceId") return;
+      const next = typeof value === "string" && value.length > 0 ? value : null;
+      if (next === activeSurfaceId) return;
+      unmount();
+      if (next) {
+        const currentGen = gen;
+        void mount(next, currentGen);
+      }
+    },
+    destroy() {
+      unmount();
+    },
+  };
+}
+
+function syncControls(scenario, personas, autoReply) {
+  currentScenario = scenario;
+
+  if (personas && ctrlUser.options.length === 0) {
+    for (const p of personas) {
+      const opt = document.createElement("option");
+      opt.value = p.handle;
+      opt.textContent = `${p.profile.display_name} (${p.profile.kind})`;
+      ctrlUser.appendChild(opt);
+    }
+  }
+
+  ctrlUser.value = scenario.user;
+  ctrlTheme.value = scenario.theme;
+  ctrlAppearance.value = scenario.appearance;
+  ctrlRadius.value = scenario.radius;
+  ctrlLink.textContent = scenario.linkState === "connected" ? "Connected" : "Disconnected";
+  ctrlLink.classList.toggle("active", scenario.linkState === "connected");
+  statusDot.classList.toggle("warn", scenario.linkState !== "connected");
+
+  if (typeof autoReply === "boolean") {
+    agentAutoReply = autoReply;
+    ctrlAutoReply.textContent = autoReply ? "Agents: Auto-Reply" : "Agents: Manual";
+    ctrlAutoReply.classList.toggle("active", autoReply);
+  }
+}
+
+async function mountPlugin() {
+  const res = await fetch("/__dev/bundle");
+  const bundle = await res.json();
+
+  rootInstanceId = bundle.rootInstanceId;
+  pluginNameEl.textContent = bundle.identity.name;
+  pluginVersionEl.textContent = `v${bundle.identity.version}`;
+  syncControls(bundle.scenario, bundle.personas, bundle.agentAutoReply);
+
+  if (bundle.buildError) {
+    showError(bundle.buildError);
+    return;
+  }
+
+  showError(null);
+
+  if (activePlayer) {
+    unregisterInstancePlayer(rootInstanceId, activePlayer);
+    try { activePlayer.stop(); } catch {}
+    activePlayer = null;
+  }
+  activePlayersByInstance.clear();
+  stage.innerHTML = "";
+
+  const player = await createPlayer(stage, {
+    wasm: wasmModule,
+    wasmImports: WASM_IMPORTS,
+    assetBase: `${window.location.origin}/plugin-assets`,
+    embedded: true,
+    host: {
+      call: (fnName, args) => hostCall(rootInstanceId, fnName, args),
+    },
+  });
+
+  player.registerComponent(PLUGIN_SURFACE_COMPONENT, createPluginSurfaceComponent);
+  activePlayer = player;
+  registerInstancePlayer(rootInstanceId, player);
+  startJsBundle(player, bundle.frontendCode, bundle.capabilities, bundle.params);
+}
+
+async function updateScenario(patch) {
+  await fetch("/__dev/scenario", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+ctrlUser.addEventListener("change", () => void updateScenario({ user: ctrlUser.value }));
+ctrlTheme.addEventListener("change", () => void updateScenario({ theme: ctrlTheme.value }));
+ctrlAppearance.addEventListener("change", () => void updateScenario({ appearance: ctrlAppearance.value }));
+ctrlRadius.addEventListener("change", () => void updateScenario({ radius: ctrlRadius.value }));
+ctrlLink.addEventListener("click", () => {
+  const next = currentScenario?.linkState === "connected" ? "disconnected" : "connected";
+  void updateScenario({ linkState: next });
+});
+ctrlAutoReply.addEventListener("click", async () => {
+  const next = !agentAutoReply;
+  const res = await fetch("/__dev/agents/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ autoReply: next }),
+  });
+  const data = await res.json();
+  syncControls(currentScenario, null, Boolean(data.autoReply));
+});
+ctrlViewport.addEventListener("change", () => {
+  stage.classList.remove("viewport-tablet", "viewport-mobile");
+  if (ctrlViewport.value === "tablet") stage.classList.add("viewport-tablet");
+  if (ctrlViewport.value === "mobile") stage.classList.add("viewport-mobile");
+  window.dispatchEvent(new Event("resize"));
+});
+ctrlReset.addEventListener("click", () => {
+  void fetch("/__dev/reset", { method: "POST" });
+});
+ctrlInspector.addEventListener("click", () => {
+  inspectorEl.classList.toggle("open");
+  ctrlInspector.classList.toggle("active", inspectorEl.classList.contains("open"));
+  if (inspectorEl.classList.contains("open")) {
+    void refreshInspector();
+  }
+});
+
+for (const btn of document.querySelectorAll("#inspector-tabs button")) {
+  btn.addEventListener("click", () => {
+    inspectorTab = btn.dataset.tab;
+    for (const b of document.querySelectorAll("#inspector-tabs button")) {
+      b.classList.toggle("active", b === btn);
+    }
+    void refreshInspector();
+  });
+}
+
+async function refreshInspector() {
+  if (!inspectorEl.classList.contains("open")) return;
+  try {
+    if (inspectorTab === "objects") {
+      const state = await (await fetch("/__dev/state")).json();
+      inspectorBody.textContent = JSON.stringify(state.objects, null, 2);
+    } else if (inspectorTab === "agents") {
+      const agents = await (await fetch("/__dev/agents")).json();
+      inspectorBody.textContent = JSON.stringify(agents, null, 2);
+    } else {
+      const logs = await (await fetch("/__dev/logs")).json();
+      inspectorBody.textContent = JSON.stringify(logs[inspectorTab] ?? [], null, 2);
+    }
+  } catch (err) {
+    inspectorBody.textContent = String(err);
+  }
+}
+
+function connectWs() {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${window.location.host}/__dev/ws`);
+
+  ws.addEventListener("message", (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+
+    switch (msg.type) {
+      case "reload":
+        void mountPlugin();
+        break;
+      case "buildError":
+        showError(msg.error);
+        break;
+      case "theme":
+        broadcastToAllPlayers("canopy.theme", msg.theme);
+        break;
+      case "linkState":
+        broadcastToAllPlayers("canopy.linkState", { state: msg.state });
+        break;
+      case "scenario":
+        syncControls(msg.scenario);
+        break;
+      case "pluginEvent": {
+        const targets = activePlayersByInstance.get(msg.instanceId);
+        if (targets) {
+          for (const player of targets) {
+            try { player.send("canopy.event", { name: msg.name, payload: msg.payload }); } catch {}
+          }
+        }
+        void refreshInspector();
+        break;
+      }
+      case "agentSession":
+        void refreshInspector();
+        break;
+    }
+  });
+
+  ws.addEventListener("close", () => {
+    setTimeout(connectWs, 1000);
+  });
+}
+
+async function boot() {
+  const wasmRes = await fetch("/nsh-web/nsh.wasm");
+  wasmModule = await WebAssembly.compile(await wasmRes.arrayBuffer());
+  await mountPlugin();
+  connectWs();
+  setInterval(() => void refreshInspector(), 2000);
+}
+
+boot().catch((err) => {
+  showError(err?.stack || String(err));
+  reportBrowserError("boot", err?.message || String(err));
+});
+</script>
+</body>
+</html>

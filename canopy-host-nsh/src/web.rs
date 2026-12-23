@@ -22,8 +22,8 @@ use uuid::Uuid;
 use wasm_bindgen::{JsCast, prelude::*};
 
 use crate::{
-    ConsentPrompt, HostCore, MountedPluginMeta, ProfileSessionState, ThemeAppearanceMode, ThemeId,
-    ThemeRadius,
+    ConsentPrompt, HostCore, MountedPluginMeta, ProfileSessionState, ThemeAppearanceMode,
+    ThemeDensity, ThemeId, ThemeRadius, ThemeSettings,
     core::{
         SESSION_EXPIRED_MESSAGE, dispatch_get_users, dispatch_list_users, dispatch_rpc,
         encode_host_bus_event, fetch_plugin_source, fetch_user_photo_data_url,
@@ -209,7 +209,7 @@ impl WebHost {
             origin,
             api,
             profiles: BrowserProfileStore::default(),
-            core: HostCore::new(true),
+            core: HostCore::with_theme(true, ThemeSettings::load_local()),
             callbacks,
         };
 
@@ -257,10 +257,12 @@ impl WebHost {
             return Ok(JsValue::NULL);
         };
 
+        let tenant = inner.core.tenant_for_surface(&surface_id);
         let params = Value::Object(plugin_host_params(
             inner.core.theme,
             HostLinkStateWire::Disconnected,
             current_user,
+            tenant.as_ref(),
         ));
 
         to_js_json(&JsPreparedSurface {
@@ -327,18 +329,36 @@ impl WebHost {
                     .get("appearance")
                     .and_then(Value::as_str)
                     .and_then(|raw| raw.parse::<ThemeAppearanceMode>().ok());
+                let density = payload
+                    .get("density")
+                    .and_then(Value::as_str)
+                    .and_then(|raw| raw.parse::<ThemeDensity>().ok());
                 let radius = payload
                     .get("radius")
                     .and_then(Value::as_str)
                     .and_then(|raw| raw.parse::<ThemeRadius>().ok());
+                let font_size = payload
+                    .get("fontSize")
+                    .and_then(Value::as_u64)
+                    .and_then(|raw| u16::try_from(raw).ok());
 
-                if theme_id.is_some() || appearance.is_some() || radius.is_some() {
-                    let theme_json = self
-                        .inner
-                        .borrow_mut()
-                        .core
-                        .update_theme(theme_id, appearance, radius)
-                        .to_json();
+                if theme_id.is_some()
+                    || appearance.is_some()
+                    || density.is_some()
+                    || radius.is_some()
+                    || font_size.is_some()
+                {
+                    let settings = self.inner.borrow_mut().core.update_theme(
+                        theme_id,
+                        appearance,
+                        density,
+                        radius,
+                        font_size,
+                    );
+
+                    settings.save_local();
+
+                    let theme_json = settings.to_json();
 
                     self.emit_theme(&theme_json);
                     self.push_shell_state();

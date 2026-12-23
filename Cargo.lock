@@ -1385,10 +1385,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "canopy-client",
  "canopy-host-nsh",
+ "canopy-plugin",
+ "canopy-plugin-cache",
+ "canopy-plugin-executor-quickjs",
  "canopy-plugin-registry",
  "canopy-protocol",
+ "canopy-server-repositories",
+ "canopy-services",
+ "chrono",
  "clap",
  "crossterm",
  "dirs",
@@ -1414,6 +1421,7 @@ dependencies = [
  "url",
  "uuid",
  "walkdir",
+ "zstd",
 ]
 
 [[package]]
@@ -1544,6 +1552,7 @@ dependencies = [
  "chrono",
  "humantime-serde",
  "mockall",
+ "moka",
  "quickjs-jit",
  "quickjs-jit-stdlib",
  "serde",
@@ -1596,6 +1605,7 @@ dependencies = [
  "axum-extra",
  "canopy-acp",
  "canopy-api-client",
+ "canopy-host-nsh",
  "canopy-mcp-server",
  "canopy-plugin-cache",
  "canopy-plugin-executor-quickjs",
@@ -1628,6 +1638,7 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "uuid",
+ "zstd",
 ]
 
 [[package]]

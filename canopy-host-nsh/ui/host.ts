@@ -1,10 +1,17 @@
 import { host } from "nsh";
-import type { ShellState, ThemeAppearanceMode, ThemeRadius } from "./types";
+import type {
+  ShellState,
+  ThemeAppearanceMode,
+  ThemeDensity,
+  ThemeRadius,
+} from "./types";
 
 export interface ThemePatch {
   name?: string;
   appearance?: ThemeAppearanceMode;
+  density?: ThemeDensity;
   radius?: ThemeRadius;
+  fontSize?: number;
 }
 
 export function onShellState(handler: (patch: Partial<ShellState>) => void): void {

@@ -206,29 +206,29 @@ async fn main() -> anyhow::Result<()> {
     let now = Utc::now();
 
     let config = json!({
-        "layout": "sidebar",
         "plugins": [
             {
-                "name": "canopy/workspace",
+                "name": "canopy/chat",
                 "version": "1.0.0",
                 "label": "Channel",
+                "icon": "activity",
                 "config": {
-                    "layout": "tabs",
-                    "initial_plugins": [
+                    "tab_plugins": [
                         {
-                            "name": "canopy/chat",
+                            "name": "canopy/todo",
                             "version": "1.0.0",
-                            "title": "Messages",
-                            "pinned": true
+                            "label": "Todo List",
+                            "icon": "circle-check"
                         }
-                    ],
-                    "plugins": [
-                        { "name": "canopy/todo", "version": "1.0.0", "label": "Todo List" }
                     ]
                 }
             },
-            { "name": "canopy/chat", "version": "1.0.0", "label": "Chat" },
-            { "name": "canopy/todo", "version": "1.0.0", "label": "Todo List" }
+            {
+                "name": "canopy/todo",
+                "version": "1.0.0",
+                "label": "Todo List",
+                "icon": "circle-check"
+            }
         ]
     });
 

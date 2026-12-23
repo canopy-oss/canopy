@@ -1,29 +1,56 @@
 use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-/// Identifier for a built-in host theme preset.
+const GREEN_THEME_JSON: &str = include_str!("../themes/green.json");
+const VIOLET_THEME_JSON: &str = include_str!("../themes/violet.json");
+const INDIGO_THEME_JSON: &str = include_str!("../themes/indigo.json");
+const BLUE_THEME_JSON: &str = include_str!("../themes/blue.json");
+const AMBER_THEME_JSON: &str = include_str!("../themes/amber.json");
+const ROSE_THEME_JSON: &str = include_str!("../themes/rose.json");
+const COMPACT_DENSITY_JSON: &str = include_str!("../themes/compact.json");
+
+/// Minimum user-selectable base font size in points.
+pub const MIN_FONT_SIZE: u16 = 12;
+
+/// Default base font size in points (matches system / Tailwind `text-base`).
+pub const DEFAULT_FONT_SIZE: u16 = 16;
+
+/// Maximum user-selectable base font size in points.
+pub const MAX_FONT_SIZE: u16 = 20;
+
+/// Identifier for an official `nsh-longbridge` color preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeId {
     #[default]
-    Forest,
     Neutral,
-    Ocean,
+    Green,
+    Violet,
     Indigo,
-    Rose,
+    Blue,
     Amber,
+    Rose,
 }
 
 /// Appearance mode controlling whether light, dark, or system colors are used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeAppearanceMode {
+    #[default]
     System,
     Light,
-    #[default]
     Dark,
+}
+
+/// Global control density preset applied across shell and plugin components.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeDensity {
+    #[default]
+    Default,
+    Compact,
 }
 
 /// Global corner radius preset applied across shell and plugin components.
@@ -36,28 +63,52 @@ pub enum ThemeRadius {
     Rounded,
 }
 
-/// Active host look-and-feel settings inherited by all mounted Canopy plugins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThemeSettings {
-    pub theme: ThemeId,
-    pub appearance: ThemeAppearanceMode,
-    pub radius: ThemeRadius,
+fn default_font_size() -> u16 {
+    DEFAULT_FONT_SIZE
 }
 
-/// Errors returned when parsing a [`ThemeId`], [`ThemeAppearanceMode`], or [`ThemeRadius`].
+/// Active host look-and-feel settings inherited by all mounted Canopy plugins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeSettings {
+    #[serde(default)]
+    pub theme: ThemeId,
+    #[serde(default)]
+    pub appearance: ThemeAppearanceMode,
+    #[serde(default)]
+    pub density: ThemeDensity,
+    #[serde(default)]
+    pub radius: ThemeRadius,
+    #[serde(default = "default_font_size")]
+    pub font_size: u16,
+}
+
+impl Default for ThemeSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeId::default(),
+            appearance: ThemeAppearanceMode::default(),
+            density: ThemeDensity::default(),
+            radius: ThemeRadius::default(),
+            font_size: DEFAULT_FONT_SIZE,
+        }
+    }
+}
+
+/// Errors returned when parsing a theme setting string.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown host theme setting '{0}'")]
 pub struct UnknownThemeError(String);
 
 impl ThemeId {
     pub const ALL: &[Self] = &[
-        Self::Forest,
         Self::Neutral,
-        Self::Ocean,
+        Self::Green,
+        Self::Violet,
         Self::Indigo,
-        Self::Rose,
+        Self::Blue,
         Self::Amber,
+        Self::Rose,
     ];
 
     pub fn preset(self) -> HostThemePreset {
@@ -66,12 +117,13 @@ impl ThemeId {
 
     pub fn slug(self) -> &'static str {
         match self {
-            Self::Forest => "forest",
             Self::Neutral => "neutral",
-            Self::Ocean => "ocean",
+            Self::Green => "green",
+            Self::Violet => "violet",
             Self::Indigo => "indigo",
-            Self::Rose => "rose",
+            Self::Blue => "blue",
             Self::Amber => "amber",
+            Self::Rose => "rose",
         }
     }
 
@@ -83,12 +135,13 @@ impl ThemeId {
 impl From<ThemeId> for HostThemePreset {
     fn from(id: ThemeId) -> Self {
         match id {
-            ThemeId::Forest => HOST_THEMES[0],
-            ThemeId::Neutral => HOST_THEMES[1],
-            ThemeId::Ocean => HOST_THEMES[2],
+            ThemeId::Neutral => HOST_THEMES[0],
+            ThemeId::Green => HOST_THEMES[1],
+            ThemeId::Violet => HOST_THEMES[2],
             ThemeId::Indigo => HOST_THEMES[3],
-            ThemeId::Rose => HOST_THEMES[4],
+            ThemeId::Blue => HOST_THEMES[4],
             ThemeId::Amber => HOST_THEMES[5],
+            ThemeId::Rose => HOST_THEMES[6],
         }
     }
 }
@@ -98,12 +151,13 @@ impl FromStr for ThemeId {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "forest" | "canopy forest" => Ok(Self::Forest),
             "neutral" | "zinc" | "paper" | "canopy paper" => Ok(Self::Neutral),
-            "ocean" | "midnight" | "canopy midnight" => Ok(Self::Ocean),
-            "indigo" | "violet" => Ok(Self::Indigo),
-            "rose" | "crimson" => Ok(Self::Rose),
+            "green" | "forest" | "canopy forest" | "longbridge" => Ok(Self::Green),
+            "violet" => Ok(Self::Violet),
+            "indigo" => Ok(Self::Indigo),
+            "blue" | "ocean" | "midnight" | "canopy midnight" => Ok(Self::Blue),
             "amber" | "gold" => Ok(Self::Amber),
+            "rose" | "crimson" => Ok(Self::Rose),
             other => Err(UnknownThemeError(other.to_owned())),
         }
     }
@@ -128,6 +182,18 @@ impl FromStr for ThemeAppearanceMode {
     }
 }
 
+impl FromStr for ThemeDensity {
+    type Err = UnknownThemeError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "default" => Ok(Self::Default),
+            "compact" => Ok(Self::Compact),
+            other => Err(UnknownThemeError(other.to_owned())),
+        }
+    }
+}
+
 impl FromStr for ThemeRadius {
     type Err = UnknownThemeError;
 
@@ -142,283 +208,115 @@ impl FromStr for ThemeRadius {
 }
 
 impl ThemeRadius {
-    fn tokens(self) -> (&'static str, &'static str, &'static str) {
+    fn radius_px(self) -> &'static str {
         match self {
-            Self::Sharp => ("4px", "6px", "4px"),
-            Self::Default => ("8px", "12px", "7px"),
-            Self::Rounded => ("14px", "18px", "12px"),
+            Self::Sharp => "4px",
+            Self::Default => "10px",
+            Self::Rounded => "16px",
         }
     }
 }
 
-/// Color token palette for one appearance (light or dark) of a host theme preset.
-#[derive(Debug, Clone, Copy)]
-pub struct ThemePalette {
-    pub background: &'static str,
-    pub foreground: &'static str,
-    pub card: &'static str,
-    pub field: &'static str,
-    pub secondary: &'static str,
-    pub primary: &'static str,
-    pub primary_foreground: &'static str,
-    pub muted: &'static str,
-    pub muted_foreground: &'static str,
-    pub border: &'static str,
-    pub input: &'static str,
-    pub destructive: &'static str,
-    pub destructive_foreground: &'static str,
-}
-
-impl ThemePalette {
-    fn to_vars(self) -> Value {
-        json!({
-            "background": self.background,
-            "foreground": self.foreground,
-            "card": self.card,
-            "card-foreground": self.foreground,
-            "popover": self.card,
-            "popover-foreground": self.foreground,
-            "field": self.field,
-            "raised": self.secondary,
-            "secondary": self.secondary,
-            "secondary-foreground": self.foreground,
-            "primary": self.primary,
-            "primary-foreground": self.primary_foreground,
-            "muted": self.muted,
-            "muted-foreground": self.muted_foreground,
-            "accent": self.secondary,
-            "accent-foreground": self.foreground,
-            "border": self.border,
-            "input": self.input,
-            "ring": self.primary,
-            "destructive": self.destructive,
-            "destructive-foreground": self.destructive_foreground,
-        })
-    }
-}
-
-/// Host-owned theme preset with both light and dark palettes.
+/// Official `nsh-longbridge` theme preset metadata and bundled JSON source.
 #[derive(Debug, Clone, Copy)]
 pub struct HostThemePreset {
     pub id: ThemeId,
     pub name: &'static str,
     pub swatch: &'static str,
-    pub light: ThemePalette,
-    pub dark: ThemePalette,
+    pub light_bg: &'static str,
+    pub dark_bg: &'static str,
+    pub theme_json: Option<&'static str>,
 }
 
 pub const HOST_THEMES: &[HostThemePreset] = &[
     HostThemePreset {
-        id: ThemeId::Forest,
-        name: "Forest",
-        swatch: "#34d399",
-        light: ThemePalette {
-            background: "#f6f8f7",
-            foreground: "#101916",
-            card: "#ffffff",
-            field: "#ffffff",
-            secondary: "#eaf0ed",
-            primary: "#0f766e",
-            primary_foreground: "#ffffff",
-            muted: "#eef3f0",
-            muted_foreground: "#566861",
-            border: "#d7e1dc",
-            input: "#c5d3cc",
-            destructive: "#dc2626",
-            destructive_foreground: "#ffffff",
-        },
-        dark: ThemePalette {
-            background: "#0f1412",
-            foreground: "#edf3f0",
-            card: "#161d1a",
-            field: "#111815",
-            secondary: "#202a25",
-            primary: "#34d399",
-            primary_foreground: "#04160e",
-            muted: "#1c2521",
-            muted_foreground: "#8fa399",
-            border: "#283630",
-            input: "#30423a",
-            destructive: "#f87171",
-            destructive_foreground: "#1c0606",
-        },
-    },
-    HostThemePreset {
         id: ThemeId::Neutral,
         name: "Neutral",
-        swatch: "#71717a",
-        light: ThemePalette {
-            background: "#fafafa",
-            foreground: "#18181b",
-            card: "#ffffff",
-            field: "#ffffff",
-            secondary: "#f4f4f5",
-            primary: "#18181b",
-            primary_foreground: "#fafafa",
-            muted: "#f4f4f5",
-            muted_foreground: "#71717a",
-            border: "#e4e4e7",
-            input: "#d4d4d8",
-            destructive: "#dc2626",
-            destructive_foreground: "#ffffff",
-        },
-        dark: ThemePalette {
-            background: "#09090b",
-            foreground: "#fafafa",
-            card: "#121215",
-            field: "#0d0d10",
-            secondary: "#27272a",
-            primary: "#fafafa",
-            primary_foreground: "#18181b",
-            muted: "#1c1c20",
-            muted_foreground: "#a1a1aa",
-            border: "#27272a",
-            input: "#3f3f46",
-            destructive: "#f87171",
-            destructive_foreground: "#1c0606",
-        },
+        swatch: "#e4e4e7",
+        light_bg: "#ffffff",
+        dark_bg: "#09090b",
+        theme_json: None,
     },
     HostThemePreset {
-        id: ThemeId::Ocean,
-        name: "Ocean",
-        swatch: "#38bdf8",
-        light: ThemePalette {
-            background: "#f5f8fc",
-            foreground: "#0f172a",
-            card: "#ffffff",
-            field: "#ffffff",
-            secondary: "#e9eff7",
-            primary: "#0284c7",
-            primary_foreground: "#ffffff",
-            muted: "#edf2f8",
-            muted_foreground: "#5b6b82",
-            border: "#d6e0ec",
-            input: "#c3d2e3",
-            destructive: "#e11d48",
-            destructive_foreground: "#ffffff",
-        },
-        dark: ThemePalette {
-            background: "#0e1117",
-            foreground: "#eef1f8",
-            card: "#161b24",
-            field: "#11151d",
-            secondary: "#212836",
-            primary: "#60a5fa",
-            primary_foreground: "#061429",
-            muted: "#1b212d",
-            muted_foreground: "#8e9bb2",
-            border: "#293244",
-            input: "#333f55",
-            destructive: "#fb7185",
-            destructive_foreground: "#1f050b",
-        },
+        id: ThemeId::Green,
+        name: "Green",
+        swatch: "#34d399",
+        light_bg: "#ffffff",
+        dark_bg: "#09090b",
+        theme_json: Some(GREEN_THEME_JSON),
+    },
+    HostThemePreset {
+        id: ThemeId::Violet,
+        name: "Violet",
+        swatch: "#a78bfa",
+        light_bg: "#ffffff",
+        dark_bg: "#09090b",
+        theme_json: Some(VIOLET_THEME_JSON),
     },
     HostThemePreset {
         id: ThemeId::Indigo,
         name: "Indigo",
         swatch: "#818cf8",
-        light: ThemePalette {
-            background: "#f7f7fc",
-            foreground: "#17152a",
-            card: "#ffffff",
-            field: "#ffffff",
-            secondary: "#ededf8",
-            primary: "#4f46e5",
-            primary_foreground: "#ffffff",
-            muted: "#f0f0f9",
-            muted_foreground: "#62607d",
-            border: "#dcdcef",
-            input: "#cacae6",
-            destructive: "#dc2626",
-            destructive_foreground: "#ffffff",
-        },
-        dark: ThemePalette {
-            background: "#10101a",
-            foreground: "#eff0fa",
-            card: "#171726",
-            field: "#12121f",
-            secondary: "#232338",
-            primary: "#818cf8",
-            primary_foreground: "#0e0c29",
-            muted: "#1d1d30",
-            muted_foreground: "#9796b5",
-            border: "#2c2c46",
-            input: "#39395a",
-            destructive: "#fb7185",
-            destructive_foreground: "#1f050b",
-        },
+        light_bg: "#ffffff",
+        dark_bg: "#09090b",
+        theme_json: Some(INDIGO_THEME_JSON),
     },
     HostThemePreset {
-        id: ThemeId::Rose,
-        name: "Rose",
-        swatch: "#fb7185",
-        light: ThemePalette {
-            background: "#fbf7f8",
-            foreground: "#1f1215",
-            card: "#ffffff",
-            field: "#ffffff",
-            secondary: "#f6ebee",
-            primary: "#e11d48",
-            primary_foreground: "#ffffff",
-            muted: "#f7eef0",
-            muted_foreground: "#785a62",
-            border: "#ebd9de",
-            input: "#dfc4cc",
-            destructive: "#be123c",
-            destructive_foreground: "#ffffff",
-        },
-        dark: ThemePalette {
-            background: "#161012",
-            foreground: "#f8eef0",
-            card: "#1f1619",
-            field: "#191214",
-            secondary: "#2e2025",
-            primary: "#fb7185",
-            primary_foreground: "#27060d",
-            muted: "#261b1f",
-            muted_foreground: "#b0939b",
-            border: "#3b2930",
-            input: "#4d363e",
-            destructive: "#f87171",
-            destructive_foreground: "#1c0606",
-        },
+        id: ThemeId::Blue,
+        name: "Blue",
+        swatch: "#60a5fa",
+        light_bg: "#ffffff",
+        dark_bg: "#09090b",
+        theme_json: Some(BLUE_THEME_JSON),
     },
     HostThemePreset {
         id: ThemeId::Amber,
         name: "Amber",
         swatch: "#f59e0b",
-        light: ThemePalette {
-            background: "#faf8f5",
-            foreground: "#1c160e",
-            card: "#ffffff",
-            field: "#ffffff",
-            secondary: "#f3ede3",
-            primary: "#d97706",
-            primary_foreground: "#ffffff",
-            muted: "#f5efe6",
-            muted_foreground: "#756552",
-            border: "#e8dfd0",
-            input: "#dbceb9",
-            destructive: "#dc2626",
-            destructive_foreground: "#ffffff",
-        },
-        dark: ThemePalette {
-            background: "#15120e",
-            foreground: "#f7f2ea",
-            card: "#1e1913",
-            field: "#18140f",
-            secondary: "#2c241b",
-            primary: "#f59e0b",
-            primary_foreground: "#1f1202",
-            muted: "#241e17",
-            muted_foreground: "#ad9d88",
-            border: "#382e22",
-            input: "#4a3d2d",
-            destructive: "#f87171",
-            destructive_foreground: "#1c0606",
-        },
+        light_bg: "#ffffff",
+        dark_bg: "#09090b",
+        theme_json: Some(AMBER_THEME_JSON),
+    },
+    HostThemePreset {
+        id: ThemeId::Rose,
+        name: "Rose",
+        swatch: "#fb7185",
+        light_bg: "#ffffff",
+        dark_bg: "#09090b",
+        theme_json: Some(ROSE_THEME_JSON),
     },
 ];
+
+fn merge_css_vars(target: &mut Map<String, Value>, raw_json: &str) {
+    let Ok(parsed) = serde_json::from_str::<Value>(raw_json) else {
+        return;
+    };
+
+    let Some(css_vars) = parsed.get("cssVars").and_then(Value::as_object) else {
+        return;
+    };
+
+    for section in ["theme", "light", "dark"] {
+        let Some(entries) = css_vars.get(section).and_then(Value::as_object) else {
+            continue;
+        };
+
+        let dest = target
+            .entry(section)
+            .or_insert_with(|| Value::Object(Map::new()));
+
+        if let Some(dest_obj) = dest.as_object_mut() {
+            for (k, v) in entries {
+                dest_obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
+/// Clamps a requested base font size into the supported range.
+pub fn clamp_font_size(size: u16) -> u16 {
+    size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+}
 
 impl ThemeSettings {
     pub fn preset(self) -> HostThemePreset {
@@ -429,32 +327,71 @@ impl ThemeSettings {
         !matches!(self.appearance, ThemeAppearanceMode::Light)
     }
 
+    /// Serializes the active settings as an `nsh-longbridge` theme payload.
     pub fn to_json(self) -> Value {
         let preset = self.preset();
-        let light_vars = preset.light.to_vars();
-        let dark_vars = preset.dark.to_vars();
+        let mut css_vars = Map::new();
 
-        let (resolved_light, resolved_dark, appearance) = match self.appearance {
-            ThemeAppearanceMode::System => (light_vars, dark_vars, "system"),
-            ThemeAppearanceMode::Light => (light_vars.clone(), light_vars, "light"),
-            ThemeAppearanceMode::Dark => (dark_vars.clone(), dark_vars, "dark"),
+        if let Some(raw) = preset.theme_json {
+            merge_css_vars(&mut css_vars, raw);
+        }
+
+        if matches!(self.density, ThemeDensity::Compact) {
+            merge_css_vars(&mut css_vars, COMPACT_DENSITY_JSON);
+        }
+
+        let base = clamp_font_size(self.font_size);
+        let sm = base.saturating_sub(2).max(11);
+        let xs = base.saturating_sub(4).max(10);
+        let base_lh = ((f64::from(base) * 1.5).round()) as u16;
+        let sm_lh = ((f64::from(sm) * 1.43).round()) as u16;
+        let xs_lh = ((f64::from(xs) * 1.33).round()) as u16;
+
+        let theme_section = css_vars
+            .entry("theme")
+            .or_insert_with(|| Value::Object(Map::new()));
+
+        if let Some(obj) = theme_section.as_object_mut() {
+            obj.insert("radius".into(), Value::String(self.radius.radius_px().into()));
+            obj.insert("text-control".into(), Value::String(format!("{sm}px")));
+            obj.insert("text-base".into(), Value::String(format!("{base}px")));
+            obj.insert(
+                "text-base--line-height".into(),
+                Value::String(format!("{base_lh}px")),
+            );
+            obj.insert("text-sm".into(), Value::String(format!("{sm}px")));
+            obj.insert(
+                "text-sm--line-height".into(),
+                Value::String(format!("{sm_lh}px")),
+            );
+            obj.insert("text-xs".into(), Value::String(format!("{xs}px")));
+            obj.insert(
+                "text-xs--line-height".into(),
+                Value::String(format!("{xs_lh}px")),
+            );
+        }
+
+        let appearance = match self.appearance {
+            ThemeAppearanceMode::System => "system",
+            ThemeAppearanceMode::Light => "light",
+            ThemeAppearanceMode::Dark => "dark",
         };
-
-        let (radius, radius_card, radius_control) = self.radius.tokens();
 
         json!({
             "name": preset.name,
             "appearance": appearance,
-            "cssVars": {
-                "theme": {
-                    "radius": radius,
-                    "radius-card": radius_card,
-                    "radius-control": radius_control,
-                },
-                "light": resolved_light,
-                "dark": resolved_dark,
-            }
+            "cssVars": css_vars,
         })
+    }
+
+    /// Loads locally persisted theme preferences, falling back to defaults.
+    pub fn load_local() -> Self {
+        load_local_settings().unwrap_or_default()
+    }
+
+    /// Persists theme preferences locally for subsequent launches.
+    pub fn save_local(self) {
+        save_local_settings(self);
     }
 }
 
@@ -462,10 +399,83 @@ impl HostThemePreset {
     pub fn to_json(self) -> Value {
         ThemeSettings {
             theme: self.id,
-            appearance: ThemeAppearanceMode::Dark,
-            radius: ThemeRadius::Default,
+            ..ThemeSettings::default()
         }
         .to_json()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn preferences_path() -> Option<std::path::PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return Some(std::path::PathBuf::from(xdg).join("canopy").join("preferences.json"));
+    }
+
+    let home = std::env::var_os("HOME")?;
+    let base = if cfg!(target_os = "ios") {
+        std::path::PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("canopy")
+    } else {
+        std::path::PathBuf::from(home).join(".config").join("canopy")
+    };
+
+    Some(base.join("preferences.json"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_local_settings() -> Option<ThemeSettings> {
+    let path = preferences_path()?;
+    let contents = std::fs::read_to_string(path).ok()?;
+    let mut settings = serde_json::from_str::<ThemeSettings>(&contents).ok()?;
+
+    settings.font_size = clamp_font_size(settings.font_size);
+    Some(settings)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_local_settings(settings: ThemeSettings) {
+    let Some(path) = preferences_path() else {
+        return;
+    };
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    if let Ok(json) = serde_json::to_string_pretty(&settings) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+const WEB_THEME_STORAGE_KEY: &str = "canopy.theme";
+
+#[cfg(target_arch = "wasm32")]
+fn load_local_settings() -> Option<ThemeSettings> {
+    let storage = web_sys::window()?.local_storage().ok()??;
+    let raw = storage.get_item(WEB_THEME_STORAGE_KEY).ok()??;
+    let mut settings = serde_json::from_str::<ThemeSettings>(&raw).ok()?;
+
+    settings.font_size = clamp_font_size(settings.font_size);
+    Some(settings)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_local_settings(settings: ThemeSettings) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+
+    let Ok(Some(storage)) = window.local_storage() else {
+        return;
+    };
+
+    if let Ok(raw) = serde_json::to_string(&settings) {
+        let _ = storage.set_item(WEB_THEME_STORAGE_KEY, &raw);
     }
 }
 
@@ -474,24 +484,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn theme_id_parses_display_and_legacy_names() {
+    fn theme_id_parses_official_and_legacy_names() {
         assert_eq!("Canopy Paper".parse::<ThemeId>().unwrap(), ThemeId::Neutral);
-        assert_eq!("midnight".parse::<ThemeId>().unwrap(), ThemeId::Ocean);
-        assert_eq!("forest".parse::<ThemeId>().unwrap(), ThemeId::Forest);
+        assert_eq!("forest".parse::<ThemeId>().unwrap(), ThemeId::Green);
+        assert_eq!("green".parse::<ThemeId>().unwrap(), ThemeId::Green);
+        assert_eq!("midnight".parse::<ThemeId>().unwrap(), ThemeId::Blue);
+        assert_eq!("violet".parse::<ThemeId>().unwrap(), ThemeId::Violet);
         assert_eq!("indigo".parse::<ThemeId>().unwrap(), ThemeId::Indigo);
         assert!("unknown".parse::<ThemeId>().is_err());
     }
 
     #[test]
-    fn theme_settings_system_emits_distinct_light_and_dark_vars() {
+    fn theme_settings_merges_official_preset_density_and_font_scale() {
         let json = ThemeSettings {
-            theme: ThemeId::Forest,
+            theme: ThemeId::Green,
             appearance: ThemeAppearanceMode::System,
+            density: ThemeDensity::Compact,
             radius: ThemeRadius::Rounded,
+            font_size: 18,
         }
         .to_json();
 
-        assert_ne!(json["cssVars"]["light"]["background"], json["cssVars"]["dark"]["background"]);
-        assert_eq!(json["cssVars"]["theme"]["radius"], "14px");
+        assert_eq!(json["appearance"], "system");
+        assert_eq!(json["cssVars"]["theme"]["radius"], "16px");
+        assert_eq!(json["cssVars"]["theme"]["control-height"], "28px");
+        assert_eq!(json["cssVars"]["theme"]["text-base"], "18px");
+        assert_eq!(json["cssVars"]["theme"]["text-control"], "16px");
+        assert!(json["cssVars"]["light"]["primary"].is_string());
+        assert!(json["cssVars"]["dark"]["primary"].is_string());
+        assert_ne!(
+            json["cssVars"]["light"]["primary"],
+            json["cssVars"]["dark"]["primary"],
+        );
     }
 }

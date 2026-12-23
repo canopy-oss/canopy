@@ -814,7 +814,7 @@ pub(crate) fn build_runtime_object<'js>(
     }
 
     {
-        let rt = runtime;
+        let rt = runtime.clone();
 
         obj.set(
             "listUsers",
@@ -844,6 +844,37 @@ pub(crate) fn build_runtime_object<'js>(
                         }
                     },
                 ),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime.clone();
+
+        obj.set(
+            "describePlugin",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>, name: String, version: String| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let identity = PluginIdentity::new(
+                            name.try_into()
+                                .map_err(|err| runtime_err(&ctx, format!("{err}")))?,
+                            version
+                                .try_into()
+                                .map_err(|err| runtime_err(&ctx, format!("{err}")))?,
+                        );
+
+                        let manifest = rt
+                            .describe_plugin(identity)
+                            .await
+                            .map_err(|err| from_runtime_err(&ctx, err))?;
+
+                        json_to_value(&ctx, &manifest)
+                    }
+                }),
             )?,
         )?;
     }

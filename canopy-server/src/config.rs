@@ -331,7 +331,6 @@ ttl = "10m"
 max_capacity = 2048
 
 [rpc]
-manifest_cache_capacity = 512
 max_payload_bytes = 2048
 
 [rpc.idempotency]
@@ -340,6 +339,7 @@ lease_duration = "45s"
 
 [plugin_executor]
 invocation_timeout = "10s"
+manifest_cache_capacity = 512
 
 [worker.queue]
 concurrency = 4
@@ -388,7 +388,6 @@ channel_capacity = 1024
         assert!(config.agents.allow_stdio);
         assert_eq!(config.oidc_provider_cache.ttl, Duration::from_secs(600));
         assert_eq!(config.oidc_provider_cache.max_capacity.get(), 2048);
-        assert_eq!(config.rpc.manifest_cache_capacity.get(), 512);
         assert_eq!(config.rpc.max_payload_bytes, 2048);
         assert_eq!(config.rpc.idempotency.ttl, Duration::from_secs(3600));
         assert_eq!(
@@ -398,6 +397,13 @@ channel_capacity = 1024
         assert_eq!(
             config.plugin_executor.invocation_timeout,
             Duration::from_secs(10)
+        );
+        assert_eq!(
+            config
+                .plugin_executor
+                .manifest_cache_capacity
+                .map(std::num::NonZeroUsize::get),
+            Some(512)
         );
         assert_eq!(config.worker.queue.concurrency, 4);
         assert_eq!(

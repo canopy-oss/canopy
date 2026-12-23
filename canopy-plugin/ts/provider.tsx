@@ -46,12 +46,19 @@ export type ServiceEventHandlers<S> = {
   [K in keyof ServiceEvents<S> & string]?: (payload: ServiceEvents<S>[K]) => void;
 };
 
+/** Summary of the active tenant passed by the Canopy host. */
+export interface TenantSummary {
+  readonly slug: string;
+  readonly name: string;
+}
+
 /** Typed Canopy host interface returned by `useCanopy<S>()`. */
 export interface CanopyHook<S> {
   readonly rpc: ServiceClient<S>;
   readonly linkState: Accessor<HostLinkStateWire>;
   readonly theme: Accessor<CanopyTheme | null>;
   readonly currentUser: Accessor<UserProfileWire | null>;
+  readonly tenant: Accessor<TenantSummary | null>;
   onEvent(handler: ((event: ServiceEvent<S>) => void) | ServiceEventHandlers<S>): () => void;
   getUsers(ids: readonly string[]): Promise<Record<string, UserProfileWire>>;
   listUsers(query?: UserQueryRequest): Promise<UserPageWire>;
@@ -68,6 +75,7 @@ interface CanopyContextValue {
   readonly linkState: Accessor<HostLinkStateWire>;
   readonly theme: Accessor<CanopyTheme | null>;
   readonly currentUser: Accessor<UserProfileWire | null>;
+  readonly tenant: Accessor<TenantSummary | null>;
   call(fn: string, args: unknown[]): Promise<unknown>;
   subscribe(handler: (event: PluginEventPayload) => void): () => void;
   getUsers(ids: readonly string[]): Promise<Record<string, UserProfileWire>>;
@@ -128,6 +136,18 @@ export function CanopyProvider(props: CanopyProviderProps): JSX.Element {
   const linkState = signal<HostLinkStateWire>(initialLinkState(params));
   const theme = signal<CanopyTheme | null>(params.theme ?? null);
   const currentUser = signal<UserProfileWire | null>(params.currentUser ?? null);
+  const rawTenant = (params as { tenant?: unknown }).tenant;
+  const tenant = signal<TenantSummary | null>(
+    rawTenant &&
+      typeof rawTenant === "object" &&
+      typeof (rawTenant as { slug?: unknown }).slug === "string" &&
+      typeof (rawTenant as { name?: unknown }).name === "string"
+      ? {
+          slug: (rawTenant as { slug: string }).slug,
+          name: (rawTenant as { name: string }).name,
+        }
+      : null,
+  );
   const listeners = new Set<(event: PluginEventPayload) => void>();
 
   const getUsers = async (ids: readonly string[]): Promise<Record<string, UserProfileWire>> => {
@@ -202,6 +222,7 @@ export function CanopyProvider(props: CanopyProviderProps): JSX.Element {
     linkState,
     theme,
     currentUser,
+    tenant,
     call: (fn, args) =>
       host.call(HOST_CHANNELS.rpc, {
         function: fn,
@@ -320,6 +341,7 @@ export function useCanopy<S = unknown>(): CanopyHook<S> {
     linkState: ctx.linkState,
     theme: ctx.theme,
     currentUser: ctx.currentUser,
+    tenant: ctx.tenant,
     onEvent,
     getUsers: ctx.getUsers,
     listUsers: ctx.listUsers,

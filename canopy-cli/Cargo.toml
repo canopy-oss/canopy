@@ -9,15 +9,24 @@ name = "canopy"
 path = "src/main.rs"
 
 [features]
+default = []
 mock = ["dep:mockall"]
+embed-web-runtime = ["dep:zstd"]
 
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
 canopy-client = { path = "../canopy-client", features = ["keyring", "oauth-desktop"] }
 canopy-host-nsh = { path = "../canopy-host-nsh" }
-canopy-plugin-registry = { path = "../canopy-plugin-registry" }
+canopy-plugin = { path = "../canopy-plugin" }
+canopy-plugin-cache = { path = "../canopy-plugin-cache" }
+canopy-plugin-executor-quickjs = { path = "../canopy-plugin-executor-quickjs" }
+canopy-plugin-registry = { path = "../canopy-plugin-registry", features = ["oci"] }
 canopy-protocol = { path = "../canopy-protocol" }
+canopy-server-repositories = { path = "../canopy-server-repositories" }
+canopy-services = { path = "../canopy-services" }
+chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = "0.29.0"
 dirs = "6"
@@ -43,6 +52,11 @@ toml = "0.8"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
+zstd = { version = "0.14", optional = true }
+
+[build-dependencies]
+serde_json = "1"
+zstd = { version = "0.14", optional = true }
 
 [dev-dependencies]
 canopy-plugin-registry = { path = "../canopy-plugin-registry", features = ["mock"] }

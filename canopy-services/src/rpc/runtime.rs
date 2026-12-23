@@ -1,9 +1,10 @@
 //! Transaction-backed [`CanopyPluginRuntime`] enforcing parent/child authorization policy.
 
-use std::num::NonZeroU16;
+use std::{num::NonZeroU16, sync::Arc};
 
 use async_trait::async_trait;
-use canopy_protocol::{AcpSessionId, JsonObject};
+use canopy_plugin_cache::PluginIdentity;
+use canopy_protocol::{AcpSessionId, JsonObject, PluginApiManifest};
 use canopy_server_repositories::{
     acp_session::{NewAcpSession, NewAcpSessionSubscription},
     plugin::{
@@ -19,8 +20,8 @@ use uuid::Uuid;
 use crate::{acp::NewAgentSession, authz::AuthorizationService};
 
 use super::{
-    CanopyPluginRuntime, InstanceUserProfilePage, InstanceUserQuery, PluginRuntimeError,
-    UserProfile, membership_filter_for_policy,
+    CanopyPluginRuntime, InstanceUserProfilePage, InstanceUserQuery, PluginDescriber,
+    PluginRuntimeError, UserProfile, membership_filter_for_policy, validation::ValidatePayload,
 };
 
 /// Initial ACP prompt buffered during a plugin transaction until commit succeeds.
@@ -35,17 +36,23 @@ pub(super) struct TransactionalPluginRuntime {
     instance_id: PluginInstanceId,
     transaction: Mutex<Box<dyn PluginRepositoryTransaction>>,
     pending_sessions: Mutex<Vec<PendingAgentSession>>,
+    describer: Arc<dyn PluginDescriber>,
+    max_payload_bytes: usize,
 }
 
 impl TransactionalPluginRuntime {
     pub(super) fn new(
         instance_id: PluginInstanceId,
         transaction: Box<dyn PluginRepositoryTransaction>,
+        describer: Arc<dyn PluginDescriber>,
+        max_payload_bytes: usize,
     ) -> Self {
         Self {
             instance_id,
             transaction: Mutex::new(transaction),
             pending_sessions: Mutex::new(Vec::new()),
+            describer,
+            max_payload_bytes,
         }
     }
 
@@ -352,6 +359,21 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
             next: page.next,
         })
     }
+
+    async fn describe_plugin(
+        &self,
+        identity: PluginIdentity,
+    ) -> Result<Option<PluginApiManifest>, PluginRuntimeError> {
+        let Ok(data) = self.describer.describe(&identity).await else {
+            return Ok(None);
+        };
+
+        if data.validate(self.max_payload_bytes).is_err() {
+            return Ok(None);
+        }
+
+        Ok(Some((*data.value).clone()))
+    }
 }
 
 #[cfg(test)]
@@ -413,7 +435,12 @@ mod tests {
             }
         });
 
-        let runtime = TransactionalPluginRuntime::new(caller, Box::new(tx));
+        let runtime = TransactionalPluginRuntime::new(
+            caller,
+            Box::new(tx),
+            Arc::new(crate::rpc::MockPluginDescriber::new()),
+            64 * 1024,
+        );
 
         let direct = runtime.get_child_instance(child).await.unwrap();
 

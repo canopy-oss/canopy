@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::{
     ShellMode, ShellProfileStatus, ShellProfileSummary, ShellState, ShellUserSummary,
-    ThemeAppearanceMode, ThemeId, ThemeRadius, ThemeSettings,
+    ThemeAppearanceMode, ThemeDensity, ThemeId, ThemeRadius, ThemeSettings, clamp_font_size,
 };
 
 const MAX_USER_PHOTO_BYTES: usize = 5 * 1024 * 1024;
@@ -203,8 +203,12 @@ pub struct HostCore<S> {
 
 impl<S> HostCore<S> {
     pub fn new(fixed_server: bool) -> Self {
+        Self::with_theme(fixed_server, ThemeSettings::default())
+    }
+
+    pub fn with_theme(fixed_server: bool, theme: ThemeSettings) -> Self {
         Self {
-            theme: ThemeSettings::default(),
+            theme,
             fixed_server,
             profile_order: Vec::new(),
             sessions: HashMap::new(),
@@ -282,7 +286,9 @@ impl<S> HostCore<S> {
         &mut self,
         theme_id: Option<ThemeId>,
         appearance: Option<ThemeAppearanceMode>,
+        density: Option<ThemeDensity>,
         radius: Option<ThemeRadius>,
+        font_size: Option<u16>,
     ) -> ThemeSettings {
         if let Some(id) = theme_id {
             self.theme.theme = id;
@@ -292,8 +298,16 @@ impl<S> HostCore<S> {
             self.theme.appearance = mode;
         }
 
+        if let Some(d) = density {
+            self.theme.density = d;
+        }
+
         if let Some(r) = radius {
             self.theme.radius = r;
+        }
+
+        if let Some(size) = font_size {
+            self.theme.font_size = clamp_font_size(size);
         }
 
         self.theme
@@ -399,6 +413,23 @@ impl<S> HostCore<S> {
             .get(&surface.profile)
             .and_then(ProfileSession::connected)
             .map(|connected| &connected.current_user)
+    }
+
+    pub fn tenant_for_surface(&self, surface_id: &str) -> Option<TenantSummaryWire> {
+        let surface = self.surfaces.get(surface_id)?;
+        let session = self.sessions.get(&surface.profile)?;
+
+        let slug = session
+            .connected()
+            .map(|connected| connected.tenant_slug.clone())
+            .unwrap_or_else(|| session.profile.name.to_string());
+        let name = session
+            .profile
+            .label
+            .clone()
+            .unwrap_or_else(|| slug.clone());
+
+        Some(TenantSummaryWire { slug, name })
     }
 
     pub fn child_mount_client(
@@ -815,10 +846,20 @@ pub async fn dispatch_list_users(
 }
 
 /// Builds the initial `host.params` map injected into a mounted plugin surface (`theme`, `linkState`, and `currentUser`).
+/// Summary of the active tenant injected into plugin `host.params`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantSummaryWire {
+    pub slug: String,
+    pub name: String,
+}
+
+/// Builds the initial `host.params` map injected into a mounted plugin surface.
 pub fn plugin_host_params(
     theme: ThemeSettings,
     link_state: HostLinkStateWire,
     current_user: &UserProfileWire,
+    tenant: Option<&TenantSummaryWire>,
 ) -> Map<String, Value> {
     let mut params = Map::new();
     params.insert("theme".into(), theme.to_json());
@@ -830,6 +871,13 @@ pub fn plugin_host_params(
         "currentUser".into(),
         serde_json::to_value(current_user).expect("UserProfileWire serializes"),
     );
+
+    if let Some(tenant) = tenant {
+        params.insert(
+            "tenant".into(),
+            serde_json::to_value(tenant).expect("TenantSummaryWire serializes"),
+        );
+    }
 
     params
 }

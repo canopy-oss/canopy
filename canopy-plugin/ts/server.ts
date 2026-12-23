@@ -438,6 +438,11 @@ export interface ObjectPage<T = unknown> {
   next: ObjectCursorWire | null;
 }
 
+export interface PluginManifestWire {
+  description?: string | null;
+  config_schema?: JsonSchema | null;
+}
+
 export interface CanopyRuntime {
   putObject<T = unknown>(input: {
     key: CompositeKeyWire;
@@ -460,6 +465,7 @@ export interface CanopyRuntime {
   getUser(id: string): Promise<UserProfileWire | null>;
   getUsers(ids: string[]): Promise<UserProfileWire[]>;
   listUsers(query?: UserQueryRequest): Promise<UserPageWire>;
+  describePlugin(name: string, version: string): Promise<PluginManifestWire | null>;
 }
 
 export interface RpcContext<Config = Record<string, unknown>> {

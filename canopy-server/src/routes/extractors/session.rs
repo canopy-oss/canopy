@@ -262,6 +262,8 @@ pub(in crate::routes) mod tests {
             }))
         });
 
+        repo.expect_extend().returning(|_, _| Ok(()));
+
         let mut users = MockUserRepository::new();
 
         users.expect_get().returning(|_, id| {

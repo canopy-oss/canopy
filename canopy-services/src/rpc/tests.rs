@@ -59,7 +59,7 @@ fn authorization(plugins: Arc<dyn PluginRepository>) -> Arc<AuthorizationService
 }
 
 #[tokio::test]
-async fn describe_instance_caches_manifest_from_executor() {
+async fn describe_instance_returns_manifest_from_describer() {
     let tenant_id: TenantId = Uuid::from_u128(1).into();
     let user_id: UserId = Uuid::from_u128(5).into();
     let instance_id: PluginInstanceId = Uuid::from_u128(2).into();
@@ -74,11 +74,11 @@ async fn describe_instance_caches_manifest_from_executor() {
         .expect_get_instance()
         .returning(|_, id| Ok(Some(sample_instance(id))));
 
-    let mut executor = MockPluginExecutor::new();
+    let mut describer = MockPluginDescriber::new();
 
-    executor.expect_describe().once().returning(|_| {
+    describer.expect_describe().once().returning(|_| {
         Ok(PluginData::new(
-            PluginApiManifest {
+            Arc::new(PluginApiManifest {
                 description: Some("Mocked plugin".into()),
                 config_schema: None,
                 methods: vec![MethodDescriptor {
@@ -87,7 +87,7 @@ async fn describe_instance_caches_manifest_from_executor() {
                     input_schema: ParameterSchema::object(),
                 }],
                 events: vec![],
-            },
+            }),
             128,
         ))
     });
@@ -99,12 +99,13 @@ async fn describe_instance_caches_manifest_from_executor() {
         Arc::new(MockIdempotencyRepository::new()),
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(executor),
+        Arc::new(MockPluginExecutor::new()),
+        Arc::new(describer),
         None,
         PluginServiceConfig::default(),
     );
 
-    let first = service
+    let described = service
         .describe_instance(
             &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
             instance_id,
@@ -112,17 +113,8 @@ async fn describe_instance_caches_manifest_from_executor() {
         .await
         .unwrap();
 
-    let second = service
-        .describe_instance(
-            &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, uuid::Uuid::nil()),
-            instance_id,
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(first.manifest.description.as_deref(), Some("Mocked plugin"));
-    assert_eq!(first.manifest.methods[0].name, "ping");
-    assert!(Arc::ptr_eq(&first.manifest, &second.manifest));
+    assert_eq!(described.manifest.description.as_deref(), Some("Mocked plugin"));
+    assert_eq!(described.manifest.methods[0].name, "ping");
 }
 
 #[tokio::test]
@@ -140,8 +132,8 @@ async fn describe_instance_rejects_unauthorized_caller() {
 
     plugins.expect_get_instance().never();
 
-    let mut executor = MockPluginExecutor::new();
-    executor.expect_describe().never();
+    let mut describer = MockPluginDescriber::new();
+    describer.expect_describe().never();
 
     let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
 
@@ -150,7 +142,8 @@ async fn describe_instance_rejects_unauthorized_caller() {
         Arc::new(MockIdempotencyRepository::new()),
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
-        Arc::new(executor),
+        Arc::new(MockPluginExecutor::new()),
+        Arc::new(describer),
         None,
         PluginServiceConfig::default(),
     );
@@ -259,6 +252,7 @@ async fn execute_rpc_resolves_inherited_events_commits_and_publishes() {
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
         None,
         PluginServiceConfig::default(),
     );
@@ -345,6 +339,7 @@ async fn execute_rpc_rolls_back_and_skips_events_on_plugin_error() {
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
         None,
         PluginServiceConfig::default(),
     );
@@ -430,6 +425,7 @@ async fn execute_rpc_rejects_oversized_plugin_error_details_as_plugin_fault() {
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
         None,
         PluginServiceConfig {
             max_payload_bytes: 64,
@@ -471,6 +467,7 @@ async fn execute_rpc_rejects_oversized_payload_before_authorization() {
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
         None,
         config,
     );
@@ -571,6 +568,7 @@ async fn execute_rpc_does_not_publish_events_when_commit_fails() {
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
         None,
         PluginServiceConfig::default(),
     );
@@ -652,6 +650,7 @@ async fn execute_rpc_rejects_oversized_executor_response_and_rolls_back() {
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
         None,
         config,
     );
@@ -746,6 +745,7 @@ async fn execute_rpc_enqueues_event_tasks_inside_transaction_before_commit() {
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
         None,
         PluginServiceConfig::default(),
     );
@@ -829,6 +829,7 @@ async fn execute_rpc_replays_cached_ok_without_executing_or_emitting_events() {
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
         None,
         PluginServiceConfig::default(),
     );
@@ -910,6 +911,7 @@ async fn execute_rpc_replays_cached_plugin_error_without_executing() {
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
         None,
         PluginServiceConfig::default(),
     );
@@ -997,6 +999,7 @@ async fn execute_rpc_returns_conflict_when_idempotency_key_is_in_flight() {
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
         None,
         PluginServiceConfig::default(),
     );
@@ -1073,6 +1076,7 @@ async fn execute_rpc_returns_key_mismatch_for_different_payload() {
         Arc::new(MockUserRepository::new()),
         authorization(plugins),
         Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
         None,
         PluginServiceConfig::default(),
     );

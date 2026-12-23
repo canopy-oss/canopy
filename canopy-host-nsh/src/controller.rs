@@ -19,10 +19,10 @@ use serde_json::{Map, Value, json};
 use crate::{
     HostCore, MountedPluginMeta, PluginEventHandle, ProfileSession, ProfileSessionState,
     SHELL_CAPABILITIES, SHELL_JS, ShellState, SurfaceRegistrar, ThemeAppearanceMode, ThemeId,
-    ThemeRadius, ThemeSettings, capabilities_json,
+    ThemeDensity, ThemeRadius, ThemeSettings, capabilities_json,
     channel::{build_plugin_bundle, configure_host_channel},
     core::{
-        SESSION_EXPIRED_MESSAGE, derive_profile_name, fetch_plugin_source,
+        SESSION_EXPIRED_MESSAGE, TenantSummaryWire, derive_profile_name, fetch_plugin_source,
         fetch_user_photo_data_url, user_profile_to_wire,
     },
 };
@@ -128,7 +128,7 @@ impl HostController {
             oauth,
             login,
             shell_channel: HostChannel::new(),
-            core: Mutex::new(HostCore::new(false)),
+            core: Mutex::new(HostCore::with_theme(false, ThemeSettings::load_local())),
         });
 
         controller.configure_shell_channel();
@@ -281,13 +281,26 @@ impl HostController {
                         .get("appearance")
                         .and_then(Value::as_str)
                         .and_then(|raw| raw.parse::<ThemeAppearanceMode>().ok());
+                    let density = data
+                        .get("density")
+                        .and_then(Value::as_str)
+                        .and_then(|raw| raw.parse::<ThemeDensity>().ok());
                     let radius = data
                         .get("radius")
                         .and_then(Value::as_str)
                         .and_then(|raw| raw.parse::<ThemeRadius>().ok());
+                    let font_size = data
+                        .get("fontSize")
+                        .and_then(Value::as_u64)
+                        .and_then(|raw| u16::try_from(raw).ok());
 
-                    if theme_id.is_some() || appearance.is_some() || radius.is_some() {
-                        controller.update_theme(theme_id, appearance, radius);
+                    if theme_id.is_some()
+                        || appearance.is_some()
+                        || density.is_some()
+                        || radius.is_some()
+                        || font_size.is_some()
+                    {
+                        controller.update_theme(theme_id, appearance, density, radius, font_size);
                     }
 
                     call.resolve(json!({ "ok": true }));
@@ -377,11 +390,13 @@ impl HostController {
         &self,
         theme_id: Option<ThemeId>,
         appearance: Option<ThemeAppearanceMode>,
+        density: Option<ThemeDensity>,
         radius: Option<ThemeRadius>,
+        font_size: Option<u16>,
     ) {
-        let (theme_json, channels): (Value, Vec<HostChannel>) = {
+        let (settings, theme_json, channels): (ThemeSettings, Value, Vec<HostChannel>) = {
             let mut core = self.core.lock();
-            let settings = core.update_theme(theme_id, appearance, radius);
+            let settings = core.update_theme(theme_id, appearance, density, radius, font_size);
             let appearance = theme_appearance(settings);
 
             for entry in core.surfaces_mut() {
@@ -394,8 +409,10 @@ impl HostController {
                 .collect();
 
             self.push_shell_state(&core);
-            (settings.to_json(), channels)
+            (settings, settings.to_json(), channels)
         };
+
+        settings.save_local();
 
         let _ = self
             .shell_channel
@@ -668,6 +685,7 @@ impl HostController {
         surface_id: &str,
         client: &CanopyClient,
         current_user: &UserProfileWire,
+        tenant: Option<&TenantSummaryWire>,
         meta: &MountedPluginMeta,
         bundle: Bundle,
         theme: ThemeSettings,
@@ -684,6 +702,7 @@ impl HostController {
             meta,
             theme,
             current_user,
+            tenant,
             client.clone(),
             self.runtime.clone(),
             registrar,
@@ -723,11 +742,21 @@ impl HostController {
 
         let theme = core.theme;
         let current_user_wire = user_profile_to_wire(current_user.clone());
+        let tenant = core.sessions.get(&name).map(|s| {
+            let slug = s
+                .connected()
+                .map(|c| c.tenant_slug.clone())
+                .unwrap_or_else(|| s.profile.name.to_string());
+            let label = s.profile.label.clone().unwrap_or_else(|| slug.clone());
+
+            TenantSummaryWire { slug, name: label }
+        });
 
         let payload = self.prepare_surface(
             &surface_id,
             &client,
             &current_user_wire,
+            tenant.as_ref(),
             &meta,
             bundle,
             theme,
@@ -776,8 +805,25 @@ impl HostController {
             .map(|connected| connected.current_user.clone())
             .ok_or_else(|| "profile is not connected".to_owned())?;
 
-        let payload =
-            self.prepare_surface(&surface_id, &client, &current_user, &meta, bundle, theme);
+        let tenant = core.sessions.get(&profile).map(|s| {
+            let slug = s
+                .connected()
+                .map(|c| c.tenant_slug.clone())
+                .unwrap_or_else(|| s.profile.name.to_string());
+            let label = s.profile.label.clone().unwrap_or_else(|| slug.clone());
+
+            TenantSummaryWire { slug, name: label }
+        });
+
+        let payload = self.prepare_surface(
+            &surface_id,
+            &client,
+            &current_user,
+            tenant.as_ref(),
+            &meta,
+            bundle,
+            theme,
+        );
 
         core.install_child_surface(
             &profile,
@@ -1062,7 +1108,13 @@ mod tests {
         assert!(controller.surface(&widget_b_key).is_some());
         assert!(controller.surface(&nested_key).is_some());
 
-        controller.update_theme(Some(ThemeId::Neutral), Some(ThemeAppearanceMode::Light), None);
+        controller.update_theme(
+            Some(ThemeId::Neutral),
+            Some(ThemeAppearanceMode::Light),
+            None,
+            None,
+            None,
+        );
 
         assert_eq!(controller.appearance(), Appearance::Light);
         assert_eq!(

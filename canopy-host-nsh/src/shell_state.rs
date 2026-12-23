@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{ThemeAppearanceMode, ThemeId, ThemeRadius, ThemeSettings};
+use super::{ThemeAppearanceMode, ThemeDensity, ThemeId, ThemeRadius, ThemeSettings};
 
 /// Active presentation mode of the first-party Canopy shell frontend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,8 +60,8 @@ impl From<ThemeId> for ShellThemeOption {
             id: id.slug().to_owned(),
             name: preset.name.to_owned(),
             swatch: preset.swatch.to_owned(),
-            light_bg: preset.light.background.to_owned(),
-            dark_bg: preset.dark.background.to_owned(),
+            light_bg: preset.light_bg.to_owned(),
+            dark_bg: preset.dark_bg.to_owned(),
         }
     }
 }
@@ -74,7 +74,9 @@ pub struct ShellState {
     pub theme_name: String,
     pub theme_id: String,
     pub theme_appearance: ThemeAppearanceMode,
+    pub theme_density: ThemeDensity,
     pub theme_radius: ThemeRadius,
+    pub theme_font_size: u16,
     pub themes: Vec<ShellThemeOption>,
     pub current_user: Option<ShellUserSummary>,
     pub error: Option<String>,
@@ -113,7 +115,9 @@ impl ShellState {
             theme_name: settings.theme.display_name().to_owned(),
             theme_id: settings.theme.slug().to_owned(),
             theme_appearance: settings.appearance,
+            theme_density: settings.density,
             theme_radius: settings.radius,
+            theme_font_size: settings.font_size,
             themes: ThemeId::ALL
                 .iter()
                 .copied()

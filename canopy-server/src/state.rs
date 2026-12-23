@@ -269,6 +269,7 @@ impl AppState {
             idempotency_repository.clone(),
             user_repository.clone(),
             authorization.clone(),
+            plugin_executor.clone(),
             plugin_executor,
             task_wakeup.clone(),
             config.rpc.clone(),

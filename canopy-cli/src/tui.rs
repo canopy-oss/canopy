@@ -514,7 +514,8 @@ mod tests {
         let ws_host = ws_view.host();
         let mut ws_params = Map::new();
         ws_params.insert("instanceId".into(), json!("ws-1"));
-        ws_params.insert("theme".into(), ThemeId::Forest.preset().to_json());
+        ws_params.insert("tenant".into(), json!({ "slug": "acme", "name": "Acme" }));
+        ws_params.insert("theme".into(), ThemeId::Green.preset().to_json());
         ws_host.set_params(ws_params);
 
         ws_host.handle("canopy.rpc", |call| {
@@ -528,6 +529,9 @@ mod tests {
             match func.as_str() {
                 "allowed_workspace_plugins" => {
                     call.resolve(json!([{ "name": "canopy/todo", "version": "1.0.0", "label": "Todo List" }]));
+                }
+                "list_folders" => {
+                    call.resolve(json!([]));
                 }
                 "list_workspaces" => {
                     call.resolve(json!([{
@@ -560,7 +564,7 @@ mod tests {
 
         let todo_host = todo_view.host();
         let mut todo_params = Map::new();
-        todo_params.insert("theme".into(), ThemeId::Forest.preset().to_json());
+        todo_params.insert("theme".into(), ThemeId::Green.preset().to_json());
         todo_host.set_params(todo_params);
 
         todo_host.handle("canopy.rpc", |call| {
@@ -610,7 +614,7 @@ mod tests {
 
             let text = buffer_text(&terminal);
 
-            if text.contains("WORKSPACES")
+            if text.contains("Acme")
                 && text.contains("NSH Launch Checklist")
                 && text.contains("Ditch WASM for NSH + QuickJS")
             {
@@ -618,8 +622,8 @@ mod tests {
             }
         }
 
-        let _ = ws_host.send("canopy.theme", ThemeId::Paper.preset().to_json());
-        let _ = todo_host.send("canopy.theme", ThemeId::Paper.preset().to_json());
+        let _ = ws_host.send("canopy.theme", ThemeId::Neutral.preset().to_json());
+        let _ = todo_host.send("canopy.theme", ThemeId::Neutral.preset().to_json());
 
         for _ in 0..3 {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -655,7 +659,7 @@ mod tests {
         );
 
         assert!(
-            screen.contains("WORKSPACES"),
+            screen.contains("Acme"),
             "missing workspace header in TUI buffer:\n{screen}",
         );
 

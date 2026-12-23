@@ -28,8 +28,9 @@ pub use shell_state::{
     ShellUserSummary,
 };
 pub use theme::{
-    HOST_THEMES, HostThemePreset, ThemeAppearanceMode, ThemeId, ThemePalette, ThemeRadius,
-    ThemeSettings, UnknownThemeError,
+    DEFAULT_FONT_SIZE, HOST_THEMES, HostThemePreset, MAX_FONT_SIZE, MIN_FONT_SIZE,
+    ThemeAppearanceMode, ThemeDensity, ThemeId, ThemeRadius, ThemeSettings, UnknownThemeError,
+    clamp_font_size,
 };
 
 /// Compiled NSH shell frontend bundle.

@@ -6,7 +6,7 @@ default-run = "canopy-server"
 
 [features]
 default = ["web"]
-web = []
+web = ["dep:canopy-host-nsh", "dep:zstd"]
 
 [dependencies]
 chrono = "0.4"
@@ -17,6 +17,7 @@ async-trait = "0.1.92"
 axum = { version = "0.8", features = ["ws", "macros"] }
 axum-extra = { version = "0.12.6", features = ["cookie", "typed-header", "with-rejection"] }
 canopy-acp = { path = "../canopy-acp", features = ["sdk"] }
+canopy-host-nsh = { path = "../canopy-host-nsh", optional = true }
 canopy-mcp-server = { path = "../canopy-mcp-server", features = ["axum"] }
 canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-plugin-executor-quickjs = { path = "../canopy-plugin-executor-quickjs" }
@@ -44,6 +45,11 @@ url = "2"
 utoipa = { version = "6", features = ["uuid"] }
 utoipa-axum = "0.3"
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
+zstd = { version = "0.14", optional = true }
+
+[build-dependencies]
+serde_json = "1"
+zstd = { version = "0.14", optional = true }
 
 [dev-dependencies]
 canopy-acp = { path = "../canopy-acp", features = ["mock"] }

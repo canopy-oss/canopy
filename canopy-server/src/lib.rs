@@ -21,16 +21,10 @@ pub async fn router_with_config(config: &Config) -> anyhow::Result<axum::Router>
 
 #[cfg(feature = "web")]
 fn frontend() -> axum::Router {
-    let nsh_web = std::env::var_os("CANOPY_NSH_WEB_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(|dir| dir.join("nsh-web")))
-                .unwrap_or_else(|| std::path::PathBuf::from("nsh-web"))
-        });
-
-    web::router(nsh_web)
+    match std::env::var_os("CANOPY_NSH_WEB_DIR") {
+        Some(dir) => web::router(std::path::PathBuf::from(dir)),
+        None => web::embedded_router(),
+    }
 }
 
 #[cfg(not(feature = "web"))]

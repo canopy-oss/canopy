@@ -1,7 +1,4 @@
-use std::{
-    num::{NonZeroU16, NonZeroUsize},
-    sync::Arc,
-};
+use std::{num::NonZeroU16, sync::Arc};
 
 use async_trait::async_trait;
 use canopy_plugin_cache::PluginIdentity;
@@ -20,7 +17,6 @@ use canopy_server_repositories::{
     users::{UserId, UserMembershipFilter, UserQuery, UserRepository, UserRepositoryError},
 };
 use chrono::Utc;
-use moka::future::Cache as MokaCache;
 use tokio::sync::Notify;
 
 use crate::{
@@ -51,7 +47,6 @@ use tasks::PluginEventTask;
 use validation::ValidatePayload;
 
 const DEFAULT_MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
-const DEFAULT_MANIFEST_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
 /// Filter and pagination options for listing users with access to a plugin instance.
 #[derive(Debug, Clone)]
@@ -90,24 +85,15 @@ impl<T> PluginData<T> {
     }
 }
 
-/// Service-level limits and cache settings for [`PluginService`].
+/// Service-level limits for [`PluginService`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PluginServiceConfig {
-    pub manifest_cache_capacity: NonZeroUsize,
     pub max_payload_bytes: usize,
     pub idempotency: IdempotencyConfig,
 }
 
 impl PluginServiceConfig {
-    #[must_use]
-    pub fn with_manifest_cache_capacity(self, manifest_cache_capacity: NonZeroUsize) -> Self {
-        Self {
-            manifest_cache_capacity,
-            ..self
-        }
-    }
-
     #[must_use]
     pub fn with_max_payload_bytes(self, max_payload_bytes: usize) -> Self {
         Self {
@@ -128,7 +114,6 @@ impl PluginServiceConfig {
 impl Default for PluginServiceConfig {
     fn default() -> Self {
         Self {
-            manifest_cache_capacity: DEFAULT_MANIFEST_CACHE_CAPACITY,
             max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
             idempotency: IdempotencyConfig::default(),
         }
@@ -258,6 +243,11 @@ pub trait CanopyPluginRuntime: Send + Sync {
         &self,
         query: InstanceUserQuery,
     ) -> Result<InstanceUserProfilePage, PluginRuntimeError>;
+
+    async fn describe_plugin(
+        &self,
+        identity: PluginIdentity,
+    ) -> Result<Option<PluginApiManifest>, PluginRuntimeError>;
 }
 
 /// Errors returned by a [`PluginExecutor`] implementation.
@@ -297,25 +287,6 @@ pub enum PluginServiceError {
     PluginFault(#[source] anyhow::Error),
     #[error("plugin execution timed out")]
     Timeout,
-}
-
-impl PluginServiceError {
-    fn clone_shared(shared: &Arc<Self>) -> Self {
-        match shared.as_ref() {
-            Self::PluginInstanceNotFound => Self::PluginInstanceNotFound,
-            Self::InvalidRequest(message) => Self::InvalidRequest(message.clone()),
-            Self::MissingServerModule => Self::MissingServerModule,
-            Self::PayloadTooLarge => Self::PayloadTooLarge,
-            Self::IdempotencyConflict => Self::IdempotencyConflict,
-            Self::IdempotencyKeyMismatch => Self::IdempotencyKeyMismatch,
-            Self::PluginError(status) => Self::PluginError(status.clone()),
-            Self::InternalEngineError(error) => {
-                Self::InternalEngineError(anyhow::anyhow!("{error}"))
-            }
-            Self::PluginFault(error) => Self::PluginFault(anyhow::anyhow!("{error}")),
-            Self::Timeout => Self::Timeout,
-        }
-    }
 }
 
 impl From<IdempotentExecutionError<PluginServiceError>> for PluginServiceError {
@@ -387,15 +358,20 @@ pub struct InvocationOutput {
     pub events: PluginData<Vec<EmittedPluginEvent>>,
 }
 
-/// Outbound execution port for inspecting and invoking server plugins.
+/// Outbound port for inspecting a server plugin's API manifest.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 #[async_trait]
-pub trait PluginExecutor: Send + Sync {
+pub trait PluginDescriber: Send + Sync {
     async fn describe(
         &self,
         identity: &PluginIdentity,
-    ) -> Result<PluginData<PluginApiManifest>, PluginExecutorError>;
+    ) -> Result<PluginData<Arc<PluginApiManifest>>, PluginExecutorError>;
+}
 
+/// Outbound execution port for invoking server plugins.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+#[async_trait]
+pub trait PluginExecutor: Send + Sync {
     async fn invoke(
         &self,
         invocation: PluginInvocation,
@@ -449,36 +425,36 @@ pub struct PluginService {
     users: Arc<dyn UserRepository>,
     authorization: Arc<AuthorizationService>,
     executor: Arc<dyn PluginExecutor>,
+    describer: Arc<dyn PluginDescriber>,
     task_wakeup: Option<Arc<Notify>>,
-    manifests: MokaCache<PluginIdentity, Arc<PluginApiManifest>>,
     config: PluginServiceConfig,
 }
 
 impl PluginService {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         plugins: Arc<dyn PluginRepository>,
         idempotency: Arc<dyn IdempotencyRepository>,
         users: Arc<dyn UserRepository>,
         authorization: Arc<AuthorizationService>,
         executor: Arc<dyn PluginExecutor>,
+        describer: Arc<dyn PluginDescriber>,
         task_wakeup: Option<Arc<Notify>>,
         config: PluginServiceConfig,
     ) -> Self {
-        let manifests = MokaCache::new(config.manifest_cache_capacity.get() as u64);
-
         Self {
             plugins,
             idempotency,
             users,
             authorization,
             executor,
+            describer,
             task_wakeup,
-            manifests,
             config,
         }
     }
 
-    /// Authorizes access to `instance_id` and returns its cached API manifest.
+    /// Authorizes access to `instance_id` and returns its API manifest.
     pub async fn describe_instance(
         &self,
         principal: &crate::authn::AuthenticatedPrincipal,
@@ -496,24 +472,16 @@ impl PluginService {
         })
     }
 
-    /// Loads and caches the API manifest for `identity` in memory.
+    /// Loads and validates the API manifest for `identity`.
     pub async fn describe_plugin(
         &self,
         identity: &PluginIdentity,
     ) -> Result<Arc<PluginApiManifest>, PluginServiceError> {
-        self.manifests
-            .try_get_with(identity.clone(), async {
-                let data = self.executor.describe(identity).await?;
+        let data = self.describer.describe(identity).await?;
 
-                data.validate(self.config.max_payload_bytes)?;
+        data.validate(self.config.max_payload_bytes)?;
 
-                Ok::<_, PluginServiceError>(Arc::new(data.value))
-            })
-            .await
-            .map_err(|error| {
-                Arc::try_unwrap(error)
-                    .unwrap_or_else(|shared| PluginServiceError::clone_shared(&shared))
-            })
+        Ok(data.value)
     }
 
     /// Lists sanitized profiles for users permitted by the effective policy of `instance_id`.
@@ -653,7 +621,12 @@ impl PluginService {
             return Err(PluginServiceError::PluginInstanceNotFound);
         }
 
-        let runtime = Arc::new(TransactionalPluginRuntime::new(instance_id, transaction));
+        let runtime = Arc::new(TransactionalPluginRuntime::new(
+            instance_id,
+            transaction,
+            self.describer.clone(),
+            self.config.max_payload_bytes,
+        ));
 
         let runtime_port: Arc<dyn CanopyPluginRuntime> = runtime.clone();
 

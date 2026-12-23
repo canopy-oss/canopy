@@ -2,10 +2,10 @@ import {
   cleanup,
   effect,
   horizontalSizeClass,
-  List,
   mount,
   platform,
   resource,
+  Scroll,
   signal,
   Text,
   untracked,
@@ -44,45 +44,84 @@ import {
   Input,
   InputGroup,
   InputGroupAddon,
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemTitle,
-  Separator,
-  Spinner,
-  Tabs,
-  TabsClose,
-  TabsList,
-  TabsTrigger,
+  Skeleton,
 } from "nsh-longbridge";
 import { CanopyProvider, PluginSurface, useCanopy } from "@canopy/plugin-sdk/client";
 import type WorkspaceService from "./service";
-import type { WorkspaceEntry, WorkspaceLayout } from "./service";
-import { formatError, shortPluginTag, WorkspaceList } from "./workspace";
+import type { WorkspaceEntry, WorkspaceFolder } from "./service";
+import {
+  CreateSpaceDialog,
+  type CreateSpaceSubmission,
+} from "./components/CreateSpaceDialog";
+import { LucideIcon } from "./icons";
+import { formatError, WorkspaceList } from "./workspace";
 
-function iconForPlugin(name: string): IconName {
-  if (name.endsWith("/chat")) {
-    return "activity";
-  }
+const VALID_ICON_NAMES: ReadonlySet<string> = new Set<IconName>([
+  "loader-circle",
+  "plus",
+  "arrow-right",
+  "trash-2",
+  "chevron-down",
+  "check",
+  "minus",
+  "x",
+  "circle-check",
+  "info",
+  "triangle-alert",
+  "octagon-x",
+  "chevron-right",
+  "chevron-left",
+  "ellipsis",
+  "settings",
+  "log-out",
+  "layout-dashboard",
+  "activity",
+  "calendar",
+  "eye",
+  "eye-off",
+  "search",
+  "copy",
+  "archive",
+  "download",
+  "tag",
+  "user",
+  "chevron-up",
+  "folder",
+  "file",
+  "chevrons-up-down",
+  "upload",
+]);
 
-  if (name.endsWith("/todo")) {
-    return "circle-check";
-  }
-
-  if (name.endsWith("/workspace")) {
-    return "layout-dashboard";
+function resolveIconName(icon?: string): IconName {
+  if (icon && VALID_ICON_NAMES.has(icon)) {
+    return icon as IconName;
   }
 
   return "folder";
 }
 
+function SidebarSkeleton() {
+  return (
+    <View class="gap-2 px-3 py-2">
+      {[0, 1, 2, 3].map(() => (
+        <View class="flex-row items-center gap-3 px-3 py-2">
+          <Skeleton class="size-4 rounded" />
+          <Skeleton class="h-3.5 flex-1 rounded" />
+        </View>
+      ))}
+    </View>
+  );
+}
+
 function App() {
-  const { rpc, linkState, onEvent, setRailHidden } = useCanopy<WorkspaceService>();
-  const selectedPluginIdx = signal(0);
+  const { rpc, linkState, currentUser, tenant, onEvent, listUsers, setRailHidden } =
+    useCanopy<WorkspaceService>();
+  const selectedFolderId = signal<string | null>(null);
   const filter = signal("");
   const createOpen = signal(false);
-  const newName = signal("");
+  const createFolderOpen = signal(false);
+  const newFolderName = signal("");
+  const collapsedFolders = signal<Record<string, boolean>>({});
   const busy = signal(false);
   const error = signal<string | null>(null);
   const visibility = signal<ColumnVisibility>("all");
@@ -92,12 +131,6 @@ function App() {
   const isIos = platform.os === "ios";
   let hidRail = false;
 
-  const layout = resource(
-    () => (linkState() === "connected" ? true : null),
-    async (): Promise<WorkspaceLayout> => (await rpc.workspace_layout()) ?? "sidebar",
-    { initialValue: "sidebar" as WorkspaceLayout },
-  );
-
   const allowed = resource(
     () => (linkState() === "connected" ? true : null),
     async () => (await rpc.allowed_workspace_plugins()) ?? [],
@@ -105,12 +138,16 @@ function App() {
   );
 
   const workspace = resource(
-    () => (linkState() === "connected" ? layout() : null),
-    async (currentLayout): Promise<WorkspaceList> => {
-      const items = await rpc.list_workspaces();
+    () => (linkState() === "connected" ? true : null),
+    async (): Promise<WorkspaceList> => {
+      const [items, folders] = await Promise.all([
+        rpc.list_workspaces(),
+        rpc.list_folders(),
+      ]);
       const previousActiveId = untracked(() => workspace())?.activeId ?? null;
+      const autoSelect = !untracked(() => compact());
 
-      return WorkspaceList.fromEntries(items ?? [], previousActiveId, currentLayout === "tabs");
+      return WorkspaceList.fromState(items ?? [], folders ?? [], previousActiveId, autoSelect);
     },
   );
 
@@ -131,45 +168,76 @@ function App() {
 
     error.set(null);
 
-    if (compact() && layout() === "sidebar") {
+    if (compact()) {
       visibility.set("detailOnly");
     }
   };
 
-  const selectById = (instanceId: string) => {
-    const list = workspace();
-
-    if (list) {
-      workspace.mutate(list.select(instanceId));
-    }
-
-    error.set(null);
-  };
-
-  const openCreateDialog = () => {
-    newName.set("");
+  const openCreateDialog = (folderId: string | null = null) => {
+    selectedFolderId.set(folderId);
     error.set(null);
     createOpen.set(true);
   };
 
-  const createEntry = async () => {
-    const title = newName().trim();
-    const plugins = allowed();
+  const openCreateFolderDialog = () => {
+    newFolderName.set("");
+    error.set(null);
+    createFolderOpen.set(true);
+  };
 
-    if (!title || busy() || linkState() !== "connected" || plugins.length === 0) {
+  const toggleFolder = (folderId: string) => {
+    const current = collapsedFolders();
+    collapsedFolders.set({ ...current, [folderId]: !current[folderId] });
+  };
+
+  const createEntry = async (submission: CreateSpaceSubmission) => {
+    if (busy() || linkState() !== "connected") {
       return;
     }
 
-    const plugin = plugins[selectedPluginIdx() % plugins.length];
     busy.set(true);
     error.set(null);
 
     try {
-      const created = await rpc.create(title, plugin.name, plugin.version, plugin.label);
+      const created = await rpc.create(
+        submission.name,
+        submission.plugin.name,
+        submission.plugin.version,
+        submission.plugin.label,
+        submission.folderId ?? undefined,
+        Object.keys(submission.userConfig).length > 0 ? submission.userConfig : undefined,
+        submission.access,
+      );
 
-      newName.set("");
       createOpen.set(false);
       openEntry(created);
+    } catch (err: unknown) {
+      error.set(formatError(err));
+    } finally {
+      busy.set(false);
+    }
+  };
+
+  const createFolder = async () => {
+    const name = newFolderName().trim();
+
+    if (!name || busy() || linkState() !== "connected") {
+      return;
+    }
+
+    busy.set(true);
+    error.set(null);
+
+    try {
+      const created = await rpc.create_folder(name);
+      const list = workspace();
+
+      if (list) {
+        workspace.mutate(list.upsertFolder(created));
+      }
+
+      newFolderName.set("");
+      createFolderOpen.set(false);
     } catch (err: unknown) {
       error.set(formatError(err));
     } finally {
@@ -194,19 +262,32 @@ function App() {
     }
   };
 
+  const deleteFolder = async (folder: WorkspaceFolder) => {
+    if (busy() || linkState() !== "connected") {
+      return;
+    }
+
+    busy.set(true);
+    error.set(null);
+
+    try {
+      await rpc.delete_folder(folder.id);
+    } catch (err: unknown) {
+      error.set(formatError(err));
+    } finally {
+      busy.set(false);
+    }
+  };
+
   const entries = () => workspace()?.ordered() ?? [];
+  const folders = () => workspace()?.orderedFolders() ?? [];
   const activeId = () => workspace()?.activeId ?? null;
   const activeEntry = () => workspace()?.active() ?? null;
   const isDisconnected = () => linkState() !== "connected";
   const canCreate = () => !busy() && !isDisconnected() && allowed().length > 0;
-  const isTabs = () => layout() === "tabs";
 
   effect(() => {
-    if (layout() !== "sidebar") {
-      return;
-    }
-
-    const shouldHide = !platform.desktop && compact() && visibility() === "detailOnly";
+    const shouldHide = compact() && visibility() === "detailOnly";
 
     if (shouldHide !== hidRail) {
       hidRail = shouldHide;
@@ -235,152 +316,119 @@ function App() {
     );
   };
 
-  const createNoun = () => (isTabs() ? "tab" : "workspace");
+  const folderIdSet = () => new Set(folders().map((f) => f.id));
+
+  const ungroupedEntries = () => {
+    const valid = folderIdSet();
+
+    return filteredEntries().filter((entry) => !entry.folder_id || !valid.has(entry.folder_id));
+  };
+
+  const entriesForFolder = (folderId: string) =>
+    filteredEntries().filter((entry) => entry.folder_id === folderId);
+
+  const renderSpaceRow = (entry: WorkspaceEntry) => {
+    const isSelected = activeId() === entry.plugin.instance_id;
+
+    return (
+      <View class="py-0.5">
+        <View
+          role="button"
+          accessibilityLabel={entry.name}
+          accessibilityState={{ selected: isSelected }}
+          onPress={() => openEntry(entry)}
+          class={`group h-9 flex-row items-center gap-3 px-3.5 rounded-full border transition-colors duration-150 ${
+            isSelected
+              ? "bg-accent/85 border-border/90 text-foreground shadow-xs"
+              : "border-transparent hover:bg-accent/45 text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Icon
+            name={resolveIconName(entry.icon)}
+            size="sm"
+            class={isSelected ? "text-foreground" : "text-foreground/70"}
+          />
+
+          <Text
+            class={`flex-1 min-w-0 truncate text-sm ${
+              isSelected
+                ? "font-medium text-foreground"
+                : "text-muted-foreground group-hover:text-foreground"
+            }`}
+          >
+            {entry.name}
+          </Text>
+
+          {!entry.pinned && (
+            <Button
+              variant="ghost"
+              size="xs"
+              icon="x"
+              iconOnly
+              disabled={busy() || isDisconnected()}
+              onPress={() => void deleteEntry(entry)}
+              accessibilityLabel={`Delete ${entry.name}`}
+              class="size-5 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground"
+            />
+          )}
+        </View>
+      </View>
+    );
+  };
 
   return (
     <View class="flex-1 bg-background">
-      {isTabs() ? (
-        <View class="flex-1 bg-background">
-          <View class="flex-row items-center gap-2 px-4 pt-2 pb-0.5 border-b border-border bg-card/60">
-            <Tabs
-              value={activeId()}
-              onChange={({ value }) => selectById(value)}
-              class="shrink min-w-0"
-            >
-              <TabsList variant="line" size="md" class="border-b-0 gap-1">
-                {entries().map((entry) => (
-                  <TabsTrigger
-                    value={entry.plugin.instance_id}
-                    icon={iconForPlugin(entry.plugin.name)}
-                    textValue={entry.name}
-                    class="group px-3 py-2"
-                    onClose={
-                      entry.pinned ? undefined : () => void deleteEntry(entry)
-                    }
-                  >
-                    {entry.name}
-                    {!entry.pinned && (
-                      <TabsClose
-                        class="opacity-0 group-hover:opacity-100"
-                        accessibilityLabel={`Close ${entry.name}`}
+      <SplitView
+        class="flex-1 bg-background"
+        columnVisibility={visibility()}
+        sidebarWidth={{ min: 220, ideal: 268, max: 360 }}
+        onColumnVisibilityChange={({ columnVisibility }) => visibility.set(columnVisibility)}
+        sidebar={
+          <NavStack state={sidebarNav}>
+            {() => (
+              <NavPage
+                title={tenant()?.name ?? "Canopy"}
+                headerClass="bg-background text-foreground tint-primary"
+              >
+                <View class="flex-1 bg-background border-r border-border">
+                  <View class="h-12 flex-row items-center justify-between px-4 border-b border-border/60">
+                    <View class="flex-row items-center gap-2 min-w-0">
+                      <Text class="text-base font-semibold text-foreground tracking-tight truncate">
+                        {tenant()?.name ?? "Canopy"}
+                      </Text>
+                      {isDisconnected() && (
+                        <Badge variant="outline">Offline</Badge>
+                      )}
+                    </View>
+
+                    <View class="flex-row items-center gap-0.5">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon="folder"
+                        iconOnly
+                        disabled={busy() || isDisconnected()}
+                        onPress={openCreateFolderDialog}
+                        tooltip="New folder"
+                        accessibilityLabel="Create folder"
+                        class="size-8 text-foreground/75 hover:text-foreground"
                       />
-                    )}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        disabled={!canCreate()}
+                        onPress={() => openCreateDialog(null)}
+                        tooltip="New space"
+                        accessibilityLabel="Create space"
+                        class="size-8 text-foreground/80 hover:text-foreground"
+                      >
+                        <LucideIcon name="squarePen" size={17} class="tint-foreground/80" />
+                      </Button>
+                    </View>
+                  </View>
 
-            {allowed().length > 0 && (
-              <Button
-                variant="outline"
-                size="sm"
-                icon="plus"
-                iconOnly
-                disabled={!canCreate()}
-                onPress={openCreateDialog}
-                class="mb-1"
-                accessibilityLabel="Add tab"
-              />
-            )}
-
-            {isDisconnected() && (
-              <View class="ml-auto mb-1">
-                <Badge variant="outline">Disconnected</Badge>
-              </View>
-            )}
-          </View>
-
-          {error() !== null && (
-            <View class="px-4 pt-3">
-              <Alert variant="destructive" icon="octagon-x">
-                <AlertDescription>{error()}</AlertDescription>
-              </Alert>
-            </View>
-          )}
-
-          {workspace.error() !== undefined && (
-            <View class="px-4 pt-3">
-              <Alert variant="destructive" icon="octagon-x">
-                <AlertDescription>
-                  Couldn’t load tabs: {formatError(workspace.error())}
-                </AlertDescription>
-              </Alert>
-            </View>
-          )}
-
-          {!workspace() && (workspace.loading() || isDisconnected()) ? (
-            <Empty class="flex-1">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <Spinner />
-                </EmptyMedia>
-                <EmptyTitle>
-                  {isDisconnected() ? "Waiting for connection..." : "Loading channel..."}
-                </EmptyTitle>
-              </EmptyHeader>
-            </Empty>
-          ) : activeEntry() ? (
-            <PluginSurface
-              instanceId={activeEntry()!.plugin.instance_id}
-              name={activeEntry()!.plugin.name}
-              version={activeEntry()!.plugin.version}
-              class="flex-1"
-            />
-          ) : (
-            <Empty class="flex-1">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <Icon name="layout-dashboard" />
-                </EmptyMedia>
-                <EmptyTitle>No tabs yet</EmptyTitle>
-                <EmptyDescription>
-                  Add a tab to mount a plugin inside this space.
-                </EmptyDescription>
-              </EmptyHeader>
-              {allowed().length > 0 && (
-                <EmptyContent>
-                  <Button icon="plus" disabled={!canCreate()} onPress={openCreateDialog}>
-                    Add tab
-                  </Button>
-                </EmptyContent>
-              )}
-            </Empty>
-          )}
-        </View>
-      ) : (
-        <SplitView
-          class="flex-1 bg-background"
-          columnVisibility={visibility()}
-          sidebarWidth={{ min: 200, ideal: 288, max: 420 }}
-          onColumnVisibilityChange={({ columnVisibility }) => visibility.set(columnVisibility)}
-          sidebar={
-            <NavStack state={sidebarNav}>
-              {() => (
-                <NavPage
-                  title="Workspaces"
-                  headerClass="bg-card text-foreground tint-primary"
-                >
-                  <View class="flex-1 bg-card border-r border-border p-3 gap-3">
-                    <Item size="xs" class="px-1">
-                      <ItemContent>
-                        <ItemTitle>
-                          WORKSPACES
-                          <Badge variant="secondary">{String(entries().length)}</Badge>
-                          {isDisconnected() && <Badge variant="outline">Disconnected</Badge>}
-                        </ItemTitle>
-                      </ItemContent>
-                      <ItemActions>
-                        <Button
-                          size="xs"
-                          icon="plus"
-                          iconOnly
-                          disabled={!canCreate()}
-                          onPress={openCreateDialog}
-                          accessibilityLabel="Create workspace"
-                        />
-                      </ItemActions>
-                    </Item>
-
+                  <View class="px-3 pt-2.5 pb-2">
                     <InputGroup size="sm">
                       <InputGroupAddon align="inlineStart">
                         <Icon name="search" />
@@ -388,238 +436,273 @@ function App() {
                       <Input
                         value={filter()}
                         onChange={({ value }) => filter.set(value)}
-                        placeholder="Filter spaces..."
-                        accessibilityLabel="Filter workspaces"
+                        placeholder="Filter..."
+                        accessibilityLabel="Filter spaces"
                       />
+                      {filter().length > 0 && (
+                        <InputGroupAddon align="inlineEnd">
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            icon="x"
+                            iconOnly
+                            onPress={() => filter.set("")}
+                            accessibilityLabel="Clear filter"
+                            class="size-5"
+                          />
+                        </InputGroupAddon>
+                      )}
                     </InputGroup>
+                  </View>
 
-                    {error() !== null && (
+                  {error() !== null && (
+                    <View class="px-3 pb-2">
                       <Alert variant="destructive" icon="octagon-x">
                         <AlertDescription>{error()}</AlertDescription>
                       </Alert>
-                    )}
+                    </View>
+                  )}
 
-                    {workspace.error() !== undefined && (
+                  {workspace.error() !== undefined && (
+                    <View class="px-3 pb-2">
                       <Alert variant="destructive" icon="octagon-x">
                         <AlertDescription>
                           Couldn’t load spaces: {formatError(workspace.error())}
                         </AlertDescription>
                       </Alert>
+                    </View>
+                  )}
+
+                  {!workspace() && (workspace.loading() || isDisconnected()) && (
+                    <SidebarSkeleton />
+                  )}
+
+                  {workspace() !== undefined && workspace()!.isEmpty() && (
+                    <Empty class="flex-none mx-3 my-2 p-4 border rounded-xl">
+                      <EmptyHeader>
+                        <EmptyTitle>No spaces yet</EmptyTitle>
+                        <EmptyDescription>
+                          Create your first channel or tool space.
+                        </EmptyDescription>
+                      </EmptyHeader>
+                      <EmptyContent>
+                        <Button
+                          size="sm"
+                          icon="plus"
+                          disabled={!canCreate()}
+                          onPress={() => openCreateDialog(null)}
+                        >
+                          New space
+                        </Button>
+                      </EmptyContent>
+                    </Empty>
+                  )}
+
+                  {workspace() !== undefined &&
+                    !workspace()!.isEmpty() &&
+                    filter().trim().length > 0 &&
+                    filteredEntries().length === 0 && (
+                      <View class="px-4 py-6 items-center">
+                        <Text class="text-xs text-muted-foreground">
+                          No matching spaces
+                        </Text>
+                      </View>
                     )}
 
-                    {!workspace() && (workspace.loading() || isDisconnected()) && (
-                      <Item size="sm">
-                        <Spinner size="xs" />
-                        <ItemDescription>
-                          {isDisconnected() ? "Waiting for connection..." : "Loading spaces..."}
-                        </ItemDescription>
-                      </Item>
-                    )}
+                  {workspace() !== undefined && !workspace()!.isEmpty() && (
+                    <Scroll class="flex-1" contentClass="px-3 py-1 gap-0.5">
+                      {ungroupedEntries().map(renderSpaceRow)}
 
-                    {workspace() !== undefined && workspace()!.isEmpty() && (
-                      <Empty class="flex-none p-4 border">
-                        <EmptyHeader>
-                          <EmptyTitle>No spaces yet</EmptyTitle>
-                          <EmptyDescription>Create your first workspace to begin.</EmptyDescription>
-                        </EmptyHeader>
-                        <EmptyContent>
-                          <Button
-                            size="sm"
-                            icon="plus"
-                            disabled={!canCreate()}
-                            onPress={openCreateDialog}
-                          >
-                            New workspace
-                          </Button>
-                        </EmptyContent>
-                      </Empty>
-                    )}
+                      {folders().map((folder) => {
+                        const items = entriesForFolder(folder.id);
+                        const isFiltering = filter().trim().length > 0;
+                        const isCollapsed = !isFiltering && Boolean(collapsedFolders()[folder.id]);
 
-                    {workspace() !== undefined &&
-                      !workspace()!.isEmpty() &&
-                      filteredEntries().length === 0 && (
-                        <Item size="sm">
-                          <ItemDescription>No matching spaces.</ItemDescription>
-                        </Item>
-                      )}
+                        if (isFiltering && items.length === 0) {
+                          return null;
+                        }
 
-                    <List
-                      each={filteredEntries()}
-                      keyExtractor={(entry) => entry.plugin.instance_id}
-                      estimatedItemSize={44}
-                      class="flex-1"
-                    >
-                      {(entry) => (
-                        <Item size="xs" class="px-0 py-0.5">
-                          <ItemContent>
-                            <Button
-                              variant={
-                                activeId() === entry().plugin.instance_id ? "secondary" : "ghost"
-                              }
-                              size="sm"
-                              selected={activeId() === entry().plugin.instance_id}
-                              onPress={() => openEntry(entry())}
-                              class="justify-between"
-                            >
-                              <Text class="text-sm font-medium text-foreground">
-                                # {entry().name}
-                              </Text>
-                              <Badge variant="outline">
-                                {shortPluginTag(entry().plugin.name)}
-                              </Badge>
-                            </Button>
-                          </ItemContent>
-                          {!entry().pinned && (
-                            <ItemActions>
+                        return (
+                          <View class="pt-3 gap-0.5">
+                            <View class="group flex-row items-center gap-1 px-2.5 py-1 rounded-md hover:bg-accent/30 transition-colors">
+                              <View
+                                role="button"
+                                accessibilityLabel={`Toggle ${folder.name} folder`}
+                                accessibilityState={{ expanded: !isCollapsed }}
+                                onPress={() => toggleFolder(folder.id)}
+                                class="flex-1 min-w-0 flex-row items-center gap-1.5"
+                              >
+                                <Icon
+                                  name={isCollapsed ? "chevron-right" : "chevron-down"}
+                                  size="xs"
+                                  class="text-muted-foreground shrink-0"
+                                />
+                                <Text class="text-xs font-medium text-muted-foreground truncate">
+                                  {folder.name}
+                                </Text>
+                                {isCollapsed && items.length > 0 && (
+                                  <Text class="text-xs font-mono text-muted-foreground/70 tabular-nums">
+                                    {String(items.length)}
+                                  </Text>
+                                )}
+                              </View>
+
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                icon="plus"
+                                iconOnly
+                                disabled={!canCreate()}
+                                onPress={() => openCreateDialog(folder.id)}
+                                tooltip={`Add space to ${folder.name}`}
+                                accessibilityLabel={`Add space to ${folder.name}`}
+                                class="size-5 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground"
+                              />
                               <Button
                                 variant="ghost"
                                 size="xs"
                                 icon="x"
                                 iconOnly
                                 disabled={busy() || isDisconnected()}
-                                onPress={() => void deleteEntry(entry())}
-                                accessibilityLabel={`Delete ${entry().name}`}
+                                onPress={() => void deleteFolder(folder)}
+                                tooltip={`Delete ${folder.name}`}
+                                accessibilityLabel={`Delete ${folder.name}`}
+                                class="size-5 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground"
                               />
-                            </ItemActions>
-                          )}
-                        </Item>
+                            </View>
+
+                            {!isCollapsed && items.map(renderSpaceRow)}
+                          </View>
+                        );
+                      })}
+                    </Scroll>
+                  )}
+                </View>
+              </NavPage>
+            )}
+          </NavStack>
+        }
+        detail={
+          <NavStack state={detailNav}>
+            {() => (
+              <NavPage
+                title={activeEntry()?.name ?? "Workspace"}
+                headerClass="bg-card text-foreground tint-primary"
+              >
+                <View class="flex-1 bg-card">
+                  {!isIos && compact() && (
+                    <View class="h-12 flex-row items-center gap-2 px-2 border-b border-border bg-card">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        icon="chevron-left"
+                        onPress={() => visibility.set("all")}
+                      >
+                        {tenant()?.name ?? "Spaces"}
+                      </Button>
+                      {activeEntry() && (
+                        <Text class="text-base font-semibold text-foreground truncate">
+                          {activeEntry()!.name}
+                        </Text>
                       )}
-                    </List>
+                    </View>
+                  )}
 
-                    <Separator />
-
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      icon="plus"
-                      disabled={!canCreate()}
-                      onPress={openCreateDialog}
-                    >
-                      Create workspace
-                    </Button>
-                  </View>
-                </NavPage>
-              )}
-            </NavStack>
-          }
-          detail={
-            <NavStack state={detailNav}>
-              {() => (
-                <NavPage
-                  title={activeEntry()?.name ?? "Workspace"}
-                  headerClass="bg-card text-foreground tint-primary"
-                >
-                  <View class="flex-1 bg-background">
-                    {!isIos && compact() && (
-                      <Item size="xs" class="border-b border-border bg-card">
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          icon="chevron-left"
-                          onPress={() => visibility.set("all")}
-                        >
-                          Workspaces
-                        </Button>
-                        {activeEntry() && <ItemTitle>{activeEntry()!.name}</ItemTitle>}
-                      </Item>
-                    )}
-
-                    {activeEntry() ? (
-                      <PluginSurface
-                        instanceId={activeEntry()!.plugin.instance_id}
-                        name={activeEntry()!.plugin.name}
-                        version={activeEntry()!.plugin.version}
-                        class="flex-1"
+                  {!isIos && !compact() && activeEntry() && (
+                    <View class="h-12 flex-row items-center gap-2 px-4 bg-card">
+                      <Icon
+                        name={resolveIconName(activeEntry()!.icon)}
+                        size="md"
+                        class="text-foreground/80"
                       />
-                    ) : (
-                      <Empty>
-                        <EmptyHeader>
-                          <EmptyMedia variant="icon">
-                            <Icon name="layout-dashboard" />
-                          </EmptyMedia>
-                          <EmptyTitle>No workspace selected</EmptyTitle>
-                          <EmptyDescription>
-                            Choose a space from the sidebar or create a new one to get started.
-                          </EmptyDescription>
-                        </EmptyHeader>
-                        <EmptyContent>
-                          <Button icon="plus" disabled={!canCreate()} onPress={openCreateDialog}>
-                            Create workspace
-                          </Button>
-                        </EmptyContent>
-                      </Empty>
-                    )}
-                  </View>
-                </NavPage>
-              )}
-            </NavStack>
-          }
-        />
-      )}
+                      <Text class="text-base font-semibold text-foreground truncate">
+                        {activeEntry()!.name}
+                      </Text>
+                    </View>
+                  )}
 
-      <Dialog open={createOpen()} onOpenChange={({ open }) => createOpen.set(open)}>
-        <DialogContent>
+                  {activeEntry() ? (
+                    <PluginSurface
+                      instanceId={activeEntry()!.plugin.instance_id}
+                      name={activeEntry()!.plugin.name}
+                      version={activeEntry()!.plugin.version}
+                      class="flex-1"
+                    />
+                  ) : (
+                    <Empty class="flex-1">
+                      <EmptyHeader>
+                        <EmptyMedia variant="icon">
+                          <Icon name="layout-dashboard" />
+                        </EmptyMedia>
+                        <EmptyTitle>No space selected</EmptyTitle>
+                        <EmptyDescription>
+                          Choose a space from the sidebar or create a new one to get started.
+                        </EmptyDescription>
+                      </EmptyHeader>
+                      <EmptyContent>
+                        <Button
+                          icon="plus"
+                          disabled={!canCreate()}
+                          onPress={() => openCreateDialog(null)}
+                        >
+                          New space
+                        </Button>
+                      </EmptyContent>
+                    </Empty>
+                  )}
+                </View>
+              </NavPage>
+            )}
+          </NavStack>
+        }
+      />
+
+      <CreateSpaceDialog
+        open={createOpen}
+        onOpenChange={(open) => createOpen.set(open)}
+        allowed={allowed}
+        folders={folders}
+        initialFolderId={selectedFolderId}
+        tenantName={() => tenant()?.name ?? "this workspace"}
+        currentUserId={() => currentUser()?.id ?? null}
+        busy={busy}
+        disabled={isDisconnected}
+        error={error}
+        listUsers={listUsers}
+        onCreate={createEntry}
+      />
+
+      <Dialog open={createFolderOpen()} onOpenChange={({ open }) => createFolderOpen.set(open)}>
+        <DialogContent class="max-w-sm">
           <DialogHeader>
-            <DialogTitle>{isTabs() ? "Add tab" : "Create workspace"}</DialogTitle>
+            <DialogTitle>New folder</DialogTitle>
             <DialogDescription>
-              {isTabs()
-                ? "Mount a new plugin tab in this channel."
-                : "Mount a new isolated plugin space in your sidebar."}
+              Group related channels and tools in a collapsible sidebar section.
             </DialogDescription>
           </DialogHeader>
 
           <FieldGroup>
             <Field>
-              <FieldLabel>{isTabs() ? "Tab name" : "Workspace name"}</FieldLabel>
+              <FieldLabel>Folder name</FieldLabel>
               <Input
-                value={newName()}
+                value={newFolderName()}
                 disabled={busy() || isDisconnected()}
-                onChange={({ value }) => newName.set(value)}
-                onSubmit={() => void createEntry()}
-                placeholder={isTabs() ? "e.g. Sprint Tasks" : "e.g. engineering"}
-                accessibilityLabel={isTabs() ? "Tab name" : "Workspace name"}
+                onChange={({ value }) => newFolderName.set(value)}
+                onSubmit={() => void createFolder()}
+                placeholder="e.g. Engineering"
+                accessibilityLabel="Folder name"
               />
             </Field>
-
-            <Field>
-              <FieldLabel>Plugin template</FieldLabel>
-              {allowed().map((plugin, idx) => {
-                const isSelected = selectedPluginIdx() % Math.max(allowed().length, 1) === idx;
-
-                return (
-                  <Button
-                    variant={isSelected ? "secondary" : "outline"}
-                    selected={isSelected}
-                    onPress={() => selectedPluginIdx.set(idx)}
-                    class="h-auto py-2.5 px-3.5 justify-between"
-                  >
-                    <Item size="xs" class="p-0">
-                      <ItemContent>
-                        <ItemTitle>{plugin.label ?? plugin.name}</ItemTitle>
-                        <ItemDescription>{plugin.name}</ItemDescription>
-                      </ItemContent>
-                    </Item>
-                    <Badge variant="outline">v{plugin.version}</Badge>
-                  </Button>
-                );
-              })}
-            </Field>
-
-            {error() !== null && (
-              <Alert variant="destructive" icon="octagon-x">
-                <AlertDescription>{error()}</AlertDescription>
-              </Alert>
-            )}
           </FieldGroup>
 
           <DialogFooter>
             <DialogClose>Cancel</DialogClose>
             <Button
               loading={busy()}
-              disabled={!newName().trim() || !canCreate()}
-              onPress={() => void createEntry()}
+              disabled={!newFolderName().trim() || busy() || isDisconnected()}
+              onPress={() => void createFolder()}
             >
-              {busy() ? "Creating..." : isTabs() ? "Add tab" : `Create ${createNoun()}`}
+              {busy() ? "Creating..." : "Create folder"}
             </Button>
           </DialogFooter>
         </DialogContent>

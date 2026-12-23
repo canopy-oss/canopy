@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -36,6 +37,76 @@ pub struct BuildRequest {
 pub struct BuildOutput {
     pub path: NormalizedPath,
     pub identity: PluginIdentity,
+}
+
+/// In-memory compiled plugin bundle produced for local hot-reload development.
+#[derive(Debug, Clone)]
+pub struct InMemoryPluginBundle {
+    pub identity: PluginIdentity,
+    pub frontend_code: String,
+    pub server_code: Option<String>,
+    pub assets: HashMap<String, Vec<u8>>,
+}
+
+/// Compiles a plugin project's frontend TSX, optional QuickJS server module, and static assets into memory.
+pub(crate) async fn bundle_project_in_memory(
+    manifest_path: &Path,
+    sdk_override: Option<&Path>,
+) -> Result<InMemoryPluginBundle, PluginBuildError> {
+    let raw_manifest = fs::read_to_string(manifest_path).map_err(|error| {
+        PluginBuildError::Manifest(anyhow::anyhow!(
+            "could not read {}: {error}",
+            manifest_path.display()
+        ))
+    })?;
+
+    let project: PluginProjectManifest = toml::from_str(&raw_manifest).map_err(|error| {
+        PluginBuildError::Manifest(anyhow::anyhow!(
+            "invalid {}: {error}",
+            manifest_path.display()
+        ))
+    })?;
+
+    let project_dir = manifest_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+
+    let identity = PluginIdentity::new(project.name, project.version);
+    let frontend_path = project_dir.join(&project.frontend);
+
+    let frontend_bundle = nsh_bundler::bundle_async(&nsh_bundler::BundleOptions {
+        entry: frontend_path,
+        ui_sets: vec![nsh_base::registry().into(), nsh_longbridge::registry().into()],
+        asset_root_from: Some(manifest_path.to_path_buf()),
+        ..Default::default()
+    })
+    .await
+    .map_err(|error| PluginBuildError::FrontendCompile(anyhow::anyhow!("{}", error.plain)))?;
+
+    let server_path = project
+        .server
+        .as_ref()
+        .map(|path| project_dir.join(path))
+        .or_else(|| {
+            let default_path = project_dir.join("src/service.ts");
+
+            default_path.is_file().then_some(default_path)
+        });
+
+    let server_code = match server_path {
+        Some(path) => Some(bundle_server_module_with_sdk(&project_dir, &path, sdk_override).await?),
+        None => None,
+    };
+
+    let assets = collect_bundled_assets(&frontend_bundle.asset_root, &frontend_bundle.assets)?;
+
+    Ok(InMemoryPluginBundle {
+        identity,
+        frontend_code: frontend_bundle.code,
+        server_code,
+        assets,
+    })
 }
 
 /// Errors returned by [`PluginBuildService`].
@@ -183,6 +254,45 @@ impl PluginBuildService {
     }
 }
 
+/// Collects static assets imported by the NSH frontend bundle into an in-memory map.
+fn collect_bundled_assets(
+    asset_root: &Path,
+    assets: &[PathBuf],
+) -> Result<HashMap<String, Vec<u8>>, PluginBuildError> {
+    let reserved_frontend = PluginFilePath::frontend_script();
+    let reserved_server = PluginFilePath::server_module();
+    let mut collected = HashMap::with_capacity(assets.len());
+
+    for rel in assets {
+        let normalized = rel.to_string_lossy().replace('\\', "/");
+
+        let file_path = PluginFilePath::new(&normalized).map_err(|error| {
+            PluginBuildError::FrontendCompile(anyhow::anyhow!(
+                "invalid bundled asset path '{normalized}': {error}"
+            ))
+        })?;
+
+        if file_path == reserved_frontend || file_path == reserved_server {
+            return Err(PluginBuildError::FrontendCompile(anyhow::anyhow!(
+                "bundled asset path '{normalized}' conflicts with reserved plugin entrypoint"
+            )));
+        }
+
+        let source = asset_root.join(rel);
+
+        let bytes = fs::read(&source).map_err(|error| {
+            PluginBuildError::Io(anyhow::anyhow!(
+                "failed to read bundled asset {}: {error}",
+                source.display()
+            ))
+        })?;
+
+        collected.insert(normalized, bytes);
+    }
+
+    Ok(collected)
+}
+
 /// Copies static assets imported by the NSH frontend bundle into the plugin's `files/` directory.
 fn copy_bundled_assets(
     asset_root: &Path,
@@ -275,7 +385,32 @@ async fn bundle_server_module(
     project_dir: &Path,
     entry: &Path,
 ) -> Result<String, PluginBuildError> {
-    let aliases = read_project_aliases(project_dir)?;
+    bundle_server_module_with_sdk(project_dir, entry, None).await
+}
+
+async fn bundle_server_module_with_sdk(
+    project_dir: &Path,
+    entry: &Path,
+    sdk_override: Option<&Path>,
+) -> Result<String, PluginBuildError> {
+    let mut aliases = read_project_aliases(project_dir)?;
+
+    if let Some(sdk_dir) = sdk_override {
+        let has_server_alias = aliases
+            .iter()
+            .any(|(key, _)| key == "@canopy/plugin-sdk/server");
+
+        if !has_server_alias {
+            let server_entry = sdk_dir.join("ts/server.ts");
+
+            if server_entry.is_file() {
+                aliases.push((
+                    "@canopy/plugin-sdk/server".to_owned(),
+                    vec![Some(server_entry.to_string_lossy().into_owned())],
+                ));
+            }
+        }
+    }
 
     let mut resolve = rolldown_common::ResolveOptions {
         main_fields: Some(vec!["module".to_owned(), "main".to_owned()]),

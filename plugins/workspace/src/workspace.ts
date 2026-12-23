@@ -1,6 +1,6 @@
 import type { ServiceEvent } from "@canopy/plugin-sdk/client";
 import type WorkspaceService from "./service";
-import type { WorkspaceEntry } from "./service";
+import type { WorkspaceEntry, WorkspaceFolder } from "./service";
 
 function compareEntries(a: WorkspaceEntry, b: WorkspaceEntry): number {
   if (a.pinned !== b.pinned) {
@@ -18,17 +18,32 @@ function compareEntries(a: WorkspaceEntry, b: WorkspaceEntry): number {
       : 0;
 }
 
+function compareFolders(a: WorkspaceFolder, b: WorkspaceFolder): number {
+  if (a.created_at !== b.created_at) {
+    return a.created_at < b.created_at ? -1 : 1;
+  }
+
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 export class WorkspaceList {
   readonly entries: Map<string, WorkspaceEntry>;
+  readonly folders: Map<string, WorkspaceFolder>;
   readonly activeId: string | null;
 
-  constructor(entries: Map<string, WorkspaceEntry>, activeId: string | null = null) {
+  constructor(
+    entries: Map<string, WorkspaceEntry>,
+    folders: Map<string, WorkspaceFolder> = new Map(),
+    activeId: string | null = null,
+  ) {
     this.entries = entries;
+    this.folders = folders;
     this.activeId = activeId;
   }
 
-  static fromEntries(
+  static fromState(
     items: WorkspaceEntry[],
+    folderItems: WorkspaceFolder[],
     previousActiveId: string | null = null,
     autoSelectFirst = false,
   ): WorkspaceList {
@@ -38,6 +53,12 @@ export class WorkspaceList {
       entries.set(entry.plugin.instance_id, entry);
     }
 
+    const folders = new Map<string, WorkspaceFolder>();
+
+    for (const folder of folderItems) {
+      folders.set(folder.id, folder);
+    }
+
     let activeId = previousActiveId && entries.has(previousActiveId) ? previousActiveId : null;
 
     if (activeId === null && autoSelectFirst && entries.size > 0) {
@@ -45,11 +66,11 @@ export class WorkspaceList {
       activeId = sorted[0]?.plugin.instance_id ?? null;
     }
 
-    return new WorkspaceList(entries, activeId);
+    return new WorkspaceList(entries, folders, activeId);
   }
 
   isEmpty(): boolean {
-    return this.entries.size === 0;
+    return this.entries.size === 0 && this.folders.size === 0;
   }
 
   active(): WorkspaceEntry | null {
@@ -57,14 +78,14 @@ export class WorkspaceList {
   }
 
   select(instanceId: string | null): WorkspaceList {
-    return new WorkspaceList(this.entries, instanceId);
+    return new WorkspaceList(this.entries, this.folders, instanceId);
   }
 
   upsert(entry: WorkspaceEntry): WorkspaceList {
     const entries = new Map(this.entries);
     entries.set(entry.plugin.instance_id, entry);
 
-    return new WorkspaceList(entries, this.activeId ?? entry.plugin.instance_id);
+    return new WorkspaceList(entries, this.folders, this.activeId ?? entry.plugin.instance_id);
   }
 
   remove(instanceId: string): WorkspaceList {
@@ -82,7 +103,25 @@ export class WorkspaceList {
       activeId = sorted[0]?.plugin.instance_id ?? null;
     }
 
-    return new WorkspaceList(entries, activeId);
+    return new WorkspaceList(entries, this.folders, activeId);
+  }
+
+  upsertFolder(folder: WorkspaceFolder): WorkspaceList {
+    const folders = new Map(this.folders);
+    folders.set(folder.id, folder);
+
+    return new WorkspaceList(this.entries, folders, this.activeId);
+  }
+
+  removeFolder(id: string): WorkspaceList {
+    if (!this.folders.has(id)) {
+      return this;
+    }
+
+    const folders = new Map(this.folders);
+    folders.delete(id);
+
+    return new WorkspaceList(this.entries, folders, this.activeId);
   }
 
   applyEvent(event: ServiceEvent<WorkspaceService>): WorkspaceList {
@@ -91,20 +130,22 @@ export class WorkspaceList {
         return this.upsert(event.payload);
       case "workspace.entry_deleted":
         return this.remove(event.payload.plugin.instance_id);
+      case "workspace.folder_created":
+        return this.upsertFolder(event.payload);
+      case "workspace.folder_deleted":
+        return this.removeFolder(event.payload.id);
     }
   }
 
   ordered(): WorkspaceEntry[] {
     return Array.from(this.entries.values()).sort(compareEntries);
   }
+
+  orderedFolders(): WorkspaceFolder[] {
+    return Array.from(this.folders.values()).sort(compareFolders);
+  }
 }
 
 export function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-export function shortPluginTag(name: string): string {
-  const parts = name.split("/");
-
-  return parts[parts.length - 1] ?? name;
 }

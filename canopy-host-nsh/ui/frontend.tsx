@@ -132,9 +132,7 @@ function ShellApp() {
   };
 
   const hideRail = () =>
-    !platform.desktop &&
-    horizontalSizeClass() === "compact" &&
-    Boolean(state().railHidden);
+    horizontalSizeClass() === "compact" && Boolean(state().railHidden);
 
   return (
     <View class="flex-1 flex-row bg-background">

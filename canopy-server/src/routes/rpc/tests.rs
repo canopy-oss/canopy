@@ -24,7 +24,8 @@ use canopy_server_repositories::{
     },
 };
 use canopy_services::rpc::{
-    InvocationOutput, MockPluginExecutor, PluginData, PluginExecutorError, PluginServiceConfig,
+    InvocationOutput, MockPluginDescriber, MockPluginExecutor, PluginData, PluginExecutorError,
+    PluginServiceConfig,
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -36,6 +37,14 @@ use super::*;
 const USER_ID: Uuid = Uuid::from_u128(4);
 
 fn app(plugins: MockPluginRepository, executor: MockPluginExecutor) -> Router {
+    app_with_describer(plugins, executor, MockPluginDescriber::new())
+}
+
+fn app_with_describer(
+    plugins: MockPluginRepository,
+    executor: MockPluginExecutor,
+    describer: MockPluginDescriber,
+) -> Router {
     let mut idempotency = MockIdempotencyRepository::new();
 
     idempotency
@@ -45,13 +54,22 @@ fn app(plugins: MockPluginRepository, executor: MockPluginExecutor) -> Router {
     idempotency.expect_complete().returning(|_, _, _| Ok(true));
     idempotency.expect_release().returning(|_, _| Ok(true));
 
-    app_with_idempotency(plugins, idempotency, executor)
+    app_with_parts(plugins, idempotency, executor, describer)
 }
 
 fn app_with_idempotency(
     plugins: MockPluginRepository,
     idempotency: MockIdempotencyRepository,
     executor: MockPluginExecutor,
+) -> Router {
+    app_with_parts(plugins, idempotency, executor, MockPluginDescriber::new())
+}
+
+fn app_with_parts(
+    plugins: MockPluginRepository,
+    idempotency: MockIdempotencyRepository,
+    executor: MockPluginExecutor,
+    describer: MockPluginDescriber,
 ) -> Router {
     let plugins = Arc::new(plugins);
     let users = Arc::new(canopy_server_repositories::users::MockUserRepository::new());
@@ -68,6 +86,7 @@ fn app_with_idempotency(
         users,
         authz,
         Arc::new(executor),
+        Arc::new(describer),
         None,
         PluginServiceConfig::default(),
     );
@@ -433,11 +452,11 @@ async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
         }))
     });
 
-    let mut executor = MockPluginExecutor::new();
+    let mut describer = MockPluginDescriber::new();
 
-    executor.expect_describe().returning(|_| {
+    describer.expect_describe().returning(|_| {
         Ok(PluginData::new(
-            PluginApiManifest {
+            Arc::new(PluginApiManifest {
                 description: Some("Async test fixture plugin".into()),
                 config_schema: None,
                 methods: vec![MethodDescriptor {
@@ -446,12 +465,12 @@ async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
                     input_schema: ParameterSchema::object(),
                 }],
                 events: vec![],
-            },
+            }),
             64,
         ))
     });
 
-    let app = app(plugins, executor);
+    let app = app_with_describer(plugins, MockPluginExecutor::new(), describer);
 
     let unauthenticated = app
         .clone()
@@ -805,6 +824,7 @@ async fn instance_user_batch_and_list_endpoints_return_sanitized_profiles() {
         users,
         authz,
         Arc::new(MockPluginExecutor::new()),
+        Arc::new(MockPluginDescriber::new()),
         None,
         PluginServiceConfig::default(),
     );

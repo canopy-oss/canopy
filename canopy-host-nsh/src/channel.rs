@@ -15,9 +15,9 @@ use nsh_engine::{Bundle, HostChannel};
 use crate::{
     DEFAULT_PLUGIN_CAPABILITIES, MountedPluginMeta, ThemeSettings, capabilities_json,
     core::{
-        dispatch_get_users, dispatch_list_users, dispatch_rpc, encode_host_bus_event,
-        parse_mount_surface_payload, parse_set_rail_hidden_payload, parse_unmount_surface_payload,
-        plugin_host_params,
+        TenantSummaryWire, dispatch_get_users, dispatch_list_users, dispatch_rpc,
+        encode_host_bus_event, parse_mount_surface_payload, parse_set_rail_hidden_payload,
+        parse_unmount_surface_payload, plugin_host_params,
     },
 };
 
@@ -61,6 +61,7 @@ pub fn configure_host_channel(
     meta: &MountedPluginMeta,
     theme: ThemeSettings,
     current_user: &UserProfileWire,
+    tenant: Option<&TenantSummaryWire>,
     client: CanopyClient,
     runtime: tokio::runtime::Handle,
     registrar: Arc<dyn SurfaceRegistrar>,
@@ -69,6 +70,7 @@ pub fn configure_host_channel(
         theme,
         HostLinkStateWire::Disconnected,
         current_user,
+        tenant,
     );
 
     channel.set_params(initial_params.clone());

@@ -12,16 +12,25 @@ import {
 import {
   Alert,
   AlertDescription,
+  Button,
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
   Icon,
+  type IconName,
+  ResizablePanel,
+  ResizablePanelGroup,
   Separator,
+  Skeleton,
   Spinner,
+  Tabs,
+  TabsClose,
+  TabsList,
+  TabsTrigger,
 } from "nsh-longbridge";
-import { CanopyProvider, useCanopy } from "@canopy/plugin-sdk/client";
+import { CanopyProvider, PluginSurface, useCanopy } from "@canopy/plugin-sdk/client";
 import {
   AgentStatusStore,
   buildTimelineRows,
@@ -29,24 +38,108 @@ import {
   MessageStore,
   type TimelineRow,
 } from "./chat";
+import { AddTabDialog, type AddTabSubmission } from "./components/AddTabDialog";
 import { Composer } from "./components/Composer";
 import { MessageRow } from "./components/MessageRow";
 import { ThreadPanel } from "./components/ThreadPanel";
+import { ChatIcon } from "./icons";
 import type ChatService from "./service";
-import type { ChatMessage } from "./service";
+import type { ChatMessage, ChatTab } from "./service";
 
 const PAGE_SIZE = 50;
+const MESSAGES_TAB_ID = "__messages__";
+
+const VALID_ICON_NAMES: ReadonlySet<string> = new Set<IconName>([
+  "loader-circle",
+  "plus",
+  "arrow-right",
+  "trash-2",
+  "chevron-down",
+  "check",
+  "minus",
+  "x",
+  "circle-check",
+  "info",
+  "triangle-alert",
+  "octagon-x",
+  "chevron-right",
+  "chevron-left",
+  "ellipsis",
+  "settings",
+  "log-out",
+  "layout-dashboard",
+  "activity",
+  "calendar",
+  "eye",
+  "eye-off",
+  "search",
+  "copy",
+  "archive",
+  "download",
+  "tag",
+  "user",
+  "chevron-up",
+  "folder",
+  "file",
+  "chevrons-up-down",
+  "upload",
+]);
+
+function resolveTabIcon(icon?: string): IconName {
+  if (icon && VALID_ICON_NAMES.has(icon)) {
+    return icon as IconName;
+  }
+
+  return "folder";
+}
+
+function ChatSkeleton() {
+  return (
+    <View class="flex-1 px-5 py-6 gap-5">
+      {[0, 1, 2, 3].map((i) => (
+        <View class="flex-row items-start gap-3">
+          <Skeleton class="size-9 rounded-full shrink-0" />
+          <View class="flex-1 gap-2 pt-0.5">
+            <View class="flex-row items-center gap-2">
+              <Skeleton class="h-3.5 w-28 rounded" />
+              <Skeleton class="h-3 w-12 rounded" />
+            </View>
+            <Skeleton class={`h-3.5 rounded ${i % 2 === 0 ? "w-5/6" : "w-3/5"}`} />
+            {i % 2 === 0 && <Skeleton class="h-3.5 w-2/5 rounded" />}
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
 
 function App() {
   const { rpc, linkState, currentUser, onEvent, listUsers, useUsers } = useCanopy<ChatService>();
 
+  const activeTabId = signal<string>(MESSAGES_TAB_ID);
+  const addTabOpen = signal(false);
+  const tabBusy = signal(false);
+
   const activeThreadId = signal<string | null>(null);
+  const threadWidth = signal(420);
   const loadingOlderMain = signal(false);
   const loadingOlderThread = signal(false);
   const error = signal<string | null>(null);
   let mainListRef: ListRef | null = null;
   const compact = () => horizontalSizeClass() === "compact";
   const isDisconnected = () => linkState() !== "connected";
+
+  const allowedTabPlugins = resource(
+    () => (linkState() === "connected" ? true : null),
+    async () => (await rpc.allowed_tab_plugins()) ?? [],
+    { initialValue: [] },
+  );
+
+  const childTabs = resource(
+    () => (linkState() === "connected" ? true : null),
+    async () => (await rpc.list_tabs()) ?? [],
+    { initialValue: [] as ChatTab[] },
+  );
 
   const mainMessages = resource(
     () => (linkState() === "connected" ? true : null),
@@ -117,12 +210,36 @@ function App() {
         agentStatuses.mutate(store.upsert(event.payload));
         break;
       }
+      case "chat.tab_created": {
+        const existing = childTabs() ?? [];
+        const next = existing.filter(
+          (t) => t.plugin.instance_id !== event.payload.plugin.instance_id,
+        );
+        childTabs.mutate([...next, event.payload]);
+        break;
+      }
+      case "chat.tab_deleted": {
+        const existing = childTabs() ?? [];
+        childTabs.mutate(
+          existing.filter((t) => t.plugin.instance_id !== event.payload.plugin.instance_id),
+        );
+
+        if (activeTabId() === event.payload.plugin.instance_id) {
+          activeTabId.set(MESSAGES_TAB_ID);
+        }
+
+        break;
+      }
     }
   });
 
   const orderedMain = () => mainMessages()?.ordered() ?? [];
   const mainRows = (): TimelineRow[] => buildTimelineRows(orderedMain());
   const orderedReplies = () => threadReplies()?.ordered() ?? [];
+  const tabs = () => childTabs() ?? [];
+  const activeTab = () =>
+    tabs().find((t) => t.plugin.instance_id === activeTabId()) ?? null;
+  const showTabBar = () => allowedTabPlugins().length > 0 || tabs().length > 0;
 
   const activeParent = (): ChatMessage | null => {
     const id = activeThreadId();
@@ -177,6 +294,63 @@ function App() {
   };
 
   const users = useUsers(referencedUserIds);
+
+  const openAddTabDialog = () => {
+    error.set(null);
+    addTabOpen.set(true);
+  };
+
+  const createTab = async (submission: AddTabSubmission) => {
+    if (tabBusy() || isDisconnected()) {
+      return;
+    }
+
+    tabBusy.set(true);
+    error.set(null);
+
+    try {
+      const created = await rpc.create_tab(
+        submission.name,
+        submission.plugin.name,
+        submission.plugin.version,
+        submission.plugin.label,
+        Object.keys(submission.userConfig).length > 0 ? submission.userConfig : undefined,
+      );
+      const existing = tabs().filter(
+        (t) => t.plugin.instance_id !== created.plugin.instance_id,
+      );
+
+      childTabs.mutate([...existing, created]);
+      activeTabId.set(created.plugin.instance_id);
+      addTabOpen.set(false);
+    } catch (err: unknown) {
+      error.set(formatError(err));
+    } finally {
+      tabBusy.set(false);
+    }
+  };
+
+  const deleteTab = async (tab: ChatTab) => {
+    if (tabBusy() || isDisconnected()) {
+      return;
+    }
+
+    tabBusy.set(true);
+    error.set(null);
+
+    try {
+      await rpc.delete_tab(tab.plugin.instance_id);
+      childTabs.mutate(tabs().filter((t) => t.plugin.instance_id !== tab.plugin.instance_id));
+
+      if (activeTabId() === tab.plugin.instance_id) {
+        activeTabId.set(MESSAGES_TAB_ID);
+      }
+    } catch (err: unknown) {
+      error.set(formatError(err));
+    } finally {
+      tabBusy.set(false);
+    }
+  };
 
   const loadOlderMain = async () => {
     const store = mainMessages();
@@ -348,7 +522,6 @@ function App() {
     }
   };
 
-  const showMainPane = computed(() => !compact() || activeParent() === null);
   const showInitialLoading = computed(
     () => !mainMessages() && (mainMessages.loading() || isDisconnected()),
   );
@@ -358,147 +531,259 @@ function App() {
   );
   const currentUserId = () => currentUser()?.id ?? null;
 
-  return (
-    <View class="flex-1 flex-row bg-background">
-      {showMainPane() && (
-        <View class="flex-1 min-w-0 bg-background">
-          {isDisconnected() && (
-            <View class="px-4 pt-3">
-              <Alert variant="warning" icon="triangle-alert">
-                <AlertDescription>Disconnected — waiting to reconnect...</AlertDescription>
-              </Alert>
-            </View>
-          )}
-
-          {error() !== null && (
-            <View class="px-4 pt-3">
-              <Alert variant="destructive" icon="octagon-x">
-                <AlertDescription>{error()}</AlertDescription>
-              </Alert>
-            </View>
-          )}
-
-          {mainMessages.error() !== undefined && (
-            <View class="px-4 pt-3">
-              <Alert variant="destructive" icon="octagon-x">
-                <AlertDescription>
-                  Couldn’t load messages: {formatError(mainMessages.error())}
-                </AlertDescription>
-              </Alert>
-            </View>
-          )}
-
-          {showInitialLoading() ? (
-            <Empty class="flex-1">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <Spinner />
-                </EmptyMedia>
-                <EmptyTitle>
-                  {isDisconnected() ? "Waiting for connection..." : "Loading chat..."}
-                </EmptyTitle>
-              </EmptyHeader>
-            </Empty>
-          ) : (
-            <List
-              ref={(node) => {
-                mainListRef = node;
-              }}
-              each={mainRows()}
-              keyExtractor={(row) => row.key}
-              estimatedItemSize={76}
-              initialScrollAtEnd
-              maintainVisibleContentPosition={{
-                autoscrollToBottomThreshold: 80,
-                animated: true,
-              }}
-              onLoadMoreAtStart={() => void loadOlderMain()}
-              loadMoreAtStartThreshold={0.5}
-              class="flex-1"
-              contentClass="py-2"
-              header={
-                loadingOlderMain() ? (
-                  <View class="flex-row items-center justify-center gap-2 py-2.5">
-                    <Spinner size="xs" />
-                    <Text class="text-xs text-muted-foreground">Loading older messages...</Text>
-                  </View>
-                ) : undefined
-              }
-              empty={
-                <Empty class="flex-1">
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon">
-                      <Icon name="activity" />
-                    </EmptyMedia>
-                    <EmptyTitle>No messages yet</EmptyTitle>
-                    <EmptyDescription>
-                      Start the conversation below or @mention an agent to spin up a thread.
-                    </EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              }
-            >
-              {(row) =>
-                row().kind === "date" ? (
-                  <View class="flex-row items-center gap-3 px-4 py-3">
-                    <Separator class="flex-1" />
-                    <Text class="text-xs font-medium text-muted-foreground">
-                      {(row() as { kind: "date"; label: string }).label}
-                    </Text>
-                    <Separator class="flex-1" />
-                  </View>
-                ) : (
-                  <MessageRow
-                    message={(row() as { kind: "message"; message: ChatMessage }).message}
-                    grouped={(row() as { kind: "message"; grouped: boolean }).grouped}
-                    users={users()}
-                    currentUserId={currentUserId()}
-                    disabled={isDisconnected()}
-                    agentStatuses={
-                      agentStatuses()?.activeForThread(
-                        (row() as { kind: "message"; message: ChatMessage }).message.id,
-                      ) ?? []
-                    }
-                    onOpenThread={(msg) => activeThreadId.set(msg.id)}
-                    onEdit={editMessage}
-                    onDelete={deleteMessage}
-                    onToggleReaction={toggleReaction}
-                  />
-                )
-              }
-            </List>
-          )}
-
-          <Composer
-            placeholder="Message #chat — Markdown supported, @ to mention..."
-            hint="Enter to send · Shift+Enter for newline"
-            disabled={isDisconnected()}
-            listUsers={listUsers}
-            onSend={sendMessage}
-          />
+  const mainPane = (
+    <View class="flex-1 min-w-0 bg-card">
+      {isDisconnected() && (
+        <View class="px-5 pt-3">
+          <Alert variant="warning" icon="triangle-alert">
+            <AlertDescription>Disconnected — waiting to reconnect...</AlertDescription>
+          </Alert>
         </View>
       )}
 
-      {hasActiveThread() && (
-        <ThreadPanel
-          parent={activeParent()!}
-          replies={orderedReplies()}
-          repliesLoaded={threadRepliesReady()}
-          loadingOlder={loadingOlderThread()}
-          agentStatuses={agentStatuses()?.activeForThread(activeParent()!.id) ?? []}
-          users={users()}
-          currentUserId={currentUserId()}
-          disabled={isDisconnected()}
-          compact={compact()}
-          listUsers={listUsers}
-          onClose={() => activeThreadId.set(null)}
-          onLoadOlder={loadOlderThread}
-          onReply={sendReply}
-          onEdit={editMessage}
-          onDelete={deleteMessage}
-          onToggleReaction={toggleReaction}
-        />
+      {error() !== null && (
+        <View class="px-5 pt-3">
+          <Alert variant="destructive" icon="octagon-x">
+            <AlertDescription>{error()}</AlertDescription>
+          </Alert>
+        </View>
       )}
+
+      {mainMessages.error() !== undefined && (
+        <View class="px-5 pt-3">
+          <Alert variant="destructive" icon="octagon-x">
+            <AlertDescription>
+              Couldn’t load messages: {formatError(mainMessages.error())}
+            </AlertDescription>
+          </Alert>
+        </View>
+      )}
+
+      {showInitialLoading() ? (
+        <ChatSkeleton />
+      ) : (
+        <List
+          ref={(node) => {
+            mainListRef = node;
+          }}
+          each={mainRows()}
+          keyExtractor={(row) => row.key}
+          estimatedItemSize={76}
+          initialScrollAtEnd
+          maintainVisibleContentPosition={{
+            autoscrollToBottomThreshold: 80,
+            animated: true,
+          }}
+          onLoadMoreAtStart={() => void loadOlderMain()}
+          loadMoreAtStartThreshold={0.5}
+          class="flex-1"
+          contentClass="py-3"
+          header={
+            loadingOlderMain() ? (
+              <View class="flex-row items-center justify-center gap-2 py-2.5">
+                <Spinner size="xs" />
+                <Text class="text-xs text-muted-foreground">Loading older messages...</Text>
+              </View>
+            ) : undefined
+          }
+          empty={
+            <Empty class="flex-1">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <ChatIcon name="messageSquare" size={20} class="tint-muted-foreground" />
+                </EmptyMedia>
+                <EmptyTitle>Start the conversation</EmptyTitle>
+                <EmptyDescription>
+                  Send a message below or @mention an agent to collaborate in a thread.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          }
+        >
+          {(row) =>
+            row().kind === "date" ? (
+              <View class="flex-row items-center gap-3 px-5 py-3">
+                <Separator class="flex-1" />
+                <View class="rounded-full border border-border bg-card px-3 py-0.5">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {(row() as { kind: "date"; label: string }).label}
+                  </Text>
+                </View>
+                <Separator class="flex-1" />
+              </View>
+            ) : (
+              <MessageRow
+                message={(row() as { kind: "message"; message: ChatMessage }).message}
+                grouped={(row() as { kind: "message"; grouped: boolean }).grouped}
+                users={users()}
+                currentUserId={currentUserId()}
+                disabled={isDisconnected()}
+                agentStatuses={
+                  agentStatuses()?.activeForThread(
+                    (row() as { kind: "message"; message: ChatMessage }).message.id,
+                  ) ?? []
+                }
+                onOpenThread={(msg) => activeThreadId.set(msg.id)}
+                onEdit={editMessage}
+                onDelete={deleteMessage}
+                onToggleReaction={toggleReaction}
+              />
+            )
+          }
+        </List>
+      )}
+
+      <Composer
+        placeholder="Message channel"
+        disabled={isDisconnected()}
+        currentUserId={currentUserId()}
+        listUsers={listUsers}
+        onSend={sendMessage}
+      />
+    </View>
+  );
+
+  const threadNode = () => (
+    <ThreadPanel
+      parent={activeParent()!}
+      replies={orderedReplies()}
+      repliesLoaded={threadRepliesReady()}
+      loadingOlder={loadingOlderThread()}
+      agentStatuses={agentStatuses()?.activeForThread(activeParent()!.id) ?? []}
+      users={users()}
+      currentUserId={currentUserId()}
+      disabled={isDisconnected()}
+      compact={compact()}
+      listUsers={listUsers}
+      onClose={() => activeThreadId.set(null)}
+      onLoadOlder={loadOlderThread}
+      onReply={sendReply}
+      onEdit={editMessage}
+      onDelete={deleteMessage}
+      onToggleReaction={toggleReaction}
+    />
+  );
+
+  return (
+    <View class="flex-1 bg-card">
+      {showTabBar() && (
+        <View class="h-11 flex-row items-center gap-1 px-4 border-b border-border bg-card">
+          <Tabs
+            value={activeTabId()}
+            onChange={({ value }) => activeTabId.set(value)}
+            class="shrink min-w-0 h-full justify-end"
+          >
+            <TabsList variant="line" size="md" class="border-b-0 gap-0.5 h-full items-center">
+              <TabsTrigger
+                value={MESSAGES_TAB_ID}
+                textValue="Messages"
+                class="h-full px-3 gap-2"
+              >
+                <ChatIcon
+                  name="messageSquare"
+                  size={15}
+                  class={
+                    activeTabId() === MESSAGES_TAB_ID
+                      ? "tint-foreground"
+                      : "tint-foreground/65"
+                  }
+                />
+                <Text
+                  class={`text-sm ${
+                    activeTabId() === MESSAGES_TAB_ID
+                      ? "font-semibold text-foreground"
+                      : "text-muted-foreground"
+                  }`}
+                >
+                  Messages
+                </Text>
+              </TabsTrigger>
+
+              {tabs().map((tab) => {
+                const selected = activeTabId() === tab.plugin.instance_id;
+
+                return (
+                  <TabsTrigger
+                    value={tab.plugin.instance_id}
+                    textValue={tab.name}
+                    class="group h-full pl-3 pr-2 gap-2"
+                    onClose={() => void deleteTab(tab)}
+                  >
+                    <Icon
+                      name={resolveTabIcon(tab.icon)}
+                      size="sm"
+                      class={selected ? "text-foreground" : "text-foreground/65"}
+                    />
+                    <Text
+                      class={`text-sm ${
+                        selected
+                          ? "font-semibold text-foreground"
+                          : "text-muted-foreground"
+                      }`}
+                    >
+                      {tab.name}
+                    </Text>
+                    <TabsClose
+                      class="opacity-0 group-hover:opacity-100 transition-opacity -mr-1"
+                      accessibilityLabel={`Close ${tab.name}`}
+                    />
+                  </TabsTrigger>
+                );
+              })}
+            </TabsList>
+          </Tabs>
+
+          {allowedTabPlugins().length > 0 && (
+            <Button
+              variant="outline"
+              size="xs"
+              icon="plus"
+              iconOnly
+              disabled={tabBusy() || isDisconnected()}
+              onPress={openAddTabDialog}
+              tooltip="Add tab"
+              accessibilityLabel="Add tab"
+              class="ml-1 size-7 rounded-md text-muted-foreground hover:text-foreground"
+            />
+          )}
+        </View>
+      )}
+
+      {activeTab() ? (
+        <PluginSurface
+          instanceId={activeTab()!.plugin.instance_id}
+          name={activeTab()!.plugin.name}
+          version={activeTab()!.plugin.version}
+          class="flex-1"
+        />
+      ) : !hasActiveThread() ? (
+        mainPane
+      ) : compact() ? (
+        threadNode()
+      ) : (
+        <ResizablePanelGroup axis="horizontal" class="flex-1">
+          <ResizablePanel minSize={320}>{mainPane}</ResizablePanel>
+          <ResizablePanel
+            preferredSize={threadWidth()}
+            minSize={320}
+            maxSize={640}
+            fixed
+            onResize={({ size }) => threadWidth.set(size)}
+          >
+            {threadNode()}
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      )}
+
+      <AddTabDialog
+        open={addTabOpen}
+        onOpenChange={(open) => addTabOpen.set(open)}
+        allowed={allowedTabPlugins}
+        busy={tabBusy}
+        disabled={isDisconnected}
+        error={error}
+        onAdd={createTab}
+      />
     </View>
   );
 }

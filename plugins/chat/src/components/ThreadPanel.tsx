@@ -2,14 +2,16 @@ import { computed, List, type ListRef, Text, View } from "nsh";
 import {
   Alert,
   AlertDescription,
-  Badge,
   Button,
   Icon,
   Separator,
+  Shimmer,
+  Skeleton,
   Spinner,
 } from "nsh-longbridge";
 import type { UserPage, UserProfile, UserQuery } from "@canopy/plugin-sdk/client";
 import { buildTimelineRows, type TimelineRow } from "../chat";
+import { ChatIcon } from "../icons";
 import type { AgentStatus, ChatMessage } from "../service";
 import { Composer } from "./Composer";
 import { MessageRow } from "./MessageRow";
@@ -33,6 +35,23 @@ export interface ThreadPanelProps {
   onToggleReaction: (message: ChatMessage, emoji: string) => Promise<void>;
 }
 
+function ThreadSkeleton() {
+  return (
+    <View class="flex-1 p-5 gap-4">
+      {[0, 1, 2].map(() => (
+        <View class="flex-row items-start gap-3">
+          <Skeleton class="size-9 rounded-full shrink-0" />
+          <View class="flex-1 gap-2 pt-1">
+            <Skeleton class="h-3 w-28 rounded" />
+            <Skeleton class="h-3.5 w-full rounded" />
+            <Skeleton class="h-3.5 w-2/3 rounded" />
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 export function ThreadPanel(props: ThreadPanelProps) {
   let listRef: ListRef | null = null;
   const rows = (): TimelineRow[] => buildTimelineRows(props.replies);
@@ -53,18 +72,12 @@ export function ThreadPanel(props: ThreadPanelProps) {
       return `Replies auto-prompt ${names}`;
     }
 
-    return "Markdown supported · Shift+Enter for newline";
+    return undefined;
   };
 
   return (
-    <View
-      class={
-        props.compact
-          ? "flex-1 bg-background"
-          : "w-[420px] max-w-[48%] border-l border-border bg-background"
-      }
-    >
-      <View class="flex-row items-center justify-between gap-2 px-4 py-3 border-b border-border bg-card/50">
+    <View class="flex-1 bg-card">
+      <View class="h-11 flex-row items-center justify-between gap-2 px-4 border-b border-border bg-card">
         <View class="flex-row items-center gap-2 min-w-0">
           {props.compact && (
             <Button
@@ -78,9 +91,8 @@ export function ThreadPanel(props: ThreadPanelProps) {
             </Button>
           )}
 
+          <ChatIcon name="messageSquare" size={14} class="tint-foreground/80" />
           <Text class="text-sm font-semibold text-foreground">Thread</Text>
-
-          <Badge variant="secondary">{String(props.parent.reply_count)}</Badge>
         </View>
 
         <Button
@@ -89,24 +101,26 @@ export function ThreadPanel(props: ThreadPanelProps) {
           icon="x"
           iconOnly
           onPress={props.onClose}
+          tooltip="Close thread"
           accessibilityLabel="Close thread"
+          class="text-muted-foreground hover:text-foreground"
         />
       </View>
 
       {subscribedAgents().length > 0 && (
-        <View class="flex-row items-center flex-wrap gap-1.5 px-4 py-2 border-b border-border/60 bg-muted/25">
-          <Text class="text-xs text-muted-foreground">Auto-prompting:</Text>
+        <View class="flex-row items-center flex-wrap gap-1.5 px-4 py-2 border-b border-border/60 bg-primary/5">
+          <ChatIcon name="sparkles" size={12} class="tint-primary" />
+          <Text class="text-xs text-muted-foreground">Auto-prompting</Text>
           {subscribedAgents().map((agentId) => (
-            <Badge variant="outline">@{props.users[agentId]?.displayName ?? agentId}</Badge>
+            <Text class="text-xs font-medium text-primary">
+              @{props.users[agentId]?.displayName ?? agentId}
+            </Text>
           ))}
         </View>
       )}
 
       {!repliesReady() ? (
-        <View class="flex-1 items-center justify-center gap-2">
-          <Spinner size="sm" />
-          <Text class="text-xs text-muted-foreground">Loading thread...</Text>
-        </View>
+        <ThreadSkeleton />
       ) : (
         <List
           ref={(node) => {
@@ -123,8 +137,9 @@ export function ThreadPanel(props: ThreadPanelProps) {
           onLoadMoreAtStart={() => void props.onLoadOlder()}
           loadMoreAtStartThreshold={0.5}
           class="flex-1"
+          contentClass="pb-2"
           header={
-            <View class="gap-2 pb-2">
+            <View class="gap-1 pb-1">
               <MessageRow
                 message={props.parent}
                 grouped={false}
@@ -137,9 +152,8 @@ export function ThreadPanel(props: ThreadPanelProps) {
                 onToggleReaction={props.onToggleReaction}
               />
 
-              <View class="flex-row items-center gap-3 px-4 py-1">
-                <Separator class="flex-1" />
-                <Text class="text-xs font-medium text-muted-foreground">
+              <View class="flex-row items-center gap-3 px-5 py-2">
+                <Text class="text-xs font-medium text-muted-foreground shrink-0">
                   {props.parent.reply_count === 0
                     ? "No replies yet"
                     : props.parent.reply_count === 1
@@ -157,85 +171,92 @@ export function ThreadPanel(props: ThreadPanelProps) {
               )}
             </View>
           }
-        footer={
-          props.agentStatuses.length > 0 ? (
-            <View class="px-4 py-2 gap-2">
-              {props.agentStatuses.map((status) => {
-                const agentName = props.users[status.agent_id]?.displayName ?? status.agent_id;
+          footer={
+            props.agentStatuses.length > 0 ? (
+              <View class="px-5 py-2.5 gap-2">
+                {props.agentStatuses.map((status) => {
+                  const agentName = props.users[status.agent_id]?.displayName ?? status.agent_id;
+                  const active = status.state === "thinking" || status.state === "working";
 
-                if (status.state === "error") {
+                  if (status.state === "error") {
+                    return (
+                      <Alert variant="destructive" icon="triangle-alert">
+                        <AlertDescription>
+                          {agentName}: {status.summary || "Encountered an error"}
+                          {status.detail ? ` — ${status.detail}` : ""}
+                        </AlertDescription>
+                      </Alert>
+                    );
+                  }
+
                   return (
-                    <Alert variant="destructive" icon="triangle-alert">
-                      <AlertDescription>
-                        {agentName}: {status.summary || "Encountered an error"}
-                        {status.detail ? ` — ${status.detail}` : ""}
-                      </AlertDescription>
-                    </Alert>
-                  );
-                }
-
-                return (
-                  <View class="flex-row items-start gap-2.5 rounded-md border border-border bg-card px-3 py-2">
-                    <View class="pt-0.5">
-                      {status.state === "done" ? (
-                        <Icon name="circle-check" />
-                      ) : (
-                        <Spinner size="xs" />
-                      )}
-                    </View>
-
-                    <View class="flex-1 min-w-0 gap-0.5">
-                      <View class="flex-row items-center gap-1.5">
-                        <Text class="text-xs font-semibold text-foreground">{agentName}</Text>
-                        <Badge variant="outline">{status.state}</Badge>
+                    <View class="flex-row items-start gap-2.5 rounded-xl border border-primary/25 bg-primary/5 px-3.5 py-2.5">
+                      <View class="pt-0.5">
+                        {status.state === "done" ? (
+                          <Icon name="circle-check" size="xs" />
+                        ) : (
+                          <Spinner size="xs" />
+                        )}
                       </View>
 
-                      {status.summary.length > 0 && (
-                        <Text class="text-xs text-muted-foreground">{status.summary}</Text>
-                      )}
+                      <View class="flex-1 min-w-0 gap-0.5">
+                        <View class="flex-row items-center gap-1.5">
+                          <Text class="text-xs font-semibold text-foreground">{agentName}</Text>
+                          <Text class="text-xs text-primary font-medium">{status.state}</Text>
+                        </View>
 
-                      {status.detail && (
-                        <Text class="text-xs text-muted-foreground/80">{status.detail}</Text>
-                      )}
+                        {status.summary.length > 0 &&
+                          (active ? (
+                            <Shimmer class="text-xs">{status.summary}</Shimmer>
+                          ) : (
+                            <Text class="text-xs text-muted-foreground">{status.summary}</Text>
+                          ))}
+
+                        {status.detail && (
+                          <Text class="text-xs text-muted-foreground/80">{status.detail}</Text>
+                        )}
+                      </View>
                     </View>
-                  </View>
-                );
-              })}
-            </View>
-          ) : undefined
-        }
-      >
-        {(row) =>
-          row().kind === "date" ? (
-            <View class="flex-row items-center gap-3 px-4 py-2">
-              <Separator class="flex-1" />
-              <Text class="text-xs font-medium text-muted-foreground">
-                {(row() as { kind: "date"; label: string }).label}
-              </Text>
-              <Separator class="flex-1" />
-            </View>
-          ) : (
-            <MessageRow
-              message={(row() as { kind: "message"; message: ChatMessage }).message}
-              grouped={false}
-              users={props.users}
-              currentUserId={props.currentUserId}
-              disabled={props.disabled}
-              inThread
-              onEdit={props.onEdit}
-              onDelete={props.onDelete}
-              onToggleReaction={props.onToggleReaction}
-            />
-          )
-        }
-      </List>
+                  );
+                })}
+              </View>
+            ) : undefined
+          }
+        >
+          {(row) =>
+            row().kind === "date" ? (
+              <View class="flex-row items-center gap-3 px-5 py-2.5">
+                <Separator class="flex-1" />
+                <View class="rounded-full border border-border bg-card px-2.5 py-0.5">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {(row() as { kind: "date"; label: string }).label}
+                  </Text>
+                </View>
+                <Separator class="flex-1" />
+              </View>
+            ) : (
+              <MessageRow
+                message={(row() as { kind: "message"; message: ChatMessage }).message}
+                grouped={false}
+                users={props.users}
+                currentUserId={props.currentUserId}
+                disabled={props.disabled}
+                inThread
+                onEdit={props.onEdit}
+                onDelete={props.onDelete}
+                onToggleReaction={props.onToggleReaction}
+              />
+            )
+          }
+        </List>
       )}
 
       <Composer
-        placeholder="Reply in thread..."
+        placeholder="Reply in thread"
         hint={replyHint()}
         disabled={props.disabled}
         inThread
+        currentUserId={props.currentUserId}
         listUsers={props.listUsers}
         onSend={handleReply}
       />

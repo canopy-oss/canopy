@@ -7,10 +7,11 @@ import {
   param,
   rpc,
   service,
+  type AccessPolicy,
+  type JsonSchema,
   type PluginInstanceRecord,
+  type StoredObject,
 } from "@canopy/plugin-sdk/server";
-
-export type WorkspaceLayout = "sidebar" | "tabs";
 
 export class AllowedWorkspacePlugin {
   @field("Plugin identifier (namespace/name)")
@@ -21,6 +22,9 @@ export class AllowedWorkspacePlugin {
 
   @optional("Human-readable label")
   label?: string;
+
+  @optional("nsh-longbridge icon name for this plugin")
+  icon?: string;
 
   @optional("Default configuration passed when creating this child plugin")
   config?: Record<string, unknown>;
@@ -36,6 +40,9 @@ export class InitialWorkspacePlugin {
   @field("Initial display title")
   title!: string;
 
+  @optional("nsh-longbridge icon name for this plugin")
+  icon?: string;
+
   @optional("Whether this initial entry is pinned and cannot be deleted")
   pinned?: boolean;
 
@@ -44,9 +51,6 @@ export class InitialWorkspacePlugin {
 }
 
 export class WorkspaceConfig {
-  @optional("Container layout style", { enum: ["sidebar", "tabs"] })
-  layout?: WorkspaceLayout;
-
   @optional("Child plugins created automatically when this workspace is first opened", {
     items: InitialWorkspacePlugin,
   })
@@ -56,9 +60,27 @@ export class WorkspaceConfig {
   plugins?: AllowedWorkspacePlugin[];
 }
 
+export interface AllowedPluginDescriptor {
+  name: string;
+  version: string;
+  label?: string;
+  icon?: string;
+  config?: Record<string, unknown>;
+  description?: string | null;
+  config_schema?: JsonSchema | null;
+}
+
+export interface WorkspaceFolder {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
 export interface WorkspaceEntry {
   name: string;
   pinned: boolean;
+  icon?: string;
+  folder_id?: string;
   plugin: {
     instance_id: string;
     name: string;
@@ -73,19 +95,56 @@ export class WorkspaceEvents {
 
   @event("Emitted when a child plugin instance is deleted")
   "workspace.entry_deleted"!: WorkspaceEntry;
+
+  @event("Emitted when a folder is created")
+  "workspace.folder_created"!: WorkspaceFolder;
+
+  @event("Emitted when a folder is deleted")
+  "workspace.folder_deleted"!: WorkspaceFolder;
+}
+
+interface StoredFolder {
+  id: string;
+  name: string;
 }
 
 const MAX_WORKSPACES = 100;
+const FOLDERS_COLLECTION = "folders";
+
+function newFolderId(): string {
+  const ts = String(Date.now()).padStart(16, "0");
+  const rand = Math.random().toString(36).slice(2, 10);
+
+  return `${ts}-${rand}`;
+}
+
+function toFolder(obj: StoredObject<StoredFolder>): WorkspaceFolder {
+  return {
+    id: obj.value.id,
+    name: obj.value.name,
+    created_at: obj.createdAt,
+  };
+}
 
 function toEntry(instance: PluginInstanceRecord): WorkspaceEntry {
   const title =
     typeof instance.metadata?.title === "string" && instance.metadata.title.length > 0
       ? instance.metadata.title
       : instance.plugin.name;
+  const icon =
+    typeof instance.metadata?.icon === "string" && instance.metadata.icon.length > 0
+      ? instance.metadata.icon
+      : undefined;
+  const folderId =
+    typeof instance.metadata?.folder_id === "string" && instance.metadata.folder_id.length > 0
+      ? instance.metadata.folder_id
+      : undefined;
 
   return {
     name: title,
     pinned: instance.metadata?.pinned === true,
+    ...(icon ? { icon } : {}),
+    ...(folderId ? { folder_id: folderId } : {}),
     plugin: {
       instance_id: instance.id,
       name: instance.plugin.name,
@@ -95,7 +154,7 @@ function toEntry(instance: PluginInstanceRecord): WorkspaceEntry {
   };
 }
 
-@service("Workspace container managing child plugin instances in a sidebar or tab bar", {
+@service("Workspace sidebar navigator managing grouped child plugin spaces", {
   config: WorkspaceConfig,
   events: WorkspaceEvents,
 })
@@ -103,14 +162,88 @@ export default class WorkspaceService extends CanopyPlugin<{
   config: WorkspaceConfig;
   events: WorkspaceEvents;
 }> {
-  @rpc("Get the configured layout mode for this workspace (sidebar or tabs)")
-  async workspace_layout(): Promise<WorkspaceLayout> {
-    return this.config?.layout === "tabs" ? "tabs" : "sidebar";
+  @rpc("List plugin types allowed in this workspace with their config schemas")
+  async allowed_workspace_plugins(): Promise<AllowedPluginDescriptor[]> {
+    const allowed = Array.isArray(this.config?.plugins) ? this.config.plugins : [];
+
+    return Promise.all(
+      allowed.map(async (plugin) => {
+        let manifest = null;
+
+        try {
+          manifest = await this.runtime.describePlugin(plugin.name, plugin.version);
+        } catch {
+          manifest = null;
+        }
+
+        return {
+          name: plugin.name,
+          version: plugin.version,
+          ...(plugin.label ? { label: plugin.label } : {}),
+          ...(plugin.icon ? { icon: plugin.icon } : {}),
+          ...(plugin.config ? { config: plugin.config } : {}),
+          description: manifest?.description ?? null,
+          config_schema: manifest?.config_schema ?? null,
+        };
+      }),
+    );
   }
 
-  @rpc("List plugin types allowed in this workspace")
-  async allowed_workspace_plugins(): Promise<AllowedWorkspacePlugin[]> {
-    return Array.isArray(this.config?.plugins) ? this.config.plugins : [];
+  @rpc("List folders used to group spaces in this workspace")
+  async list_folders(): Promise<WorkspaceFolder[]> {
+    const page = await this.runtime.queryObjects<StoredFolder>({
+      collectionKey: FOLDERS_COLLECTION,
+      limit: MAX_WORKSPACES,
+      direction: "asc",
+    });
+
+    return page.objects.map(toFolder);
+  }
+
+  @rpc("Create a new collapsible folder in this workspace")
+  async create_folder(@param("Folder display name") name: string): Promise<WorkspaceFolder> {
+    const trimmed = name.trim();
+
+    if (trimmed.length === 0 || trimmed.length > 80) {
+      throw CanopyError.invalidArgument("invalid folder name");
+    }
+
+    const id = newFolderId();
+    const stored = await this.runtime.putObject<StoredFolder>({
+      key: { collectionKey: FOLDERS_COLLECTION, rangeKey: id },
+      value: { id, name: trimmed },
+    });
+
+    const folder = toFolder(stored);
+    this.emitEvent("workspace.folder_created", folder);
+
+    return folder;
+  }
+
+  @rpc("Delete a folder; spaces inside it remain ungrouped")
+  async delete_folder(@param("Folder ID") id: string): Promise<WorkspaceFolder | null> {
+    if (!id) {
+      throw CanopyError.invalidArgument("invalid folder id");
+    }
+
+    const existing = await this.runtime.getObject<StoredFolder>({
+      collectionKey: FOLDERS_COLLECTION,
+      rangeKey: id,
+    });
+
+    if (!existing) {
+      return null;
+    }
+
+    await this.runtime.deleteObject({
+      collectionKey: FOLDERS_COLLECTION,
+      rangeKey: id,
+    });
+
+    const folder = toFolder(existing);
+    this.emitEvent("workspace.folder_deleted", folder);
+
+    return folder;
   }
 
   @rpc("List child plugin instances in this workspace")
@@ -133,6 +266,7 @@ export default class WorkspaceService extends CanopyPlugin<{
           metadata: {
             title: initial.title,
             pinned: initial.pinned === true,
+            ...(initial.icon ? { icon: initial.icon } : {}),
           },
         });
 
@@ -156,6 +290,12 @@ export default class WorkspaceService extends CanopyPlugin<{
       optional: true,
     })
     template_label?: string,
+    @param("Optional folder ID to place the new space inside", { optional: true })
+    folder_id?: string,
+    @param("Optional user-supplied configuration fields for the child plugin", { optional: true })
+    user_config?: Record<string, unknown>,
+    @param("Optional access policy for the child plugin instance", { optional: true })
+    access?: AccessPolicy,
   ): Promise<WorkspaceEntry> {
     const trimmed = name.trim();
 
@@ -180,11 +320,36 @@ export default class WorkspaceService extends CanopyPlugin<{
       throw CanopyError.permissionDenied("plugin is not allowed in this workspace");
     }
 
+    const mergedConfig: Record<string, unknown> = {
+      ...(user_config ?? {}),
+      ...(matched.config ?? {}),
+    };
+
+    let resolvedAccess: AccessPolicy = access ?? { type: "inherited" };
+
+    if (resolvedAccess.type === "membership") {
+      const users = Array.from(new Set([...(resolvedAccess.users ?? []), this.userId]));
+      resolvedAccess = {
+        type: "membership",
+        users,
+        ...(resolvedAccess.groups ? { groups: resolvedAccess.groups } : {}),
+      };
+    }
+
     const created = await this.runtime.createInstance({
       plugin: { name: plugin_name, version: plugin_version },
-      config: matched.config ?? {},
-      metadata: { title: trimmed, pinned: false },
+      config: mergedConfig,
+      metadata: {
+        title: trimmed,
+        pinned: false,
+        ...(matched.icon ? { icon: matched.icon } : {}),
+        ...(folder_id ? { folder_id } : {}),
+      },
     });
+
+    if (resolvedAccess.type !== "inherited") {
+      await this.runtime.updateChildAccessPolicy(created.id, resolvedAccess);
+    }
 
     const entry = toEntry(created);
     this.emitEvent("workspace.entry_created", entry);

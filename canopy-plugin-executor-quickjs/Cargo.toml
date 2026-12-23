@@ -12,6 +12,7 @@ canopy-protocol = { path = "../canopy-protocol" }
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 canopy-services = { path = "../canopy-services" }
 chrono = "0.4"
+moka = { version = "0.12", default-features = false, features = ["future"] }
 quickjs-jit-stdlib.workspace = true
 rquickjs.workspace = true
 serde = { version = "1", features = ["derive"] }
