@@ -29,6 +29,8 @@ pub enum TokenError {
 pub trait TokenProvider: Send + Sync + 'static {
     async fn access_token(&self) -> Result<AccessToken, TokenError>;
 
+    fn invalidate(&self, rejected: &AccessToken);
+
     async fn revoke(&self) -> Result<(), TokenError>;
 }
 
@@ -50,6 +52,8 @@ impl TokenProvider for StaticTokenProvider {
         Ok(self.token.clone())
     }
 
+    fn invalidate(&self, _rejected: &AccessToken) {}
+
     async fn revoke(&self) -> Result<(), TokenError> {
         Ok(())
     }
@@ -62,6 +66,7 @@ pub struct RefreshingTokenProvider {
     credentials: Arc<dyn CredentialStore>,
     oauth: Arc<dyn OAuthClient>,
     cached: Mutex<Option<Credentials>>,
+    invalidated: Mutex<Option<AccessToken>>,
     refresh_lock: futures::lock::Mutex<()>,
 }
 
@@ -78,6 +83,7 @@ impl RefreshingTokenProvider {
             credentials,
             oauth,
             cached: Mutex::new(None),
+            invalidated: Mutex::new(None),
             refresh_lock: futures::lock::Mutex::new(()),
         }
     }
@@ -106,7 +112,13 @@ impl TokenProvider for RefreshingTokenProvider {
 
         let mut current = self.credentials.load(&self.profile, &self.origin)?;
 
-        if !Self::is_fresh(&current) {
+        let was_invalidated = self
+            .invalidated
+            .lock()
+            .as_ref()
+            .is_some_and(|rejected| *rejected == current.access_token);
+
+        if !Self::is_fresh(&current) || was_invalidated {
             current = self
                 .oauth
                 .refresh(&self.origin, &current.refresh_token)
@@ -114,12 +126,27 @@ impl TokenProvider for RefreshingTokenProvider {
 
             self.credentials
                 .save(&self.profile, &self.origin, &current)?;
+
+            *self.invalidated.lock() = None;
         }
 
         let token = current.access_token.clone();
         *self.cached.lock() = Some(current);
 
         Ok(token)
+    }
+
+    fn invalidate(&self, rejected: &AccessToken) {
+        let mut cached = self.cached.lock();
+
+        if cached
+            .as_ref()
+            .is_some_and(|credentials| credentials.access_token == *rejected)
+        {
+            *cached = None;
+        }
+
+        *self.invalidated.lock() = Some(rejected.clone());
     }
 
     async fn revoke(&self) -> Result<(), TokenError> {
@@ -130,6 +157,7 @@ impl TokenProvider for RefreshingTokenProvider {
         self.oauth.revoke(&self.origin, &current).await?;
         self.credentials.clear(&self.profile, &self.origin)?;
         *self.cached.lock() = None;
+        *self.invalidated.lock() = None;
 
         Ok(())
     }

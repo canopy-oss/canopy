@@ -42,6 +42,8 @@ pub trait SurfaceRegistrar: Send + Sync + 'static {
     fn unmount_surface(&self, surface_id: String);
 
     fn set_rail_hidden(&self, _hidden: bool) {}
+
+    fn on_unauthorized(&self) {}
 }
 
 /// Compiles a plugin's UTF-8 `frontend.js` source into an NSH [`Bundle`] with [`DEFAULT_PLUGIN_CAPABILITIES`].
@@ -74,16 +76,24 @@ pub fn configure_host_channel(
     {
         let instance_id = meta.instance_id;
         let rpc_client = client.clone();
+        let registrar = Arc::clone(&registrar);
         let runtime = runtime.clone();
 
         channel.handle(HOST_CALL_RPC, move |call| {
             let payload = call.data().clone();
             let rpc_client = rpc_client.clone();
+            let registrar = Arc::clone(&registrar);
 
             runtime.spawn(async move {
                 match dispatch_rpc(&rpc_client, instance_id, &payload).await {
                     Ok(value) => call.resolve(value),
-                    Err(err) => call.reject(err),
+                    Err(err) => {
+                        if err.unauthorized {
+                            registrar.on_unauthorized();
+                        }
+
+                        call.reject(err.message);
+                    }
                 }
             });
         });
@@ -137,31 +147,43 @@ pub fn configure_host_channel(
         });
     }
 
-    channel.handle(HOST_CALL_SET_RAIL_HIDDEN, move |call| {
-        let hidden = match parse_set_rail_hidden_payload(call.data()) {
-            Ok(hidden) => hidden,
-            Err(message) => {
-                call.reject(message);
-                return;
-            }
-        };
+    {
+        let registrar = Arc::clone(&registrar);
 
-        registrar.set_rail_hidden(hidden);
-        call.resolve(serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"));
-    });
+        channel.handle(HOST_CALL_SET_RAIL_HIDDEN, move |call| {
+            let hidden = match parse_set_rail_hidden_payload(call.data()) {
+                Ok(hidden) => hidden,
+                Err(message) => {
+                    call.reject(message);
+                    return;
+                }
+            };
+
+            registrar.set_rail_hidden(hidden);
+            call.resolve(serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"));
+        });
+    }
 
     {
         let users_client = client.clone();
+        let registrar = Arc::clone(&registrar);
         let runtime = runtime.clone();
 
         channel.handle(HOST_CALL_GET_USERS, move |call| {
             let payload = call.data().clone();
             let users_client = users_client.clone();
+            let registrar = Arc::clone(&registrar);
 
             runtime.spawn(async move {
                 match dispatch_get_users(&users_client, &payload).await {
                     Ok(value) => call.resolve(value),
-                    Err(err) => call.reject(err),
+                    Err(err) => {
+                        if err.unauthorized {
+                            registrar.on_unauthorized();
+                        }
+
+                        call.reject(err.message);
+                    }
                 }
             });
         });
@@ -170,16 +192,24 @@ pub fn configure_host_channel(
     {
         let instance_id = meta.instance_id;
         let users_client = client.clone();
+        let registrar = Arc::clone(&registrar);
         let runtime = runtime.clone();
 
         channel.handle(HOST_CALL_LIST_USERS, move |call| {
             let payload = call.data().clone();
             let users_client = users_client.clone();
+            let registrar = Arc::clone(&registrar);
 
             runtime.spawn(async move {
                 match dispatch_list_users(&users_client, instance_id, &payload).await {
                     Ok(value) => call.resolve(value),
-                    Err(err) => call.reject(err),
+                    Err(err) => {
+                        if err.unauthorized {
+                            registrar.on_unauthorized();
+                        }
+
+                        call.reject(err.message);
+                    }
                 }
             });
         });

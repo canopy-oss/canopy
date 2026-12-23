@@ -27,6 +27,34 @@ use crate::{
 
 const MAX_USER_PHOTO_BYTES: usize = 5 * 1024 * 1024;
 
+/// User-facing prompt shown when an active profile session expires or is revoked.
+pub const SESSION_EXPIRED_MESSAGE: &str = "Your session expired. Sign in again.";
+
+/// Error returned by a live plugin host call, flagging expired or rejected authentication.
+#[derive(Debug, Clone)]
+pub struct HostCallError {
+    pub message: String,
+    pub unauthorized: bool,
+}
+
+impl HostCallError {
+    pub fn invalid_argument(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            unauthorized: false,
+        }
+    }
+}
+
+impl From<canopy_client::ClientError> for HostCallError {
+    fn from(err: canopy_client::ClientError) -> Self {
+        Self {
+            unauthorized: err.is_auth_failure(),
+            message: err.to_string(),
+        }
+    }
+}
+
 /// Identity metadata for a mounted plugin surface.
 #[derive(Debug, Clone)]
 pub struct MountedPluginMeta {
@@ -303,6 +331,12 @@ impl<S> HostCore<S> {
 
     pub fn surface(&self, surface_id: &str) -> Option<&SurfaceEntry<S>> {
         self.surfaces.get(surface_id)
+    }
+
+    pub fn surface_profile(&self, surface_id: &str) -> Option<ProfileName> {
+        self.surfaces
+            .get(surface_id)
+            .map(|entry| entry.profile.clone())
     }
 
     pub fn surface_mut(&mut self, surface_id: &str) -> Option<&mut SurfaceEntry<S>> {
@@ -637,8 +671,8 @@ pub async fn dispatch_rpc(
     client: &CanopyClient,
     instance_id: PluginInstanceId,
     payload: &Value,
-) -> Result<Value, String> {
-    let (function, data) = parse_rpc_payload(payload).map_err(ToOwned::to_owned)?;
+) -> Result<Value, HostCallError> {
+    let (function, data) = parse_rpc_payload(payload).map_err(HostCallError::invalid_argument)?;
     let id = Uuid::from(instance_id);
     let idempotency_key = IdempotencyKey::generate().into();
     let request = api_types::RpcRequest { function, data };
@@ -647,10 +681,10 @@ pub async fn dispatch_rpc(
         .api()
         .invoke_plugin(&id, &idempotency_key, &request)
         .await
-        .map_err(|err| canopy_client::ClientError::from(err).to_string())?
+        .map_err(|err| HostCallError::from(canopy_client::ClientError::from(err)))?
         .into_inner()
         .into_result()
-        .map_err(|err| err.to_string())
+        .map_err(|err| HostCallError::invalid_argument(err.to_string()))
 }
 
 /// Converts an [`api_types::UserProfile`] into a plugin [`UserProfileWire`].
@@ -678,30 +712,39 @@ pub fn user_profile_to_wire(user: api_types::UserProfile) -> UserProfileWire {
 }
 
 /// Resolves a `canopy.users.get` host call payload via [`CanopyClient::get_users`].
-pub async fn dispatch_get_users(client: &CanopyClient, payload: &Value) -> Result<Value, String> {
-    let request: GetUsersRequest = serde_json::from_value(payload.clone())
-        .map_err(|err| format!("INVALID_ARGUMENT: invalid canopy.users.get payload: {err}"))?;
+pub async fn dispatch_get_users(
+    client: &CanopyClient,
+    payload: &Value,
+) -> Result<Value, HostCallError> {
+    let request: GetUsersRequest = serde_json::from_value(payload.clone()).map_err(|err| {
+        HostCallError::invalid_argument(format!(
+            "INVALID_ARGUMENT: invalid canopy.users.get payload: {err}"
+        ))
+    })?;
 
     let ids: BTreeSet<UserId> = request
         .ids
         .into_iter()
         .map(|raw| {
-            raw.parse::<UserId>()
-                .map_err(|err| format!("INVALID_ARGUMENT: invalid user id '{raw}': {err}"))
+            raw.parse::<UserId>().map_err(|err| {
+                HostCallError::invalid_argument(format!(
+                    "INVALID_ARGUMENT: invalid user id '{raw}': {err}"
+                ))
+            })
         })
         .collect::<Result<_, _>>()?;
 
     let users = client
         .get_users(&ids)
         .await
-        .map_err(|err| err.to_string())?
+        .map_err(HostCallError::from)?
         .into_iter()
         .map(user_profile_to_wire)
         .collect();
 
     let response = GetUsersResponse { users };
 
-    serde_json::to_value(response).map_err(|err| err.to_string())
+    serde_json::to_value(response).map_err(|err| HostCallError::invalid_argument(err.to_string()))
 }
 
 /// Resolves a `canopy.users.list` host call payload via [`CanopyClient::list_users`].
@@ -709,20 +752,22 @@ pub async fn dispatch_list_users(
     client: &CanopyClient,
     instance_id: PluginInstanceId,
     payload: &Value,
-) -> Result<Value, String> {
+) -> Result<Value, HostCallError> {
     let request: UserQueryRequest = if payload.is_null() {
         UserQueryRequest::default()
     } else {
-        serde_json::from_value(payload.clone())
-            .map_err(|err| format!("INVALID_ARGUMENT: invalid canopy.users.list payload: {err}"))?
+        serde_json::from_value(payload.clone()).map_err(|err| {
+            HostCallError::invalid_argument(format!(
+                "INVALID_ARGUMENT: invalid canopy.users.list payload: {err}"
+            ))
+        })?
     };
 
     let (after_display_name, after_id) = match request.after {
         Some(cursor) => {
-            let id = cursor
-                .id
-                .parse::<Uuid>()
-                .map_err(|err| format!("INVALID_ARGUMENT: invalid cursor id: {err}"))?;
+            let id = cursor.id.parse::<Uuid>().map_err(|err| {
+                HostCallError::invalid_argument(format!("INVALID_ARGUMENT: invalid cursor id: {err}"))
+            })?;
 
             (Some(cursor.display_name), Some(id))
         }
@@ -752,7 +797,7 @@ pub async fn dispatch_list_users(
     let response = client
         .list_users(instance_id, query)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(HostCallError::from)?;
 
     let page = UserPageWire {
         users: response
@@ -766,7 +811,7 @@ pub async fn dispatch_list_users(
         }),
     };
 
-    serde_json::to_value(page).map_err(|err| err.to_string())
+    serde_json::to_value(page).map_err(|err| HostCallError::invalid_argument(err.to_string()))
 }
 
 /// Builds the initial `host.params` map injected into a mounted plugin surface (`theme`, `linkState`, and `currentUser`).

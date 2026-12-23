@@ -72,6 +72,22 @@ impl SessionRepository for SeaOrmSessionRepository {
         Ok(model.map(Into::into))
     }
 
+    async fn extend(&self, id: Uuid, expires_at: DateTime<Utc>) -> Result<(), Error> {
+        Entity::update_many()
+            .set(ActiveModel {
+                expires_at: Set(expires_at),
+                ..Default::default()
+            })
+            .filter(Column::Id.eq(id))
+            .filter(Column::RevokedAt.is_null())
+            .filter(Column::ExpiresAt.lt(expires_at))
+            .exec(&self.db)
+            .await
+            .map_err(|e| Error::Storage(e.into()))?;
+
+        Ok(())
+    }
+
     async fn revoke(&self, id: Uuid, at: DateTime<Utc>) -> Result<(), Error> {
         Entity::update_many()
             .set(ActiveModel {

@@ -30,12 +30,21 @@ impl types::RpcResponse {
     }
 }
 
+/// Prefix attached to [`Error::Custom`] messages produced by [`AuthHeaderProvider`] failures.
+pub const AUTH_ERROR_PREFIX: &str = "authentication failed: ";
+
 /// Outbound port providing an optional HTTP `Authorization` header value for API requests.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait AuthHeaderProvider: Send + Sync + 'static {
     /// Returns the `Authorization` header value to attach to an outbound request, if any.
     async fn authorization_header(&self) -> Result<Option<String>, String>;
+
+    /// Handles an HTTP 401 response for a request that sent `rejected_header`.
+    /// Returns `true` when credentials were refreshed and the request should be retried once.
+    async fn on_unauthorized(&self, _rejected_header: Option<&str>) -> bool {
+        false
+    }
 }
 
 /// Request hook state carried by [`Client`] for dynamic authorization headers.
@@ -61,6 +70,39 @@ impl AuthHook {
     }
 }
 
+impl Client {
+    pub(crate) async fn execute_with_auth_retry<T, E, Fut>(
+        &self,
+        mut op: impl FnMut() -> Fut,
+    ) -> Result<T, Error<E>>
+    where
+        Fut: std::future::Future<Output = Result<T, Error<E>>>,
+    {
+        let Some(provider) = self.inner().provider.as_ref() else {
+            return op().await;
+        };
+
+        let initial_header = provider
+            .authorization_header()
+            .await
+            .map_err(|err| Error::Custom(format!("{AUTH_ERROR_PREFIX}{err}")))?;
+
+        let result = op().await;
+
+        let is_unauthorized = matches!(
+            &result,
+            Err(Error::ErrorResponse(response))
+                if response.status() == reqwest::StatusCode::UNAUTHORIZED
+        );
+
+        if is_unauthorized && provider.on_unauthorized(initial_header.as_deref()).await {
+            return op().await;
+        }
+
+        result
+    }
+}
+
 impl ClientHooks<AuthHook> for Client {
     async fn pre<E>(
         &self,
@@ -74,7 +116,7 @@ impl ClientHooks<AuthHook> for Client {
         let Some(value) = provider
             .authorization_header()
             .await
-            .map_err(Error::Custom)?
+            .map_err(|err| Error::Custom(format!("{AUTH_ERROR_PREFIX}{err}")))?
         else {
             return Ok(());
         };
@@ -139,5 +181,69 @@ mod tests {
         assert_eq!(error.message, "already exists");
         assert_eq!(error.to_string(), "already exists");
         assert_eq!(error.details, Some(serde_json::json!({ "key": "k" })));
+    }
+
+    #[tokio::test]
+    async fn execute_with_auth_retry_retries_once_when_provider_refreshes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct StubProvider {
+            header_calls: AtomicUsize,
+            unauthorized_calls: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl AuthHeaderProvider for StubProvider {
+            async fn authorization_header(&self) -> Result<Option<String>, String> {
+                let n = self.header_calls.fetch_add(1, Ordering::SeqCst);
+
+                Ok(Some(format!("Bearer tok-{n}")))
+            }
+
+            async fn on_unauthorized(&self, rejected_header: Option<&str>) -> bool {
+                assert_eq!(rejected_header, Some("Bearer tok-0"));
+                self.unauthorized_calls.fetch_add(1, Ordering::SeqCst);
+
+                true
+            }
+        }
+
+        let provider = Arc::new(StubProvider {
+            header_calls: AtomicUsize::new(0),
+            unauthorized_calls: AtomicUsize::new(0),
+        });
+
+        let client = Client::new_with_client(
+            "https://example.test",
+            reqwest::Client::new(),
+            AuthHook::new(provider.clone()),
+        );
+
+        let mut attempts = 0usize;
+
+        let result: Result<&str, Error<types::ErrorResponse>> = client
+            .execute_with_auth_retry(|| {
+                attempts += 1;
+
+                async move {
+                    if attempts == 1 {
+                        Err(Error::ErrorResponse(ResponseValue::new(
+                            types::ErrorResponse {
+                                code: 401,
+                                message: "Authentication is required".to_owned(),
+                            },
+                            StatusCode::UNAUTHORIZED,
+                            HeaderMap::new(),
+                        )))
+                    } else {
+                        Ok("ok")
+                    }
+                }
+            })
+            .await;
+
+        assert_eq!(result.unwrap(), "ok");
+        assert_eq!(attempts, 2);
+        assert_eq!(provider.unauthorized_calls.load(Ordering::SeqCst), 1);
     }
 }

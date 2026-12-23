@@ -186,3 +186,55 @@ async fn refreshing_token_provider_revokes_before_clearing_credentials() {
 
     provider.revoke().await.unwrap();
 }
+
+#[tokio::test]
+async fn refreshing_token_provider_invalidate_forces_refresh_of_fresh_token() {
+    let name: ProfileName = "work".parse().unwrap();
+    let origin: ServerOrigin = "https://acme.canopy.example".parse().unwrap();
+
+    let mut seq = Sequence::new();
+    let mut store = MockCredentialStore::new();
+    let mut oauth = MockOAuthClient::new();
+
+    let fresh = sample_credentials("tok-1", SystemTime::now() + Duration::from_secs(3600));
+    let refreshed = sample_credentials("tok-2", SystemTime::now() + Duration::from_secs(3600));
+
+    let fresh_first = fresh.clone();
+    store
+        .expect_load()
+        .once()
+        .in_sequence(&mut seq)
+        .returning(move |_, _| Ok(fresh_first.clone()));
+
+    let fresh_second = fresh.clone();
+    store
+        .expect_load()
+        .once()
+        .in_sequence(&mut seq)
+        .returning(move |_, _| Ok(fresh_second.clone()));
+
+    let refreshed_copy = refreshed.clone();
+    oauth
+        .expect_refresh()
+        .once()
+        .in_sequence(&mut seq)
+        .withf(|_, rt| rt == "refresh-tok-1")
+        .returning(move |_, _| Ok(refreshed_copy.clone()));
+
+    store
+        .expect_save()
+        .once()
+        .in_sequence(&mut seq)
+        .withf(|_, _, creds| creds.access_token.as_str() == "tok-2")
+        .returning(|_, _, _| Ok(()));
+
+    let provider = RefreshingTokenProvider::new(name, origin, Arc::new(store), Arc::new(oauth));
+
+    let first = provider.access_token().await.unwrap();
+    assert_eq!(first.as_str(), "tok-1");
+
+    provider.invalidate(&first);
+
+    let second = provider.access_token().await.unwrap();
+    assert_eq!(second.as_str(), "tok-2");
+}

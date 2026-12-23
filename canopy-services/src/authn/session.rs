@@ -24,22 +24,35 @@ pub fn session_hash(token: &str) -> Vec<u8> {
     digest(&SHA256, token.as_bytes()).as_ref().to_vec()
 }
 
+const DEFAULT_SESSION_IDLE_LIFETIME_SECONDS: u32 = 7 * 24 * 60 * 60;
+const DEFAULT_SESSION_MAX_LIFETIME_SECONDS: u32 = 30 * 24 * 60 * 60;
+const DEFAULT_SESSION_REFRESH_INTERVAL_SECONDS: u32 = 60 * 60;
+
 pub struct SessionService {
     repository: Arc<dyn SessionRepository>,
     accounts: AccountVerifier,
     lifetime: Duration,
+    max_lifetime: Duration,
+    refresh_interval: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SessionConfig {
+    /// Sliding idle timeout for browser sessions.
     pub lifetime_seconds: u32,
+    /// Absolute maximum lifetime for browser sessions regardless of activity.
+    pub max_lifetime_seconds: u32,
+    /// Minimum elapsed time before an active session's idle expiry is extended in storage.
+    pub refresh_interval_seconds: u32,
 }
 
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
-            lifetime_seconds: 3600,
+            lifetime_seconds: DEFAULT_SESSION_IDLE_LIFETIME_SECONDS,
+            max_lifetime_seconds: DEFAULT_SESSION_MAX_LIFETIME_SECONDS,
+            refresh_interval_seconds: DEFAULT_SESSION_REFRESH_INTERVAL_SECONDS,
         }
     }
 }
@@ -50,7 +63,7 @@ impl SessionService {
         accounts: AccountVerifier,
         config: SessionConfig,
     ) -> Result<Self, Error> {
-        if config.lifetime_seconds == 0 {
+        if config.lifetime_seconds == 0 || config.max_lifetime_seconds < config.lifetime_seconds {
             return Err(Error::InvalidSessionConfiguration);
         }
 
@@ -58,6 +71,8 @@ impl SessionService {
             repository,
             accounts,
             lifetime: Duration::seconds(config.lifetime_seconds.into()),
+            max_lifetime: Duration::seconds(config.max_lifetime_seconds.into()),
+            refresh_interval: Duration::seconds(config.refresh_interval_seconds.into()),
         })
     }
 
@@ -71,6 +86,7 @@ impl SessionService {
         let token = CsrfToken::new_random_len(32).secret().clone();
         let created_at = Utc::now();
         let expires_at = created_at + self.lifetime;
+        let cookie_expires_at = created_at + self.max_lifetime;
 
         let session = Session {
             id: Uuid::new_v4(),
@@ -86,7 +102,7 @@ impl SessionService {
 
         self.repository.create(session).await?;
 
-        Ok((token, expires_at))
+        Ok((token, cookie_expires_at))
     }
 
     pub async fn sweep_expired(&self) -> Result<(), Error> {
@@ -118,11 +134,15 @@ impl SessionService {
 
         let hash = session_hash(token);
 
-        let session = self
-            .repository
-            .find(hash.as_ref())
-            .await?
-            .filter(|session| session.revoked_at.is_none() && session.expires_at > Utc::now())
+        let found = self.repository.find(hash.as_ref()).await?;
+        let now = Utc::now();
+
+        let mut session = found
+            .filter(|session| {
+                session.revoked_at.is_none()
+                    && session.expires_at > now
+                    && now < session.created_at + self.max_lifetime
+            })
             .ok_or(Error::InvalidSessionToken)?;
 
         let account = self
@@ -143,6 +163,16 @@ impl SessionService {
             if account.tenant.slug != expected {
                 return Err(Error::InvalidSessionToken);
             }
+        }
+
+        let max_expires_at = session.created_at + self.max_lifetime;
+        let target_expires_at = (now + self.lifetime).min(max_expires_at);
+
+        if target_expires_at > session.expires_at
+            && target_expires_at - session.expires_at >= self.refresh_interval
+        {
+            self.repository.extend(session.id, target_expires_at).await?;
+            session.expires_at = target_expires_at;
         }
 
         Ok(session)

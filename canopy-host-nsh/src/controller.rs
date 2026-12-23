@@ -22,7 +22,8 @@ use crate::{
     ThemeRadius, ThemeSettings, capabilities_json,
     channel::{build_plugin_bundle, configure_host_channel},
     core::{
-        derive_profile_name, fetch_plugin_source, fetch_user_photo_data_url, user_profile_to_wire,
+        SESSION_EXPIRED_MESSAGE, derive_profile_name, fetch_plugin_source,
+        fetch_user_photo_data_url, user_profile_to_wire,
     },
 };
 
@@ -86,6 +87,12 @@ impl SurfaceRegistrar for ProfileSurfaceRegistrar {
     fn set_rail_hidden(&self, hidden: bool) {
         if let Some(controller) = self.controller.upgrade() {
             controller.set_rail_hidden(&self.parent_surface_id, hidden);
+        }
+    }
+
+    fn on_unauthorized(&self) {
+        if let Some(controller) = self.controller.upgrade() {
+            controller.handle_surface_unauthorized(&self.parent_surface_id);
         }
     }
 }
@@ -794,6 +801,14 @@ impl HostController {
 
         if core.set_rail_hidden(surface_id, hidden) {
             self.push_shell_state(&core);
+        }
+    }
+
+    fn handle_surface_unauthorized(&self, surface_id: &str) {
+        let profile = self.core.lock().surface_profile(surface_id);
+
+        if let Some(profile) = profile {
+            self.mark_profile_signed_out(&profile, Some(SESSION_EXPIRED_MESSAGE.to_owned()));
         }
     }
 }

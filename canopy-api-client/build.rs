@@ -112,7 +112,8 @@ fn generate_canopy_api_trait(file: &syn::File) -> Result<Vec<syn::Item>, syn::Er
 
             impl_methods.push(quote! {
                 #sig {
-                    Client::#method_name(self, #(#call_args),*).await
+                    self.execute_with_auth_retry(|| Client::#method_name(self, #(#call_args),*))
+                        .await
                 }
             });
         }

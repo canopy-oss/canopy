@@ -25,9 +25,10 @@ use crate::{
     ConsentPrompt, HostCore, MountedPluginMeta, ProfileSessionState, ThemeAppearanceMode, ThemeId,
     ThemeRadius,
     core::{
-        dispatch_get_users, dispatch_list_users, dispatch_rpc, encode_host_bus_event,
-        fetch_plugin_source, fetch_user_photo_data_url, parse_mount_surface_payload,
-        parse_set_rail_hidden_payload, parse_unmount_surface_payload, plugin_host_params,
+        SESSION_EXPIRED_MESSAGE, dispatch_get_users, dispatch_list_users, dispatch_rpc,
+        encode_host_bus_event, fetch_plugin_source, fetch_user_photo_data_url,
+        parse_mount_surface_payload, parse_set_rail_hidden_payload, parse_unmount_surface_payload,
+        plugin_host_params,
     },
 };
 
@@ -411,11 +412,16 @@ impl WebHost {
                     .rpc_target(&surface_id)
                     .map_err(JsValue::from_str)?;
 
-                let result = dispatch_rpc(&client, instance_id, &payload)
-                    .await
-                    .map_err(|err| JsValue::from_str(&err))?;
+                match dispatch_rpc(&client, instance_id, &payload).await {
+                    Ok(result) => to_js_json(&result),
+                    Err(err) => {
+                        if err.unauthorized {
+                            self.handle_surface_unauthorized(&surface_id);
+                        }
 
-                to_js_json(&result)
+                        Err(JsValue::from_str(&err.message))
+                    }
+                }
             }
             HOST_CALL_GET_USERS => {
                 let (client, _) = self
@@ -425,11 +431,16 @@ impl WebHost {
                     .rpc_target(&surface_id)
                     .map_err(JsValue::from_str)?;
 
-                let result = dispatch_get_users(&client, &payload)
-                    .await
-                    .map_err(|err| JsValue::from_str(&err))?;
+                match dispatch_get_users(&client, &payload).await {
+                    Ok(result) => to_js_json(&result),
+                    Err(err) => {
+                        if err.unauthorized {
+                            self.handle_surface_unauthorized(&surface_id);
+                        }
 
-                to_js_json(&result)
+                        Err(JsValue::from_str(&err.message))
+                    }
+                }
             }
             HOST_CALL_LIST_USERS => {
                 let (client, instance_id) = self
@@ -439,11 +450,16 @@ impl WebHost {
                     .rpc_target(&surface_id)
                     .map_err(JsValue::from_str)?;
 
-                let result = dispatch_list_users(&client, instance_id, &payload)
-                    .await
-                    .map_err(|err| JsValue::from_str(&err))?;
+                match dispatch_list_users(&client, instance_id, &payload).await {
+                    Ok(result) => to_js_json(&result),
+                    Err(err) => {
+                        if err.unauthorized {
+                            self.handle_surface_unauthorized(&surface_id);
+                        }
 
-                to_js_json(&result)
+                        Err(JsValue::from_str(&err.message))
+                    }
+                }
             }
             HOST_CALL_MOUNT_SURFACE => {
                 let meta = parse_mount_surface_payload(&payload).map_err(JsValue::from_str)?;
@@ -758,6 +774,14 @@ impl WebHost {
     fn mark_signed_out(&self, name: &ProfileName, error: Option<String>) {
         if self.inner.borrow_mut().core.mark_signed_out(name, error) {
             self.push_shell_state();
+        }
+    }
+
+    fn handle_surface_unauthorized(&self, surface_id: &str) {
+        let profile = self.inner.borrow().core.surface_profile(surface_id);
+
+        if let Some(profile) = profile {
+            self.mark_signed_out(&profile, Some(SESSION_EXPIRED_MESSAGE.to_owned()));
         }
     }
 

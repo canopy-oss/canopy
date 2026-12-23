@@ -1,7 +1,9 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
-use canopy_api_client::{AuthHeaderProvider, AuthHook, CanopyApi, types as api_types};
+use canopy_api_client::{
+    AUTH_ERROR_PREFIX, AuthHeaderProvider, AuthHook, CanopyApi, types as api_types,
+};
 use canopy_protocol::{PluginFilePath, PluginIdentity, PluginInstanceId, UserId};
 
 use crate::services::{
@@ -17,6 +19,8 @@ pub enum ClientError {
     #[error(transparent)]
     Token(#[from] TokenError),
     #[error("API request failed: {0}")]
+    Unauthorized(#[source] anyhow::Error),
+    #[error("API request failed: {0}")]
     Api(#[source] anyhow::Error),
     #[error(transparent)]
     PluginFiles(#[from] PluginFileError),
@@ -24,14 +28,37 @@ pub enum ClientError {
     InvalidFrontend(#[source] anyhow::Error),
 }
 
+impl ClientError {
+    /// Returns `true` when the failure indicates expired, revoked, or missing authentication.
+    pub fn is_auth_failure(&self) -> bool {
+        matches!(self, Self::Unauthorized(_) | Self::Token(_))
+    }
+}
+
 impl From<canopy_api_client::Error<api_types::ErrorResponse>> for ClientError {
     fn from(err: canopy_api_client::Error<api_types::ErrorResponse>) -> Self {
         match err {
-            canopy_api_client::Error::ErrorResponse(response) => Self::Api(anyhow::anyhow!(
-                "server returned error ({}): {}",
-                response.status().as_u16(),
-                response.message
-            )),
+            canopy_api_client::Error::ErrorResponse(response) => {
+                let status = response.status();
+                let detail = anyhow::anyhow!(
+                    "server returned error ({}): {}",
+                    status.as_u16(),
+                    response.message
+                );
+
+                if status == reqwest::StatusCode::UNAUTHORIZED {
+                    Self::Unauthorized(detail)
+                } else {
+                    Self::Api(detail)
+                }
+            }
+            canopy_api_client::Error::Custom(message) => {
+                if let Some(detail) = message.strip_prefix(AUTH_ERROR_PREFIX) {
+                    Self::Unauthorized(anyhow::anyhow!("{detail}"))
+                } else {
+                    Self::Api(anyhow::anyhow!("{message}"))
+                }
+            }
             other => Self::Api(anyhow::anyhow!("{other}")),
         }
     }
@@ -46,6 +73,20 @@ impl AuthHeaderProvider for TokenAuthHeaderProvider {
         let token = self.0.access_token().await.map_err(|err| err.to_string())?;
 
         Ok(Some(token.bearer_header_value()))
+    }
+
+    async fn on_unauthorized(&self, rejected_header: Option<&str>) -> bool {
+        let Some(raw) = rejected_header.and_then(|header| header.strip_prefix("Bearer ")) else {
+            return false;
+        };
+
+        let Ok(rejected) = raw.parse() else {
+            return false;
+        };
+
+        self.0.invalidate(&rejected);
+
+        self.0.access_token().await.is_ok()
     }
 }
 
@@ -296,5 +337,28 @@ mod tests {
         let source = client.get_plugin_frontend(&identity).await.unwrap();
 
         assert_eq!(source.as_deref(), Some("export default () => null;"));
+    }
+
+    #[tokio::test]
+    async fn token_auth_header_provider_invalidates_and_refreshes_on_unauthorized() {
+        let mut tokens = MockTokenProvider::new();
+        let tok_1: crate::AccessToken = "tok-1".parse().unwrap();
+        let tok_2: crate::AccessToken = "tok-2".parse().unwrap();
+
+        tokens
+            .expect_invalidate()
+            .once()
+            .withf(move |rejected| *rejected == tok_1)
+            .returning(|_| ());
+
+        tokens
+            .expect_access_token()
+            .once()
+            .returning(move || Ok(tok_2.clone()));
+
+        let provider = TokenAuthHeaderProvider(Arc::new(tokens));
+
+        assert!(provider.on_unauthorized(Some("Bearer tok-1")).await);
+        assert!(!provider.on_unauthorized(None).await);
     }
 }

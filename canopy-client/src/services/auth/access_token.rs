@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 /// Validated bearer access token.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub struct AccessToken(String);
 

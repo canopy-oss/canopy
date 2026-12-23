@@ -45,6 +45,12 @@ pub trait SessionRepository: Send + Sync {
 
     async fn find(&self, token_hash: &[u8]) -> Result<Option<Session>, SessionRepositoryError>;
 
+    async fn extend(
+        &self,
+        id: Uuid,
+        expires_at: DateTime<Utc>,
+    ) -> Result<(), SessionRepositoryError>;
+
     async fn revoke(&self, id: Uuid, at: DateTime<Utc>) -> Result<(), SessionRepositoryError>;
 
     async fn revoke_user(

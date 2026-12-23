@@ -147,7 +147,73 @@ async fn secrets_are_random_and_only_hashes_are_persisted() {
     let row = sessions.verify(&token).await.unwrap();
 
     assert_eq!(row.token_hash.len(), 32);
-    assert_eq!(row.expires_at, expiry);
+    assert!(row.expires_at <= expiry);
     assert!(sessions.verify(&"x".repeat(43)).await.is_err());
     assert!(sessions.verify("invalid").await.is_err());
+}
+
+#[tokio::test]
+async fn verify_slides_idle_expiry_lazily_and_enforces_max_lifetime() {
+    let now = Utc::now();
+    let session_id = Uuid::new_v4();
+
+    let mut repo = MockSessionRepository::new();
+
+    repo.expect_find().once().returning(move |_| {
+        Ok(Some(Session {
+            id: session_id,
+            tenant_id: Uuid::new_v4().into(),
+            user_id: Uuid::new_v4().into(),
+            token_hash: vec![],
+            identity_provider_issuer: String::new(),
+            authenticated_at: now - Duration::days(2),
+            created_at: now - Duration::days(2),
+            expires_at: now + Duration::days(5),
+            revoked_at: None,
+        }))
+    });
+
+    repo.expect_extend()
+        .once()
+        .withf(move |id, next_expiry| *id == session_id && *next_expiry > now + Duration::days(6))
+        .returning(|_, _| Ok(()));
+
+    let service = SessionService::new(
+        Arc::new(repo),
+        AccountVerifier::new(active_users(), enabled_tenants()),
+        SessionConfig::default(),
+    )
+    .unwrap();
+
+    let verified = service.verify(&"A".repeat(43)).await.unwrap();
+
+    assert!(verified.expires_at > now + Duration::days(6));
+
+    let mut expired_repo = MockSessionRepository::new();
+
+    expired_repo.expect_find().once().returning(move |_| {
+        Ok(Some(Session {
+            id: Uuid::new_v4(),
+            tenant_id: Uuid::new_v4().into(),
+            user_id: Uuid::new_v4().into(),
+            token_hash: vec![],
+            identity_provider_issuer: String::new(),
+            authenticated_at: now - Duration::days(31),
+            created_at: now - Duration::days(31),
+            expires_at: now + Duration::days(1),
+            revoked_at: None,
+        }))
+    });
+
+    let service = SessionService::new(
+        Arc::new(expired_repo),
+        AccountVerifier::new(active_users(), enabled_tenants()),
+        SessionConfig::default(),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        service.verify(&"A".repeat(43)).await,
+        Err(Error::InvalidSessionToken)
+    ));
 }
