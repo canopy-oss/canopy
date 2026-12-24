@@ -25,7 +25,27 @@ fn build_and_embed_web_assets() {
     );
     println!(
         "cargo:rerun-if-changed={}",
+        workspace_root.join("canopy-host-nsh/Cargo.toml").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
         workspace_root.join("canopy-host-nsh/src").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace_root.join("canopy-host-nsh/themes").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace_root.join("canopy-host-nsh/ui").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace_root.join("canopy-protocol/src").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace_root.join("canopy-api-client/src").display()
     );
 
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

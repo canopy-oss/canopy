@@ -102,19 +102,14 @@ function createPluginSurfaceComponent() {
   element.style.height = "100%";
   element.style.overflow = "hidden";
 
-  // Isolate child NSH player DOM events so node IDs cannot collide with parent players.
+  // Isolate child NSH player root-level DOM events so node IDs cannot collide with
+  // parent players, while letting pointermove/pointerup/pointercancel reach window.
   for (const ev of [
     "pointerdown",
-    "pointerup",
-    "pointermove",
-    "pointercancel",
     "mousedown",
-    "mouseup",
     "click",
     "dblclick",
     "contextmenu",
-    "keydown",
-    "keyup",
   ]) {
     element.addEventListener(ev, (e) => e.stopPropagation());
   }

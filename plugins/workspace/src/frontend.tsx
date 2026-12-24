@@ -121,6 +121,9 @@ function App() {
   const createOpen = signal(false);
   const createFolderOpen = signal(false);
   const newFolderName = signal("");
+  const pendingDelete = signal<
+    { kind: "space"; entry: WorkspaceEntry } | { kind: "folder"; folder: WorkspaceFolder } | null
+  >(null);
   const collapsedFolders = signal<Record<string, boolean>>({});
   const busy = signal(false);
   const error = signal<string | null>(null);
@@ -255,6 +258,14 @@ function App() {
 
     try {
       await rpc.delete(entry.plugin.instance_id);
+
+      const list = workspace();
+
+      if (list) {
+        workspace.mutate(list.remove(entry.plugin.instance_id));
+      }
+
+      pendingDelete.set(null);
     } catch (err: unknown) {
       error.set(formatError(err));
     } finally {
@@ -272,10 +283,32 @@ function App() {
 
     try {
       await rpc.delete_folder(folder.id);
+
+      const list = workspace();
+
+      if (list) {
+        workspace.mutate(list.removeFolder(folder.id));
+      }
+
+      pendingDelete.set(null);
     } catch (err: unknown) {
       error.set(formatError(err));
     } finally {
       busy.set(false);
+    }
+  };
+
+  const confirmPendingDelete = async () => {
+    const target = pendingDelete();
+
+    if (!target) {
+      return;
+    }
+
+    if (target.kind === "space") {
+      await deleteEntry(target.entry);
+    } else {
+      await deleteFolder(target.folder);
     }
   };
 
@@ -333,31 +366,35 @@ function App() {
     return (
       <View class="py-0.5">
         <View
-          role="button"
-          accessibilityLabel={entry.name}
-          accessibilityState={{ selected: isSelected }}
-          onPress={() => openEntry(entry)}
-          class={`group h-9 flex-row items-center gap-3 px-3.5 rounded-full border transition-colors duration-150 ${
+          class={`group h-9 flex-row items-center gap-2 px-3.5 rounded-full border transition-colors duration-150 ${
             isSelected
               ? "bg-accent/85 border-border/90 text-foreground shadow-xs"
               : "border-transparent hover:bg-accent/45 text-muted-foreground hover:text-foreground"
           }`}
         >
-          <Icon
-            name={resolveIconName(entry.icon)}
-            size="sm"
-            class={isSelected ? "text-foreground" : "text-foreground/70"}
-          />
-
-          <Text
-            class={`flex-1 min-w-0 truncate text-sm ${
-              isSelected
-                ? "font-medium text-foreground"
-                : "text-muted-foreground group-hover:text-foreground"
-            }`}
+          <View
+            role="button"
+            accessibilityLabel={entry.name}
+            accessibilityState={{ selected: isSelected }}
+            onPress={() => openEntry(entry)}
+            class="flex-1 min-w-0 h-full flex-row items-center gap-3"
           >
-            {entry.name}
-          </Text>
+            <Icon
+              name={resolveIconName(entry.icon)}
+              size="sm"
+              class={isSelected ? "text-foreground" : "text-foreground/70"}
+            />
+
+            <Text
+              class={`flex-1 min-w-0 truncate text-sm ${
+                isSelected
+                  ? "font-medium text-foreground"
+                  : "text-muted-foreground group-hover:text-foreground"
+              }`}
+            >
+              {entry.name}
+            </Text>
+          </View>
 
           {!entry.pinned && (
             <Button
@@ -366,7 +403,7 @@ function App() {
               icon="x"
               iconOnly
               disabled={busy() || isDisconnected()}
-              onPress={() => void deleteEntry(entry)}
+              onPress={() => pendingDelete.set({ kind: "space", entry })}
               accessibilityLabel={`Delete ${entry.name}`}
               class="size-5 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground"
             />
@@ -564,7 +601,7 @@ function App() {
                                 icon="x"
                                 iconOnly
                                 disabled={busy() || isDisconnected()}
-                                onPress={() => void deleteFolder(folder)}
+                                onPress={() => pendingDelete.set({ kind: "folder", folder })}
                                 tooltip={`Delete ${folder.name}`}
                                 accessibilityLabel={`Delete ${folder.name}`}
                                 class="size-5 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground"
@@ -705,6 +742,50 @@ function App() {
               {busy() ? "Creating..." : "Create folder"}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={pendingDelete() !== null}
+        onOpenChange={({ open }) => {
+          if (!open && !busy()) {
+            pendingDelete.set(null);
+          }
+        }}
+      >
+        <DialogContent class="max-w-sm">
+          {pendingDelete() !== null && (
+            <>
+              <DialogHeader>
+                <DialogTitle>
+                  {pendingDelete()!.kind === "space" ? "Delete space?" : "Delete folder?"}
+                </DialogTitle>
+                <DialogDescription>
+                  {pendingDelete()!.kind === "space"
+                    ? `Are you sure you want to delete "${(pendingDelete()! as { kind: "space"; entry: WorkspaceEntry }).entry.name}"? This permanently removes the space and its data.`
+                    : `Are you sure you want to delete "${(pendingDelete()! as { kind: "folder"; folder: WorkspaceFolder }).folder.name}"? Spaces inside will be moved to the top level.`}
+                </DialogDescription>
+              </DialogHeader>
+
+              {error() !== null && (
+                <Alert variant="destructive" icon="octagon-x">
+                  <AlertDescription>{error()}</AlertDescription>
+                </Alert>
+              )}
+
+              <DialogFooter>
+                <DialogClose disabled={busy()}>Cancel</DialogClose>
+                <Button
+                  variant="destructive"
+                  loading={busy()}
+                  disabled={busy() || isDisconnected()}
+                  onPress={() => void confirmPendingDelete()}
+                >
+                  {busy() ? "Deleting..." : "Delete"}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
     </View>

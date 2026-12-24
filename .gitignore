@@ -9,3 +9,4 @@ history.txt
 node_modules/
 canopy-plugin/types/
 dev/agents.local.json
+plugins/*/dist/

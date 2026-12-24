@@ -2,8 +2,8 @@ use std::{path::PathBuf, sync::OnceLock};
 
 use axum::{
     Router,
-    http::{HeaderValue, StatusCode, header},
-    response::IntoResponse,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use tower::ServiceBuilder;
@@ -40,6 +40,64 @@ fn embedded_bridge_wasm() -> &'static [u8] {
                 .expect("decompress embedded canopy_app_web_bridge_bg.wasm")
         })
         .as_slice()
+}
+
+fn compute_etag(bytes: &[u8]) -> HeaderValue {
+    const FNV_OFFSET_BASIS: u128 = 0x6c62272e07bb014262b821756295c58d;
+    const FNV_PRIME: u128 = 0x0000000001000000000000000000013b;
+
+    let mut hash = FNV_OFFSET_BASIS;
+
+    for &byte in bytes {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+
+    HeaderValue::from_str(&format!("\"{hash:032x}\"")).expect("valid ETag header value")
+}
+
+fn if_none_match_matches(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    let Ok(expected) = etag.to_str() else {
+        return false;
+    };
+
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|candidate| {
+            candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == expected
+        })
+}
+
+fn serve_revalidated_asset(
+    headers: &HeaderMap,
+    content_type: &'static str,
+    etag: &HeaderValue,
+    body: &'static [u8],
+) -> Response {
+    if if_none_match_matches(headers, etag) {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+                (header::ETAG, etag.clone()),
+            ],
+        )
+            .into_response();
+    }
+
+    (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+            (header::ETAG, etag.clone()),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 /// Builds the Axum router serving embedded web shell and NSH runtime assets.
@@ -84,36 +142,56 @@ pub(crate) fn embedded_router() -> Router {
         )
         .route(
             "/nsh-web/nsh.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            get(|headers: HeaderMap| async move {
+                static ETAG: OnceLock<HeaderValue> = OnceLock::new();
+                let etag = ETAG.get_or_init(|| compute_etag(EMBEDDED_NSH_JS));
+
+                serve_revalidated_asset(
+                    &headers,
+                    "application/javascript; charset=utf-8",
+                    etag,
                     EMBEDDED_NSH_JS,
                 )
             }),
         )
         .route(
             "/nsh-web/nsh.wasm",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/wasm")],
+            get(|headers: HeaderMap| async move {
+                static ETAG: OnceLock<HeaderValue> = OnceLock::new();
+                let etag = ETAG.get_or_init(|| compute_etag(EMBEDDED_NSH_WASM_ZST));
+
+                serve_revalidated_asset(
+                    &headers,
+                    "application/wasm",
+                    etag,
                     embedded_nsh_wasm(),
                 )
             }),
         )
         .route(
             "/nsh-web/canopy_app_web_bridge.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            get(|headers: HeaderMap| async move {
+                static ETAG: OnceLock<HeaderValue> = OnceLock::new();
+                let etag = ETAG.get_or_init(|| compute_etag(EMBEDDED_BRIDGE_JS));
+
+                serve_revalidated_asset(
+                    &headers,
+                    "application/javascript; charset=utf-8",
+                    etag,
                     EMBEDDED_BRIDGE_JS,
                 )
             }),
         )
         .route(
             "/nsh-web/canopy_app_web_bridge_bg.wasm",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/wasm")],
+            get(|headers: HeaderMap| async move {
+                static ETAG: OnceLock<HeaderValue> = OnceLock::new();
+                let etag = ETAG.get_or_init(|| compute_etag(EMBEDDED_BRIDGE_WASM_ZST));
+
+                serve_revalidated_asset(
+                    &headers,
+                    "application/wasm",
+                    etag,
                     embedded_bridge_wasm(),
                 )
             }),
@@ -158,9 +236,16 @@ pub(crate) fn router(web_dir: impl Into<PathBuf>) -> Router {
         ))
         .service(ServeFile::new(dir.join("index.html")));
 
+    let static_assets_service = ServiceBuilder::new()
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        ))
+        .service(ServeDir::new(&dir));
+
     Router::new()
         .route_service("/nsh-web/shell.js", shell_js_service)
-        .nest_service("/nsh-web", ServeDir::new(&dir))
+        .nest_service("/nsh-web", static_assets_service)
         .route_service("/", index_service())
         .route_service("/oauth/consent", consent_service)
         .layer(SetResponseHeaderLayer::appending(
@@ -280,6 +365,40 @@ mod tests {
                 .unwrap();
 
             assert_eq!(res.status(), StatusCode::OK, "expected 200 for {path}");
+        }
+
+        for path in [
+            "/nsh-web/nsh.js",
+            "/nsh-web/nsh.wasm",
+            "/nsh-web/canopy_app_web_bridge.js",
+            "/nsh-web/canopy_app_web_bridge_bg.wasm",
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+
+            assert_eq!(res.headers().get(header::CACHE_CONTROL).unwrap(), "no-cache");
+
+            let etag = res.headers().get(header::ETAG).unwrap().clone();
+
+            let revalidated = app
+                .clone()
+                .oneshot(
+                    Request::get(path)
+                        .header(header::IF_NONE_MATCH, etag)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(
+                revalidated.status(),
+                StatusCode::NOT_MODIFIED,
+                "expected 304 for {path}",
+            );
         }
     }
 }
