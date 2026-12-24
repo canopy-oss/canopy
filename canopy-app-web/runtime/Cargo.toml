@@ -10,14 +10,10 @@ crate-type = ["cdylib"]
 [workspace]
 
 [dependencies]
-nsh-base = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false }
-nsh-engine = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js-core"] }
-nsh-longbridge = { git = "https://github.com/longbridge/nsh-longbridge.git", rev = "97b47b5eeec9c376f2b7124936c2c30d3cc256b8" }
-nsh-platform-web = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["base-full"] }
-
-[patch.crates-io]
-nsh-core = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815" }
-nsh-base = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815" }
+nsh-base = { version = "0.10.1", default-features = false }
+nsh-engine = { version = "0.10.1", default-features = false, features = ["js-core"] }
+nsh-longbridge = "0.1.0"
+nsh-platform-web = { package = "nsh-platform-web-canopy", version = "0.10.1", default-features = false, features = ["base-full"] }
 
 [profile.release]
 opt-level = "z"

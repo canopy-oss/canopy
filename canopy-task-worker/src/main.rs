@@ -6,16 +6,20 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use canopy_acp::AcpSdkClient;
-use canopy_server_event_bus::{EventBus, EventBusConfig, LocalEventBus, RedisEventBus};
+use canopy_server_event_bus::{
+    EventBus, EventBusConfig, LiveObjectBus, LocalEventBus, LocalLiveObjectBus, RedisEventBus,
+};
 use canopy_server_repositories_seaorm::{
-    SeaOrmAcpSessionRepository, SeaOrmIdempotencyRepository, SeaOrmOAuthRepository,
-    SeaOrmPendingOAuthAuthorizationRepository, SeaOrmPluginRepository, SeaOrmSessionRepository,
-    SeaOrmTaskRepository, SeaOrmTenantRepository, SeaOrmUserRepository,
+    SeaOrmAcpSessionRepository, SeaOrmIdempotencyRepository, SeaOrmLiveObjectRepository,
+    SeaOrmOAuthRepository, SeaOrmPendingLoginRepository, SeaOrmPendingOAuthAuthorizationRepository,
+    SeaOrmPluginRepository, SeaOrmSessionRepository, SeaOrmTaskRepository, SeaOrmTenantRepository,
+    SeaOrmUserRepository,
 };
 use canopy_services::{
     acp::{AcpService, AcpServiceConfig, AgentTransportPolicy},
     authn::{AccountVerifier, SessionConfig, SessionService, oauth::PublicOrigin},
     authz::AuthorizationService,
+    live::{LiveObjectService, LiveObjectServiceConfig},
     object_storage::{ObjectStorage, ObjectStorageConfig},
     tasks::{CanopyTasks, WorkerSweeps, register_canopy_tasks},
     token::{TokenFactory, TokenGenerator},
@@ -41,6 +45,7 @@ struct StandaloneConfig {
     database: DatabaseConfig,
     session: SessionConfig,
     agents: AgentsConfig,
+    live: LiveObjectServiceConfig,
     event_bus: EventBusConfig,
     object_storage: ObjectStorageConfig,
     user_profile_storage: UserProfileStorageConfig,
@@ -55,6 +60,7 @@ impl Default for StandaloneConfig {
             database: DatabaseConfig::default(),
             session: SessionConfig::default(),
             agents: AgentsConfig::default(),
+            live: LiveObjectServiceConfig::default(),
             event_bus: EventBusConfig::default(),
             object_storage: ObjectStorageConfig::default(),
             user_profile_storage: UserProfileStorageConfig::default(),
@@ -200,16 +206,21 @@ async fn main() -> Result<()> {
 
     canopy_server_repositories_seaorm::validate(&db).await?;
 
-    let events: Arc<dyn EventBus> = match &config.event_bus {
-        EventBusConfig::Local(local) => Arc::new(LocalEventBus::new(local.clone())),
+    let (events, live_bus): (Arc<dyn EventBus>, Arc<dyn LiveObjectBus>) = match &config.event_bus {
+        EventBusConfig::Local(local) => (
+            Arc::new(LocalEventBus::new(local.clone())),
+            Arc::new(LocalLiveObjectBus::new(local.clone())),
+        ),
         EventBusConfig::Redis(redis) => {
             let bus = RedisEventBus::connect(redis.clone())
                 .await
                 .context("connect to redis event bus")?;
 
+            let live = bus.live_object_bus();
+
             tracing::info!("connected to redis event bus");
 
-            Arc::new(bus)
+            (Arc::new(bus), Arc::new(live))
         }
     };
 
@@ -219,9 +230,11 @@ async fn main() -> Result<()> {
     let task_repository = Arc::new(SeaOrmTaskRepository::new(db.clone()));
     let idempotency_repository = Arc::new(SeaOrmIdempotencyRepository::new(db.clone()));
     let acp_session_repository = Arc::new(SeaOrmAcpSessionRepository::new(db.clone()));
+    let live_object_repository = Arc::new(SeaOrmLiveObjectRepository::new(db.clone()));
     let oauth_store = Arc::new(SeaOrmOAuthRepository::new(db.clone()));
 
     let pending_oauth = Arc::new(SeaOrmPendingOAuthAuthorizationRepository::new(db.clone()));
+    let pending_logins = Arc::new(SeaOrmPendingLoginRepository::new(db.clone()));
 
     let accounts = AccountVerifier::new(user_repository.clone(), tenant_repository.clone());
     let tokens: Arc<dyn TokenFactory> = Arc::new(TokenGenerator::new());
@@ -267,8 +280,17 @@ async fn main() -> Result<()> {
         acp_session_repository,
         user_repository,
         users,
-        authorization,
+        authorization.clone(),
         acp_config,
+    ));
+
+    let live = Arc::new(LiveObjectService::new(
+        live_object_repository,
+        live_bus,
+        authorization,
+        Some(task_repository.clone()),
+        None,
+        config.live,
     ));
 
     let runtime = register_canopy_tasks(
@@ -280,11 +302,13 @@ async fn main() -> Result<()> {
         CanopyTasks {
             tasks: task_repository,
             idempotency: idempotency_repository,
+            live,
             events,
             acp,
             sessions,
             oauth_store,
             pending_oauth,
+            pending_logins,
             wakeup: None,
             sweep_expired: config.database.sweep_expired,
             sweeps: config.worker.sweeps,

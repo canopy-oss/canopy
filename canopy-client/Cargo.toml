@@ -15,6 +15,7 @@ anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", optional = true }
 canopy-api-client = { path = "../canopy-api-client" }
+canopy-live-crdt = { path = "../canopy-live-crdt" }
 canopy-protocol = { path = "../canopy-protocol" }
 futures = "0.3"
 hashlink = "0.11"

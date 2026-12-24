@@ -10,8 +10,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use canopy_services::{
-    acp::AcpService, health::HealthCheckService, rpc::PluginService, tenant::TenantService,
-    user::UserService, webhook::WebhookService,
+    acp::AcpService, health::HealthCheckService, live::LiveObjectService, rpc::PluginService,
+    tenant::TenantService, user::UserService, webhook::WebhookService,
 };
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa_axum::router::OpenApiRouter;
@@ -22,6 +22,7 @@ pub mod bootstrap;
 pub mod events;
 pub mod extractors;
 pub mod health;
+pub mod live;
 pub mod oauth;
 pub mod plugin;
 pub mod rpc;
@@ -38,6 +39,7 @@ pub(crate) struct ApiState {
     pub rpc: Arc<PluginService>,
     pub webhooks: Arc<WebhookService>,
     pub acp: Arc<AcpService>,
+    pub live: Arc<LiveObjectService>,
 }
 
 pub(crate) fn api() -> OpenApiRouter<ApiState> {
@@ -51,6 +53,7 @@ pub(crate) fn api() -> OpenApiRouter<ApiState> {
         .merge(auth::router())
         .merge(oauth::consent_router())
         .merge(rpc::router())
+        .merge(live::api_router())
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]

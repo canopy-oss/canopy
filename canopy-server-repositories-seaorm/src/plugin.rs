@@ -6,6 +6,10 @@ use canopy_server_repositories::{
         AcpSession, AcpSessionRepositoryError, NewAcpSession, NewAcpSessionSubscription,
     },
     idempotency::{IdempotencyResponse, IdempotencyScope},
+    live_object::{
+        LiveObjectId, LiveObjectName, LiveObjectPage, LiveObjectQuery, LiveObjectRecord,
+        LiveObjectState, LiveObjectUpdateRecord, NewLiveObject, NewNamedLiveObject,
+    },
     plugin::*,
     tenant::TenantId,
     users::{User, UserId, UserPage, UserQuery, UserRepositoryError},
@@ -336,6 +340,93 @@ impl PluginRepositoryTransaction for SeaOrmPluginTransaction {
         key: CompositeKey,
     ) -> Result<Option<Object>, PluginRepositoryError> {
         queries::delete_object(&self.tx, self.tenant_id, instance_id, key).await
+    }
+
+    async fn create_live_object(
+        &mut self,
+        new: NewLiveObject,
+    ) -> Result<LiveObjectRecord, PluginRepositoryError> {
+        crate::live_object::queries::create(&self.tx, self.tenant_id, self.actor_id, new)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn get_or_create_live_object(
+        &mut self,
+        new: NewNamedLiveObject,
+    ) -> Result<(LiveObjectRecord, bool), PluginRepositoryError> {
+        crate::live_object::queries::get_or_create(&self.tx, self.tenant_id, self.actor_id, new)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn get_live_object(
+        &mut self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectRecord>, PluginRepositoryError> {
+        crate::live_object::queries::get(&self.tx, self.tenant_id, id)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn get_live_object_by_name(
+        &mut self,
+        instance_id: PluginInstanceId,
+        name: &LiveObjectName,
+    ) -> Result<Option<LiveObjectRecord>, PluginRepositoryError> {
+        crate::live_object::queries::get_by_name(&self.tx, self.tenant_id, instance_id, name)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn list_live_objects(
+        &mut self,
+        instance_id: PluginInstanceId,
+        query: LiveObjectQuery,
+    ) -> Result<LiveObjectPage, PluginRepositoryError> {
+        crate::live_object::queries::list(
+            &self.tx,
+            self.tenant_id,
+            instance_id,
+            query,
+            self.max_page_size,
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn delete_live_object(
+        &mut self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectRecord>, PluginRepositoryError> {
+        crate::live_object::queries::delete(&self.tx, self.tenant_id, id)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn load_live_object_state(
+        &mut self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectState>, PluginRepositoryError> {
+        crate::live_object::queries::load_state(&self.tx, self.tenant_id, id)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn append_live_object_update(
+        &mut self,
+        id: LiveObjectId,
+        update_bytes: Vec<u8>,
+    ) -> Result<LiveObjectUpdateRecord, PluginRepositoryError> {
+        crate::live_object::queries::append_update(
+            &self.tx,
+            self.tenant_id,
+            id,
+            self.actor_id,
+            update_bytes,
+        )
+        .await
+        .map_err(Into::into)
     }
 
     async fn create_acp_session(

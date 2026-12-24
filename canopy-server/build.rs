@@ -47,6 +47,18 @@ fn build_and_embed_web_assets() {
         "cargo:rerun-if-changed={}",
         workspace_root.join("canopy-api-client/src").display()
     );
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace_root.join("canopy-client/src").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace_root.join("canopy-live-crdt/src").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace_root.join("canopy-plugin/src").display()
+    );
 
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let llvm_ar = if cfg!(target_os = "macos") && env::var_os("AR_wasm32_unknown_unknown").is_none() {
@@ -212,15 +224,15 @@ fn locate_nsh_web_js(
         .expect("cargo metadata packages array");
 
     for pkg in packages {
-        if pkg["name"].as_str() == Some("nsh-platform-web")
+        if pkg["name"].as_str() == Some("nsh-platform-web-canopy")
             && let Some(manifest_path) = pkg["manifest_path"].as_str()
         {
             return PathBuf::from(manifest_path)
                 .parent()
-                .expect("nsh-platform-web crate dir")
+                .expect("nsh-platform-web-canopy crate dir")
                 .join("web/nsh.js");
         }
     }
 
-    panic!("nsh-platform-web not found in canopy-app-web/runtime cargo metadata");
+    panic!("nsh-platform-web-canopy not found in canopy-app-web/runtime cargo metadata");
 }

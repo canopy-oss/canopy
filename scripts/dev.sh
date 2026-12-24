@@ -231,6 +231,7 @@ run_parallel \
     "Seed dev database (users + agents)::./target/debug/examples/seed_dev" \
     "Plugin: canopy/todo::./target/debug/canopy plugin build --manifest-path plugins/todo/canopy-plugin.toml --name canopy/todo --output '$staging_dir/todo.plugin' && ./target/debug/canopy plugin push '$staging_dir/todo.plugin' 127.0.0.1:5000/canopy/todo:1.0.0 --plain-http" \
     "Plugin: canopy/chat::./target/debug/canopy plugin build --manifest-path plugins/chat/canopy-plugin.toml --name canopy/chat --output '$staging_dir/chat.plugin' && ./target/debug/canopy plugin push '$staging_dir/chat.plugin' 127.0.0.1:5000/canopy/chat:1.0.0 --plain-http" \
+    "Plugin: canopy/document::./target/debug/canopy plugin build --manifest-path plugins/document/canopy-plugin.toml --name canopy/document --output '$staging_dir/document.plugin' && ./target/debug/canopy plugin push '$staging_dir/document.plugin' 127.0.0.1:5000/canopy/document:1.0.0 --plain-http" \
     "Plugin: canopy/workspace::./target/debug/canopy plugin build --manifest-path plugins/workspace/canopy-plugin.toml --name canopy/workspace --output '$staging_dir/workspace.plugin' && ./target/debug/canopy plugin push '$staging_dir/workspace.plugin' 127.0.0.1:5000/canopy/workspace:1.0.0 --plain-http"
 
 export CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK="${CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK:-true}"
@@ -266,7 +267,7 @@ lines = [
     ("KV", "Web App / API", f"{origin}/  (tenants: acme, beta)"),
     ("KV", "MCP Endpoint", f"{mcp_url}  (Streamable HTTP + OAuth 2.1)"),
     ("KV", "Keycloak", "http://localhost:8080/  (realm: canopy-dev)"),
-    ("KV", "OCI Registry", "http://127.0.0.1:5000/  (workspace, chat, todo)"),
+    ("KV", "OCI Registry", "http://127.0.0.1:5000/  (workspace, chat, todo, document)"),
     ("BLANK", "", ""),
     ("SECTION", "SEEDED USERS  (tenant: acme / beta)", ""),
     ("KV", "alice   (Owner)", "alice-dev-password    · Alice Developer"),

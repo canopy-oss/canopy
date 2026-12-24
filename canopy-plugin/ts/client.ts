@@ -1,10 +1,12 @@
 /**
- * Canopy NSH frontend SDK: `<CanopyProvider>`, `useCanopy<S>()`, and `<PluginSurface>`.
+ * Canopy NSH frontend SDK: `<CanopyProvider>`, `useCanopy<S>()`, `useLiveObject()`,
+ * `<PluginSurface>`, and LiveObject editor/canvas bindings.
  */
 
 export {
   CanopyProvider,
   useCanopy,
+  useLiveObject,
   type CanopyHook,
   type CanopyProviderProps,
   type ServiceClient,
@@ -16,6 +18,72 @@ export {
 export { PluginSurface, type PluginSurfaceProps } from "./surface.tsx";
 
 export {
+  type LiveObjectHandle,
+  type LivePresenceHandle,
+  type UseLiveObjectOptions,
+} from "./use-live-object.ts";
+
+export {
+  bindCodeEditor,
+  bindRichEditor,
+  createThrottledTransact,
+  peerColorForId,
+  screenToWorld,
+  worldToScreen,
+  type BindCodeEditorOptions,
+  type BindRichEditorOptions,
+  type CodeEditorBinding,
+  type CodeEditorPeerPresence,
+  type LiveCanvasViewport,
+  type RemoteRichCaret,
+  type RichEditorBinding,
+  type RichEditorPeerPresence,
+} from "./live-bindings.ts";
+
+export {
+  LiveMirror,
+  buildLiveOps,
+  liveCounter,
+  liveList,
+  liveMap,
+  liveMovableList,
+  liveSchema,
+  liveText,
+  liveTree,
+  type ContainerAddress,
+  type ContainerKind,
+  type InferLiveSnapshot,
+  type LiveContainerDiff,
+  type LiveCounterSchema,
+  type LiveCounterTx,
+  type LiveDiffBatch,
+  type LiveDiffKind,
+  type LiveDiffOrigin,
+  type LiveListDiffItem,
+  type LiveListSchema,
+  type LiveListTx,
+  type LiveMapSchema,
+  type LiveMapTx,
+  type LiveMovableListSchema,
+  type LiveMovableListTx,
+  type LiveOp,
+  type LiveRootFieldSchema,
+  type LiveSchema,
+  type LiveSchemaDef,
+  type LiveSyncState,
+  type LiveTextDelta,
+  type LiveTextSchema,
+  type LiveTextTx,
+  type LiveTreeCreateOptions,
+  type LiveTreeDiffItem,
+  type LiveTreeNodeSnapshot,
+  type LiveTreeSchema,
+  type LiveTreeTx,
+  type LiveTx,
+  type PathSegment,
+} from "./live.ts";
+
+export {
   HOST_CHANNELS,
   PLUGIN_SURFACE_COMPONENT,
   type CanopyHostParams,
@@ -25,6 +93,16 @@ export {
   type HostAck,
   type HostLinkStatePayload,
   type HostLinkStateWire as HostLinkState,
+  type LiveCloseRequest,
+  type LiveDiffEventPayload,
+  type LiveMutateRequest,
+  type LiveOpenRequest,
+  type LiveOpenResponse,
+  type LivePresenceEventPayload,
+  type LivePresenceRequest,
+  type LiveStateEventPayload,
+  type LiveUndoRedoRequest,
+  type LiveUndoRedoResponse,
   type MountSurfaceRequest,
   type MountSurfaceResponse,
   type PluginEventPayload,

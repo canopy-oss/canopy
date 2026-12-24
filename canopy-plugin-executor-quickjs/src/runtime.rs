@@ -3,7 +3,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use canopy_live_crdt::LiveOp;
 use canopy_plugin::{
+    live::{
+        CreateLiveObjectRequest, GetOrCreateLiveObjectRequest, LiveObjectCursorWire,
+        LiveObjectPageWire, LiveObjectQueryRequest, LiveObjectRecordWire, LiveObjectRefWire,
+        LiveObjectSnapshotWire, MutateLiveObjectResponse,
+    },
     server::{
         AccessPolicyWire, AcpEventSubscriptionWire, ChildCursorWire, ChildPageWire,
         ChildQueryRequest, CompositeKeyWire, NewAgentSessionRequest, NewPluginInstanceRequest,
@@ -16,17 +22,24 @@ use canopy_plugin::{
     },
 };
 use canopy_plugin_cache::{PluginIdentity, PluginName, PluginVersion};
-use canopy_protocol::{JsonObject, PluginInstanceId, PluginPolicy, UserId};
-use canopy_server_repositories::plugin::{
-    ChildCursor, ChildPage, ChildQuery, CollectionKey, CompositeKey, Direction, NewPluginInstance,
-    Object as StoredObject, ObjectCursor, ObjectPage, PluginInstance, Put, Query, RangeFilter,
-    RangeKey,
+use canopy_protocol::{
+    JsonObject, LiveObjectId, LiveObjectKind, LiveObjectName, PluginInstanceId, PluginPolicy,
+    UserId,
+};
+use canopy_server_repositories::{
+    live_object::{LiveObjectCursor, LiveObjectPage, LiveObjectQuery, LiveObjectRecord},
+    plugin::{
+        ChildCursor, ChildPage, ChildQuery, CollectionKey, CompositeKey, Direction,
+        NewPluginInstance, Object as StoredObject, ObjectCursor, ObjectPage, PluginInstance, Put,
+        Query, RangeFilter, RangeKey,
+    },
 };
 use canopy_services::{
     acp::{AcpEventSubscription, NewAgentSession},
     rpc::{
         CanopyPluginRuntime, EmittedPluginEvent, InstanceUserCursor, InstanceUserProfilePage,
-        InstanceUserQuery, PluginRuntimeError, UserKind, UserProfile, UserRole, UserStatus,
+        InstanceUserQuery, NewLiveObjectInput, NewNamedLiveObjectInput, PluginRuntimeError,
+        UserKind, UserProfile, UserRole, UserStatus,
     },
 };
 use rquickjs::{Ctx, Function, Object, Value, function::Async};
@@ -348,6 +361,67 @@ fn wire_user_page(page: InstanceUserProfilePage) -> UserPageWire {
     UserPageWire {
         users: page.users.into_iter().map(wire_user_profile).collect(),
         next: page.next.map(wire_user_cursor),
+    }
+}
+
+fn wire_live_object_record(record: LiveObjectRecord) -> LiveObjectRecordWire {
+    LiveObjectRecordWire {
+        id: record.id.to_string(),
+        plugin_instance_id: record.plugin_instance_id.to_string(),
+        name: record.name.map(String::from),
+        kind: record.kind.as_str().to_owned(),
+        latest_seq: record.latest_seq,
+        byte_size: record.byte_size,
+        created_at: record.created_at.to_rfc3339(),
+        updated_at: record.updated_at.to_rfc3339(),
+        created_by: record.created_by.to_string(),
+        updated_by: record.updated_by.to_string(),
+    }
+}
+
+fn wire_live_cursor(cursor: LiveObjectCursor) -> LiveObjectCursorWire {
+    LiveObjectCursorWire {
+        created_at: cursor.created_at.to_rfc3339(),
+        id: cursor.id.to_string(),
+    }
+}
+
+fn parse_live_cursor(cursor: LiveObjectCursorWire) -> Result<LiveObjectCursor, String> {
+    let created_at = chrono::DateTime::parse_from_rfc3339(&cursor.created_at)
+        .map_err(|error| error.to_string())?
+        .with_timezone(&chrono::Utc);
+
+    let id = cursor
+        .id
+        .parse::<LiveObjectId>()
+        .map_err(|error| error.to_string())?;
+
+    Ok(LiveObjectCursor { created_at, id })
+}
+
+fn parse_live_query(query: LiveObjectQueryRequest) -> Result<LiveObjectQuery, String> {
+    let limit = NonZeroU16::new(query.limit)
+        .ok_or_else(|| "live object query limit must be positive".to_owned())?;
+
+    let kind = query
+        .kind
+        .map(LiveObjectKind::new)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+
+    let after = query.after.map(parse_live_cursor).transpose()?;
+
+    Ok(LiveObjectQuery { kind, after, limit })
+}
+
+fn wire_live_page(page: LiveObjectPage) -> LiveObjectPageWire {
+    LiveObjectPageWire {
+        objects: page
+            .objects
+            .into_iter()
+            .map(wire_live_object_record)
+            .collect(),
+        next: page.next.map(wire_live_cursor),
     }
 }
 
@@ -873,6 +947,252 @@ pub(crate) fn build_runtime_object<'js>(
                             .map_err(|err| from_runtime_err(&ctx, err))?;
 
                         json_to_value(&ctx, &manifest)
+                    }
+                }),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime.clone();
+
+        obj.set(
+            "createLiveObject",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>, raw: Value<'js>| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let parsed: CreateLiveObjectRequest = parse_arg(&ctx, raw)?;
+
+                        let name = parsed
+                            .name
+                            .map(LiveObjectName::new)
+                            .transpose()
+                            .map_err(|err| runtime_err(&ctx, err.to_string()))?;
+
+                        let kind = LiveObjectKind::new(parsed.kind)
+                            .map_err(|err| runtime_err(&ctx, err.to_string()))?;
+
+                        let initial = parsed.initial.unwrap_or_default();
+
+                        let created = rt
+                            .create_live_object(NewLiveObjectInput {
+                                name,
+                                kind,
+                                initial,
+                            })
+                            .await
+                            .map_err(|err| from_runtime_err(&ctx, err))?;
+
+                        json_to_value(&ctx, &wire_live_object_record(created))
+                    }
+                }),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime.clone();
+
+        obj.set(
+            "getOrCreateLiveObject",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>, raw: Value<'js>| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let parsed: GetOrCreateLiveObjectRequest = parse_arg(&ctx, raw)?;
+
+                        let name = LiveObjectName::new(parsed.name)
+                            .map_err(|err| runtime_err(&ctx, err.to_string()))?;
+
+                        let kind = LiveObjectKind::new(parsed.kind)
+                            .map_err(|err| runtime_err(&ctx, err.to_string()))?;
+
+                        let initial = parsed.initial.unwrap_or_default();
+
+                        let record = rt
+                            .get_or_create_live_object(NewNamedLiveObjectInput {
+                                name,
+                                kind,
+                                initial,
+                            })
+                            .await
+                            .map_err(|err| from_runtime_err(&ctx, err))?;
+
+                        json_to_value(&ctx, &wire_live_object_record(record))
+                    }
+                }),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime.clone();
+
+        obj.set(
+            "getLiveObject",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>, raw: Value<'js>| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let parsed: LiveObjectRefWire = parse_arg(&ctx, raw)?;
+
+                        let record = match (parsed.id, parsed.name) {
+                            (Some(id), None) => {
+                                let id = id
+                                    .parse::<LiveObjectId>()
+                                    .map_err(|err| runtime_err(&ctx, err.to_string()))?;
+
+                                rt.get_live_object(id)
+                                    .await
+                                    .map_err(|err| from_runtime_err(&ctx, err))?
+                            }
+                            (None, Some(name)) => {
+                                let name = LiveObjectName::new(name)
+                                    .map_err(|err| runtime_err(&ctx, err.to_string()))?;
+
+                                rt.get_live_object_by_name(name)
+                                    .await
+                                    .map_err(|err| from_runtime_err(&ctx, err))?
+                            }
+                            _ => {
+                                return Err(runtime_err(
+                                    &ctx,
+                                    "getLiveObject requires exactly one of 'id' or 'name'",
+                                ));
+                            }
+                        };
+
+                        json_to_value(&ctx, &record.map(wire_live_object_record))
+                    }
+                }),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime.clone();
+
+        obj.set(
+            "listLiveObjects",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>, raw: Value<'js>| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let parsed: LiveObjectQueryRequest = parse_arg(&ctx, raw)?;
+
+                        let query =
+                            parse_live_query(parsed).map_err(|msg| runtime_err(&ctx, msg))?;
+
+                        let page = rt
+                            .list_live_objects(query)
+                            .await
+                            .map_err(|err| from_runtime_err(&ctx, err))?;
+
+                        json_to_value(&ctx, &wire_live_page(page))
+                    }
+                }),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime.clone();
+
+        obj.set(
+            "deleteLiveObject",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>, id: String| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let id = id
+                            .parse::<LiveObjectId>()
+                            .map_err(|err| runtime_err(&ctx, err.to_string()))?;
+
+                        let deleted = rt
+                            .delete_live_object(id)
+                            .await
+                            .map_err(|err| from_runtime_err(&ctx, err))?;
+
+                        json_to_value(&ctx, &deleted.map(wire_live_object_record))
+                    }
+                }),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime.clone();
+
+        obj.set(
+            "readLiveObject",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>, id: String| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let id = id
+                            .parse::<LiveObjectId>()
+                            .map_err(|err| runtime_err(&ctx, err.to_string()))?;
+
+                        let read = rt
+                            .read_live_object(id)
+                            .await
+                            .map_err(|err| from_runtime_err(&ctx, err))?;
+
+                        let wired = read.map(|res| LiveObjectSnapshotWire {
+                            id: res.id.to_string(),
+                            seq: res.seq,
+                            value: res.value,
+                        });
+
+                        json_to_value(&ctx, &wired)
+                    }
+                }),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime.clone();
+
+        obj.set(
+            "mutateLiveObject",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>, id: String, raw: Value<'js>| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let id = id
+                            .parse::<LiveObjectId>()
+                            .map_err(|err| runtime_err(&ctx, err.to_string()))?;
+
+                        let ops: Vec<LiveOp> = parse_arg(&ctx, raw)?;
+
+                        let result = rt
+                            .mutate_live_object(id, ops)
+                            .await
+                            .map_err(|err| from_runtime_err(&ctx, err))?;
+
+                        json_to_value(
+                            &ctx,
+                            &MutateLiveObjectResponse {
+                                seq: result.seq,
+                                created_tree_nodes: result.created_tree_nodes,
+                            },
+                        )
                     }
                 }),
             )?,

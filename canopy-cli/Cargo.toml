@@ -19,6 +19,7 @@ async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 canopy-client = { path = "../canopy-client", features = ["keyring", "oauth-desktop"] }
 canopy-host-nsh = { path = "../canopy-host-nsh" }
+canopy-live-crdt = { path = "../canopy-live-crdt" }
 canopy-plugin = { path = "../canopy-plugin" }
 canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-plugin-executor-quickjs = { path = "../canopy-plugin-executor-quickjs" }

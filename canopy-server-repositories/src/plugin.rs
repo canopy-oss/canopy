@@ -89,9 +89,14 @@ pub struct NewPluginInstance {
 use crate::{
     acp_session::{AcpSession, NewAcpSession, NewAcpSessionSubscription},
     idempotency::{IdempotencyResponse, IdempotencyScope},
+    live_object::{
+        LiveObjectName, LiveObjectPage, LiveObjectQuery, LiveObjectRecord, LiveObjectState,
+        LiveObjectUpdateRecord, NewLiveObject, NewNamedLiveObject,
+    },
     tenant::TenantId,
     users::{User, UserId, UserPage, UserQuery},
 };
+use canopy_protocol::LiveObjectId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccessMode {
@@ -316,6 +321,49 @@ pub trait PluginRepositoryTransaction: Send {
         instance_id: PluginInstanceId,
         key: CompositeKey,
     ) -> Result<Option<Object>, PluginRepositoryError>;
+
+    async fn create_live_object(
+        &mut self,
+        new: NewLiveObject,
+    ) -> Result<LiveObjectRecord, PluginRepositoryError>;
+
+    async fn get_or_create_live_object(
+        &mut self,
+        new: NewNamedLiveObject,
+    ) -> Result<(LiveObjectRecord, bool), PluginRepositoryError>;
+
+    async fn get_live_object(
+        &mut self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectRecord>, PluginRepositoryError>;
+
+    async fn get_live_object_by_name(
+        &mut self,
+        instance_id: PluginInstanceId,
+        name: &LiveObjectName,
+    ) -> Result<Option<LiveObjectRecord>, PluginRepositoryError>;
+
+    async fn list_live_objects(
+        &mut self,
+        instance_id: PluginInstanceId,
+        query: LiveObjectQuery,
+    ) -> Result<LiveObjectPage, PluginRepositoryError>;
+
+    async fn delete_live_object(
+        &mut self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectRecord>, PluginRepositoryError>;
+
+    async fn load_live_object_state(
+        &mut self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectState>, PluginRepositoryError>;
+
+    async fn append_live_object_update(
+        &mut self,
+        id: LiveObjectId,
+        update_bytes: Vec<u8>,
+    ) -> Result<LiveObjectUpdateRecord, PluginRepositoryError>;
 
     /// Creates an ACP session and optional initial event subscriptions inside this transaction.
     async fn create_acp_session(

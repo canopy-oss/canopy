@@ -9,6 +9,7 @@ use canopy_protocol::{PluginFilePath, PluginIdentity, PluginInstanceId, UserId};
 use crate::services::{
     auth::{ServerOrigin, TenantBaseUrl, TokenError, TokenProvider},
     events::{EventConnector, EventSubscription, PluginHostBridge},
+    live::{LiveConnector, LiveObjectClient},
     plugin_files::{PluginFileClient, PluginFileError, http::HttpPluginFileClient},
     users::{InstanceUserQuery, UserProfileCache, UserService},
 };
@@ -97,6 +98,7 @@ pub struct CanopyClient {
     files: Arc<dyn PluginFileClient>,
     tokens: Option<Arc<dyn TokenProvider>>,
     bridge: Arc<PluginHostBridge>,
+    live: Arc<LiveObjectClient>,
     users: UserService,
 }
 
@@ -107,13 +109,17 @@ impl CanopyClient {
         files: Arc<dyn PluginFileClient>,
         tokens: Option<Arc<dyn TokenProvider>>,
         events: Arc<dyn EventConnector>,
+        live_connector: Arc<dyn LiveConnector>,
         user_cache: Arc<dyn UserProfileCache>,
     ) -> Self {
+        let live = Arc::new(LiveObjectClient::new(live_connector, Arc::clone(&api)));
+
         Self {
             api,
             files,
             tokens,
             bridge: Arc::new(PluginHostBridge::with_connector(events)),
+            live,
             users: UserService::new(user_cache),
         }
     }
@@ -143,9 +149,23 @@ impl CanopyClient {
             ),
         );
 
+        let live: Arc<dyn LiveConnector> = Arc::new(
+            crate::services::live::websocket::WebSocketLiveConnector::new(
+                &server,
+                Arc::clone(&tokens),
+            ),
+        );
+
         let user_cache = build_cache(Arc::clone(&api));
 
-        Ok(Self::new(api, files, Some(tokens), events, user_cache))
+        Ok(Self::new(
+            api,
+            files,
+            Some(tokens),
+            events,
+            live,
+            user_cache,
+        ))
     }
 
     /// Connects a path-scoped cookie-authenticated [`CanopyClient`] for a validated [`TenantBaseUrl`].
@@ -170,9 +190,13 @@ impl CanopyClient {
             ),
         );
 
+        let live: Arc<dyn LiveConnector> = Arc::new(
+            crate::services::live::websocket::WebSocketLiveConnector::for_tenant_cookies(&tenant),
+        );
+
         let user_cache = build_cache(Arc::clone(&api));
 
-        Ok(Self::new(api, files, None, events, user_cache))
+        Ok(Self::new(api, files, None, events, live, user_cache))
     }
 
     /// Returns the underlying [`CanopyApi`] client.
@@ -247,9 +271,15 @@ impl CanopyClient {
         self.bridge.subscribe_handle(instance_id)
     }
 
+    /// Returns the shared [`LiveObjectClient`] for opening and mutating LiveObjects.
+    pub fn live(&self) -> &Arc<LiveObjectClient> {
+        &self.live
+    }
+
     /// Stops event delivery and revokes stored bearer credentials (or ends the cookie session).
     pub async fn logout(&self) -> Result<(), ClientError> {
         self.bridge.stop();
+        self.live.stop();
 
         match &self.tokens {
             Some(tokens) => {
@@ -292,6 +322,7 @@ mod tests {
             Arc::new(MockPluginFileClient::new()),
             None,
             Arc::new(MockEventConnector::new()),
+            Arc::new(crate::services::live::MockLiveConnector::new()),
             Arc::new(MockUserProfileCache::new()),
         );
 
@@ -305,6 +336,7 @@ mod tests {
             Arc::new(MockPluginFileClient::new()),
             Some(Arc::new(tokens)),
             Arc::new(MockEventConnector::new()),
+            Arc::new(crate::services::live::MockLiveConnector::new()),
             Arc::new(MockUserProfileCache::new()),
         );
 
@@ -331,6 +363,7 @@ mod tests {
             Arc::new(files),
             None,
             Arc::new(MockEventConnector::new()),
+            Arc::new(crate::services::live::MockLiveConnector::new()),
             Arc::new(MockUserProfileCache::new()),
         );
 

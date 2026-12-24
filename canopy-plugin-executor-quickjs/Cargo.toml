@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 async-trait = "0.1.92"
+canopy-live-crdt = { path = "../canopy-live-crdt" }
 canopy-plugin = { path = "../canopy-plugin" }
 canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-protocol = { path = "../canopy-protocol" }

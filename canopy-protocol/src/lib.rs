@@ -3,6 +3,7 @@
 pub mod api_scope;
 pub mod events;
 pub mod ids;
+pub mod live;
 pub mod plugin;
 pub mod plugin_file_path;
 pub mod rpc;
@@ -10,8 +11,13 @@ pub mod rpc;
 pub use api_scope::{ApiScope, McpScope, Scope};
 pub use chrono::{self, DateTime, Utc};
 pub use ids::{
-    AcpSessionId, AcpSubscriptionId, ApiTokenId, GroupId, PluginInstanceId, TenantId, UserId,
-    WebhookId,
+    AcpSessionId, AcpSubscriptionId, ApiTokenId, GroupId, LiveObjectId, PluginInstanceId, TenantId,
+    UserId, WebhookId,
+};
+pub use live::{
+    InvalidLiveObjectKind, InvalidLiveObjectName, LIVE_PROTOCOL_VERSION, LiveClientMessage,
+    LiveCloseReason, LiveErrorCode, LiveFrameError, LiveObjectKind, LiveObjectName, LiveOpenSync,
+    LiveServerMessage,
 };
 pub use plugin::{
     InvalidName, InvalidVersion, JsonObject, PluginIdentity, PluginName, PluginPolicy,

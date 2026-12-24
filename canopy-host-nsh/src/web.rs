@@ -1,16 +1,18 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use canopy_client::{
-    CanopyClient, InMemoryUserCache, InMemoryUserCacheConfig, PassthroughUserCache, Profile,
-    ProfileName, ProfileStore, ServerOrigin, SystemClock, TenantBaseUrl,
+    CanopyClient, InMemoryUserCache, InMemoryUserCacheConfig, LiveObjectError,
+    PassthroughUserCache, Profile, ProfileName, ProfileStore, ServerOrigin, SystemClock,
+    TenantBaseUrl,
     api::{AuthHook, Client as ApiClient, Error as ApiError},
     api_types,
     services::profiles::browser::BrowserProfileStore,
 };
 use canopy_plugin::host::{
-    HOST_CALL_GET_USERS, HOST_CALL_LIST_USERS, HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC,
-    HOST_CALL_SET_RAIL_HIDDEN, HOST_CALL_UNMOUNT_SURFACE, HostAck, HostLinkStateWire,
-    MountSurfaceResponse,
+    HOST_CALL_GET_USERS, HOST_CALL_LIST_USERS, HOST_CALL_LIVE_CLOSE, HOST_CALL_LIVE_MUTATE,
+    HOST_CALL_LIVE_OPEN, HOST_CALL_LIVE_PRESENCE, HOST_CALL_LIVE_REDO, HOST_CALL_LIVE_UNDO,
+    HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC, HOST_CALL_SET_RAIL_HIDDEN, HOST_CALL_UNMOUNT_SURFACE,
+    HostAck, HostLinkStateWire, MountSurfaceResponse,
 };
 use futures::{
     StreamExt,
@@ -26,9 +28,11 @@ use crate::{
     ThemeDensity, ThemeId, ThemeRadius, ThemeSettings,
     core::{
         SESSION_EXPIRED_MESSAGE, dispatch_get_users, dispatch_list_users, dispatch_rpc,
-        encode_host_bus_event, fetch_plugin_source, fetch_user_photo_data_url,
-        parse_mount_surface_payload, parse_set_rail_hidden_payload, parse_unmount_surface_payload,
-        plugin_host_params,
+        encode_host_bus_event, encode_live_handle_event, fetch_plugin_source,
+        fetch_user_photo_data_url, live_open_snapshot_to_wire, live_undo_redo_to_wire,
+        parse_live_close_payload, parse_live_mutate_payload, parse_live_open_payload,
+        parse_live_presence_payload, parse_live_undo_redo_payload, parse_mount_surface_payload,
+        parse_set_rail_hidden_payload, parse_unmount_surface_payload, plugin_host_params,
     },
 };
 
@@ -139,12 +143,19 @@ struct WebSurface {
     source: String,
     asset_base: String,
     subscription: Option<AbortHandle>,
+    live_generation: u64,
+    live_handles: HashMap<String, (CanopyClient, AbortHandle)>,
 }
 
 impl Drop for WebSurface {
     fn drop(&mut self) {
         if let Some(handle) = self.subscription.take() {
             handle.abort();
+        }
+
+        for (handle_id, (client, abort)) in self.live_handles.drain() {
+            abort.abort();
+            client.live().close(&handle_id);
         }
     }
 }
@@ -348,13 +359,11 @@ impl WebHost {
                     || radius.is_some()
                     || font_size.is_some()
                 {
-                    let settings = self.inner.borrow_mut().core.update_theme(
-                        theme_id,
-                        appearance,
-                        density,
-                        radius,
-                        font_size,
-                    );
+                    let settings = self
+                        .inner
+                        .borrow_mut()
+                        .core
+                        .update_theme(theme_id, appearance, density, radius, font_size);
 
                     settings.save_local();
 
@@ -511,6 +520,8 @@ impl WebHost {
                             source,
                             asset_base,
                             subscription: None,
+                            live_generation: 0,
+                            live_handles: HashMap::new(),
                         },
                     )
                     .map_err(JsValue::from_str)?;
@@ -542,6 +553,186 @@ impl WebHost {
                 if changed {
                     self.push_shell_state();
                 }
+
+                to_js_json(&HostAck { ok: true })
+            }
+            HOST_CALL_LIVE_OPEN => {
+                let (object_id, requested_handle_id) =
+                    parse_live_open_payload(&payload).map_err(|err| JsValue::from_str(&err))?;
+
+                let (client, on_surface_event, open_generation) = {
+                    let inner = self.inner.borrow();
+
+                    let (client, _) = inner
+                        .core
+                        .rpc_target(&surface_id)
+                        .map_err(JsValue::from_str)?;
+
+                    let generation = inner
+                        .core
+                        .surface(&surface_id)
+                        .map(|entry| entry.payload.live_generation)
+                        .ok_or_else(|| JsValue::from_str("unknown plugin surface"))?;
+
+                    (client, inner.callbacks.on_surface_event.clone(), generation)
+                };
+
+                let (snap, mut stream) = match client
+                    .live()
+                    .open_with_handle_id(object_id, requested_handle_id)
+                    .await
+                {
+                    Ok(opened) => opened,
+                    Err(err) => {
+                        if matches!(err, LiveObjectError::Unauthorized) {
+                            self.handle_surface_unauthorized(&surface_id);
+                        }
+
+                        return Err(JsValue::from_str(&err.to_string()));
+                    }
+                };
+
+                let handle_id = snap.handle_id.clone();
+                let (abort, abort_reg) = AbortHandle::new_pair();
+                let target_surface = surface_id.clone();
+                let pump_handle_id = handle_id.clone();
+
+                {
+                    let mut inner = self.inner.borrow_mut();
+
+                    match inner.core.surface_mut(&surface_id) {
+                        Some(entry) if entry.payload.live_generation == open_generation => {
+                            entry
+                                .payload
+                                .live_handles
+                                .insert(handle_id, (client, abort));
+                        }
+                        _ => {
+                            abort.abort();
+                            client.live().close(&handle_id);
+
+                            return Err(JsValue::from_str(
+                                "surface unmounted while opening live object",
+                            ));
+                        }
+                    }
+                }
+
+                wasm_bindgen_futures::spawn_local(async move {
+                    let pump = async move {
+                        while let Some(event) = stream.next().await {
+                            if let Some((channel_name, payload)) =
+                                encode_live_handle_event(&pump_handle_id, event)
+                                && let Ok(js_val) = to_js_json(&payload)
+                            {
+                                let _ = on_surface_event.call3(
+                                    &JsValue::NULL,
+                                    &JsValue::from_str(&target_surface),
+                                    &JsValue::from_str(channel_name),
+                                    &js_val,
+                                );
+                            }
+                        }
+                    };
+
+                    let _ = Abortable::new(pump, abort_reg).await;
+                });
+
+                to_js_json(&live_open_snapshot_to_wire(snap))
+            }
+            HOST_CALL_LIVE_CLOSE => {
+                let handle_id =
+                    parse_live_close_payload(&payload).map_err(|err| JsValue::from_str(&err))?;
+
+                let client = self
+                    .inner
+                    .borrow()
+                    .core
+                    .rpc_target(&surface_id)
+                    .map(|(client, _)| client)
+                    .ok();
+
+                if let Some(entry) = self.inner.borrow_mut().core.surface_mut(&surface_id)
+                    && let Some((_, abort)) = entry.payload.live_handles.remove(&handle_id)
+                {
+                    abort.abort();
+                }
+
+                if let Some(client) = client {
+                    client.live().close(&handle_id);
+                }
+
+                to_js_json(&HostAck { ok: true })
+            }
+            HOST_CALL_LIVE_MUTATE => {
+                let (handle_id, ops, undo_group) =
+                    parse_live_mutate_payload(&payload).map_err(|err| JsValue::from_str(&err))?;
+
+                let (client, _) = self
+                    .inner
+                    .borrow()
+                    .core
+                    .rpc_target(&surface_id)
+                    .map_err(JsValue::from_str)?;
+
+                client
+                    .live()
+                    .mutate(&handle_id, &ops, undo_group.as_deref())
+                    .map_err(|err| JsValue::from_str(&err.to_string()))?;
+
+                to_js_json(&HostAck { ok: true })
+            }
+            HOST_CALL_LIVE_UNDO => {
+                let handle_id = parse_live_undo_redo_payload(&payload)
+                    .map_err(|err| JsValue::from_str(&err))?;
+
+                let (client, _) = self
+                    .inner
+                    .borrow()
+                    .core
+                    .rpc_target(&surface_id)
+                    .map_err(JsValue::from_str)?;
+
+                let outcome = client
+                    .live()
+                    .undo(&handle_id)
+                    .map_err(|err| JsValue::from_str(&err.to_string()))?;
+
+                to_js_json(&live_undo_redo_to_wire(outcome))
+            }
+            HOST_CALL_LIVE_REDO => {
+                let handle_id = parse_live_undo_redo_payload(&payload)
+                    .map_err(|err| JsValue::from_str(&err))?;
+
+                let (client, _) = self
+                    .inner
+                    .borrow()
+                    .core
+                    .rpc_target(&surface_id)
+                    .map_err(JsValue::from_str)?;
+
+                let outcome = client
+                    .live()
+                    .redo(&handle_id)
+                    .map_err(|err| JsValue::from_str(&err.to_string()))?;
+
+                to_js_json(&live_undo_redo_to_wire(outcome))
+            }
+            HOST_CALL_LIVE_PRESENCE => {
+                let (handle_id, state) =
+                    parse_live_presence_payload(&payload).map_err(|err| JsValue::from_str(&err))?;
+
+                let (client, _) = self
+                    .inner
+                    .borrow()
+                    .core
+                    .rpc_target(&surface_id)
+                    .map_err(JsValue::from_str)?;
+
+                client
+                    .live()
+                    .set_presence(&handle_id, &state)
+                    .map_err(|err| JsValue::from_str(&err.to_string()))?;
 
                 to_js_json(&HostAck { ok: true })
             }
@@ -608,10 +799,17 @@ impl WebHost {
     pub fn unsubscribe_surface(&self, surface_id: String) {
         let mut inner = self.inner.borrow_mut();
 
-        if let Some(entry) = inner.core.surface_mut(&surface_id)
-            && let Some(handle) = entry.payload.subscription.take()
-        {
-            handle.abort();
+        if let Some(entry) = inner.core.surface_mut(&surface_id) {
+            entry.payload.live_generation = entry.payload.live_generation.wrapping_add(1);
+
+            if let Some(handle) = entry.payload.subscription.take() {
+                handle.abort();
+            }
+
+            for (handle_id, (client, abort)) in entry.payload.live_handles.drain() {
+                abort.abort();
+                client.live().close(&handle_id);
+            }
         }
     }
 }
@@ -744,6 +942,8 @@ impl WebHost {
                 source,
                 asset_base,
                 subscription: None,
+                live_generation: 0,
+                live_handles: HashMap::new(),
             },
         );
 

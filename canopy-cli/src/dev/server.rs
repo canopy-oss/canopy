@@ -9,7 +9,7 @@ use std::{
 use axum::{
     Json, Router,
     extract::{
-        Path as AxumPath, State,
+        Path as AxumPath, Query as AxumQuery, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{StatusCode, header},
@@ -22,16 +22,21 @@ use canopy_host_nsh::{
 use canopy_plugin::{
     host::{
         GetUsersRequest, GetUsersResponse, HOST_CALL_GET_USERS, HOST_CALL_LIST_USERS,
-        HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC, HOST_CALL_SET_RAIL_HIDDEN,
-        HOST_CALL_UNMOUNT_SURFACE, HostAck, MountSurfaceRequest, MountSurfaceResponse,
-        UnmountSurfaceRequest,
+        HOST_CALL_LIVE_CLOSE, HOST_CALL_LIVE_MUTATE, HOST_CALL_LIVE_OPEN, HOST_CALL_LIVE_PRESENCE,
+        HOST_CALL_LIVE_REDO, HOST_CALL_LIVE_UNDO, HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC,
+        HOST_CALL_SET_RAIL_HIDDEN, HOST_CALL_UNMOUNT_SURFACE, HostAck, MountSurfaceRequest,
+        MountSurfaceResponse, UnmountSurfaceRequest,
+    },
+    live::{
+        LiveCloseRequest, LiveMutateRequest, LiveOpenRequest, LivePresenceRequest,
+        LiveUndoRedoRequest,
     },
     user::{UserCursorWire, UserKindWire, UserPageWire, UserQueryRequest},
 };
 use canopy_plugin_cache::PluginFilePath;
 use canopy_plugin_executor_quickjs::QuickJsPluginExecutor;
 use canopy_plugin_registry::{PluginIdentity, PluginSource, oci::OciRegistryPluginSource};
-use canopy_protocol::{PluginInstanceId, UserId};
+use canopy_protocol::{LiveObjectId, PluginInstanceId, UserId};
 use canopy_services::rpc::{
     CanopyPluginRuntime, InstanceUserCursor, InstanceUserQuery, PluginExecutor, PluginInvocation,
     UserKind,
@@ -197,14 +202,23 @@ fn guess_content_type(path: &str) -> &'static str {
     }
 }
 
-async fn ws_handler(
-    ws: WebSocketUpgrade,
-    State(state): State<DevServerState>,
-) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_ws(socket, state))
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DevWsQuery {
+    client_id: Option<String>,
 }
 
-async fn handle_ws(mut socket: WebSocket, state: DevServerState) {
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    AxumQuery(query): AxumQuery<DevWsQuery>,
+    State(state): State<DevServerState>,
+) -> impl IntoResponse {
+    let client_id = query.client_id;
+
+    ws.on_upgrade(move |socket| handle_ws(socket, state, client_id))
+}
+
+async fn handle_ws(mut socket: WebSocket, state: DevServerState, client_id: Option<String>) {
     let mut rx = state.sandbox.ws_tx.subscribe();
 
     loop {
@@ -218,23 +232,68 @@ async fn handle_ws(mut socket: WebSocket, state: DevServerState) {
             outbound = rx.recv() => {
                 match outbound {
                     Ok(msg) => {
+                        let targeted = match &msg {
+                            DevWsMessage::LiveDiff { client_id: target, .. }
+                            | DevWsMessage::LivePresence { client_id: target, .. }
+                            | DevWsMessage::LiveState { client_id: target, .. } => {
+                                Some(target.as_str())
+                            }
+                            _ => None,
+                        };
+
+                        if let Some(target) = targeted
+                            && client_id.as_deref() != Some(target)
+                        {
+                            continue;
+                        }
+
                         if let Ok(text) = serde_json::to_string(&msg)
                             && socket.send(Message::Text(text.into())).await.is_err()
                         {
                             break;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let generation = *state.sandbox.generation.read().expect("generation lock");
+
+                        let reload = DevWsMessage::Reload {
+                            generation,
+                            target: "lagged".to_owned(),
+                            plugin_name: None,
+                        };
+
+                        if let Ok(text) = serde_json::to_string(&reload)
+                            && socket.send(Message::Text(text.into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
         }
     }
+
+    if let Some(cid) = client_id {
+        let messages = state
+            .sandbox
+            .live
+            .lock()
+            .expect("live lock")
+            .close_client(&cid);
+
+        for msg in messages {
+            let _ = state.sandbox.ws_tx.send(msg);
+        }
+    }
 }
 
-fn build_host_params(sandbox: &SandboxState) -> Value {
+fn build_host_params(sandbox: &SandboxState, user_override: Option<&str>) -> Value {
     let scenario = sandbox.scenario.read().expect("scenario lock").clone();
-    let current_user = sandbox.active_persona().to_wire();
+    let current_user = user_override
+        .and_then(|who| sandbox.resolve_persona(who))
+        .unwrap_or_else(|| sandbox.active_persona())
+        .to_wire();
 
     json!({
         "theme": scenario.theme_settings().to_json(),
@@ -247,9 +306,23 @@ fn build_host_params(sandbox: &SandboxState) -> Value {
     })
 }
 
-async fn get_bundle(State(state): State<DevServerState>) -> Json<Value> {
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UserOverrideQuery {
+    user: Option<String>,
+}
+
+async fn get_bundle(
+    State(state): State<DevServerState>,
+    AxumQuery(query): AxumQuery<UserOverrideQuery>,
+) -> Json<Value> {
     let root = state.sandbox.root_instance();
-    let scenario = state.sandbox.scenario.read().expect("scenario lock").clone();
+    let scenario = state
+        .sandbox
+        .scenario
+        .read()
+        .expect("scenario lock")
+        .clone();
     let frontend_code = state
         .sandbox
         .frontend_for(&root.identity)
@@ -284,7 +357,7 @@ async fn get_bundle(State(state): State<DevServerState>) -> Json<Value> {
         },
         "frontendCode": frontend_code,
         "capabilities": capabilities_json(DEFAULT_PLUGIN_CAPABILITIES),
-        "params": build_host_params(&state.sandbox),
+        "params": build_host_params(&state.sandbox, query.user.as_deref()),
         "scenario": scenario,
         "personas": state.sandbox.personas,
         "buildError": build_error,
@@ -297,6 +370,7 @@ async fn get_bundle(State(state): State<DevServerState>) -> Json<Value> {
 async fn get_surface(
     State(state): State<DevServerState>,
     AxumPath(surface_id): AxumPath<String>,
+    AxumQuery(query): AxumQuery<UserOverrideQuery>,
 ) -> (StatusCode, Json<Value>) {
     let surface = state
         .sandbox
@@ -344,7 +418,7 @@ async fn get_surface(
             },
             "frontendCode": frontend_code,
             "capabilities": capabilities_json(DEFAULT_PLUGIN_CAPABILITIES),
-            "params": build_host_params(&state.sandbox),
+            "params": build_host_params(&state.sandbox, query.user.as_deref()),
             "assetBase": asset_base,
         })),
     )
@@ -354,6 +428,8 @@ async fn get_surface(
 #[serde(rename_all = "camelCase")]
 struct HostCallBody {
     instance_id: Option<String>,
+    client_id: Option<String>,
+    user: Option<String>,
     channel: String,
     #[serde(default)]
     args: Value,
@@ -369,6 +445,16 @@ async fn handle_host_call(
         .and_then(|raw| raw.parse::<PluginInstanceId>().ok())
         .unwrap_or(state.sandbox.root_instance_id);
 
+    let client_id = body.client_id.unwrap_or_else(|| "default".to_owned());
+
+    let actor_id = body
+        .user
+        .as_deref()
+        .and_then(|who| state.sandbox.resolve_persona(who))
+        .unwrap_or_else(|| state.sandbox.active_persona())
+        .profile
+        .user_id;
+
     let result: Result<Value, String> = match body.channel.as_str() {
         HOST_CALL_RPC => {
             let function = body
@@ -377,14 +463,12 @@ async fn handle_host_call(
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
 
-            let data = body
-                .args
-                .get("data")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
+            let data = body.args.get("data").cloned().unwrap_or_else(|| json!([]));
 
             match function {
-                Some(func) => invoke_sandbox_rpc(&state, instance_id, None, func, data).await,
+                Some(func) => {
+                    invoke_sandbox_rpc(&state, instance_id, body.user.as_deref(), func, data).await
+                }
                 None => Err("INVALID_ARGUMENT: missing 'function' field".to_owned()),
             }
         }
@@ -406,6 +490,12 @@ async fn handle_host_call(
         HOST_CALL_SET_RAIL_HIDDEN => {
             Ok(serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"))
         }
+        HOST_CALL_LIVE_OPEN => handle_live_open(&state, client_id, actor_id, &body.args),
+        HOST_CALL_LIVE_CLOSE => handle_live_close(&state, &body.args),
+        HOST_CALL_LIVE_MUTATE => handle_live_mutate(&state, &body.args),
+        HOST_CALL_LIVE_UNDO => handle_live_undo_redo(&state, &body.args, true),
+        HOST_CALL_LIVE_REDO => handle_live_undo_redo(&state, &body.args, false),
+        HOST_CALL_LIVE_PRESENCE => handle_live_presence(&state, &body.args),
         other => Err(format!("Unsupported sandbox host call: {other}")),
     };
 
@@ -413,6 +503,106 @@ async fn handle_host_call(
         Ok(data) => (StatusCode::OK, Json(json!({ "data": data }))),
         Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))),
     }
+}
+
+fn handle_live_open(
+    state: &DevServerState,
+    client_id: String,
+    actor_id: UserId,
+    args: &Value,
+) -> Result<Value, String> {
+    let req: LiveOpenRequest =
+        serde_json::from_value(args.clone()).map_err(|err| format!("INVALID_ARGUMENT: {err}"))?;
+
+    let object_id: LiveObjectId = req
+        .object_id
+        .parse()
+        .map_err(|err| format!("INVALID_ARGUMENT: invalid objectId: {err}"))?;
+
+    let response = state.sandbox.live.lock().expect("live lock").open_handle(
+        client_id,
+        actor_id,
+        object_id,
+        req.handle_id,
+    )?;
+
+    serde_json::to_value(response).map_err(|err| err.to_string())
+}
+
+fn handle_live_close(state: &DevServerState, args: &Value) -> Result<Value, String> {
+    let req: LiveCloseRequest =
+        serde_json::from_value(args.clone()).map_err(|err| format!("INVALID_ARGUMENT: {err}"))?;
+
+    let messages = state
+        .sandbox
+        .live
+        .lock()
+        .expect("live lock")
+        .close_handle(&req.handle_id);
+
+    for msg in messages {
+        let _ = state.sandbox.ws_tx.send(msg);
+    }
+
+    Ok(serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"))
+}
+
+fn handle_live_mutate(state: &DevServerState, args: &Value) -> Result<Value, String> {
+    let req: LiveMutateRequest =
+        serde_json::from_value(args.clone()).map_err(|err| format!("INVALID_ARGUMENT: {err}"))?;
+
+    let messages = state
+        .sandbox
+        .live
+        .lock()
+        .expect("live lock")
+        .mutate_handle(&req.handle_id, &req.ops, req.undo_group.as_deref())?;
+
+    for msg in messages {
+        let _ = state.sandbox.ws_tx.send(msg);
+    }
+
+    Ok(serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"))
+}
+
+fn handle_live_undo_redo(
+    state: &DevServerState,
+    args: &Value,
+    is_undo: bool,
+) -> Result<Value, String> {
+    let req: LiveUndoRedoRequest =
+        serde_json::from_value(args.clone()).map_err(|err| format!("INVALID_ARGUMENT: {err}"))?;
+
+    let (response, messages) = state
+        .sandbox
+        .live
+        .lock()
+        .expect("live lock")
+        .undo_redo_handle(&req.handle_id, is_undo)?;
+
+    for msg in messages {
+        let _ = state.sandbox.ws_tx.send(msg);
+    }
+
+    serde_json::to_value(response).map_err(|err| err.to_string())
+}
+
+fn handle_live_presence(state: &DevServerState, args: &Value) -> Result<Value, String> {
+    let req: LivePresenceRequest =
+        serde_json::from_value(args.clone()).map_err(|err| format!("INVALID_ARGUMENT: {err}"))?;
+
+    let messages = state
+        .sandbox
+        .live
+        .lock()
+        .expect("live lock")
+        .set_presence(&req.handle_id, &req.state)?;
+
+    for msg in messages {
+        let _ = state.sandbox.ws_tx.send(msg);
+    }
+
+    Ok(serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"))
 }
 
 async fn handle_mount_surface(state: &DevServerState, args: &Value) -> Result<Value, String> {
@@ -440,21 +630,27 @@ async fn handle_mount_surface(state: &DevServerState, args: &Value) -> Result<Va
         && let Some(remote) = &state.remote_source
     {
         if let Err(err) = fetch_remote_plugin(state, remote, &identity).await {
-            state
-                .sandbox
-                .record_error("remote-plugin", format!("{}@{}: {err}", identity.name, identity.version));
+            state.sandbox.record_error(
+                "remote-plugin",
+                format!("{}@{}: {err}", identity.name, identity.version),
+            );
         }
     }
 
     let surface_id = format!("sandbox-surface-{}", Uuid::new_v4());
 
-    state.sandbox.surfaces.write().expect("surfaces lock").insert(
-        surface_id.clone(),
-        MountedSurface {
-            instance_id,
-            identity,
-        },
-    );
+    state
+        .sandbox
+        .surfaces
+        .write()
+        .expect("surfaces lock")
+        .insert(
+            surface_id.clone(),
+            MountedSurface {
+                instance_id,
+                identity,
+            },
+        );
 
     serde_json::to_value(MountSurfaceResponse { surface_id }).map_err(|err| err.to_string())
 }
@@ -484,8 +680,9 @@ async fn fetch_remote_plugin(
             .map_err(|err| err.to_string())?;
 
         if file.path == frontend_path {
-            frontend_code =
-                Some(String::from_utf8(bytes).map_err(|err| format!("invalid UTF-8 frontend: {err}"))?);
+            frontend_code = Some(
+                String::from_utf8(bytes).map_err(|err| format!("invalid UTF-8 frontend: {err}"))?,
+            );
         } else if file.path == server_path {
             state
                 .cache
@@ -510,8 +707,8 @@ async fn fetch_remote_plugin(
 }
 
 fn handle_get_users(state: &DevServerState, args: &Value) -> Result<Value, String> {
-    let request: GetUsersRequest = serde_json::from_value(args.clone())
-        .map_err(|err| format!("INVALID_ARGUMENT: {err}"))?;
+    let request: GetUsersRequest =
+        serde_json::from_value(args.clone()).map_err(|err| format!("INVALID_ARGUMENT: {err}"))?;
 
     let users = request
         .ids
@@ -761,7 +958,12 @@ fn spawn_mock_agent_auto_reply(state: DevServerState, session: CapturedAgentSess
 
 async fn get_status(State(state): State<DevServerState>) -> Json<Value> {
     let root = state.sandbox.root_instance();
-    let scenario = state.sandbox.scenario.read().expect("scenario lock").clone();
+    let scenario = state
+        .sandbox
+        .scenario
+        .read()
+        .expect("scenario lock")
+        .clone();
     let build_error = state
         .sandbox
         .build_error
@@ -1101,11 +1303,19 @@ async fn get_state(State(state): State<DevServerState>) -> Json<Value> {
         .cloned()
         .collect();
 
+    let live_objects = state
+        .sandbox
+        .live
+        .lock()
+        .expect("live lock")
+        .debug_snapshot();
+
     Json(json!({
         "rootInstanceId": state.sandbox.root_instance_id.to_string(),
         "personas": state.sandbox.personas,
         "instances": instances,
         "objects": objects,
+        "liveObjects": live_objects,
         "agentSessions": agents,
     }))
 }

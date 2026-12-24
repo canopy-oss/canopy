@@ -3,6 +3,7 @@
   "workspaces": [
     "canopy-plugin",
     "plugins/chat",
+    "plugins/document",
     "plugins/todo",
     "plugins/workspace",
     "canopy-host-nsh"

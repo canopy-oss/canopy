@@ -1,11 +1,10 @@
-//! JSON wire envelope for Redis Pub/Sub event messages.
+//! Wire envelopes for Redis Pub/Sub event and LiveObject messages.
 
-use redis::{FromRedisValue, ParsingError, Value};
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, EventBusMessage, PluginPolicy};
+use crate::{Event, EventBusMessage, LiveObjectBusMessage, PluginPolicy};
 
-/// Serialized event bus message carried over Redis Pub/Sub.
+/// Serialized JSON event bus message carried over Redis Pub/Sub.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct WireMessage {
     event: Event,
@@ -38,23 +37,53 @@ impl TryFrom<WireMessage> for Vec<u8> {
     }
 }
 
-impl FromRedisValue for WireMessage {
-    fn from_redis_value_ref(value: &Value) -> Result<Self, ParsingError> {
-        let bytes = match value {
-            Value::BulkString(bytes) => bytes.as_slice(),
-            Value::SimpleString(text) => text.as_bytes(),
-            other => {
-                return Err(ParsingError::from(format!(
-                    "expected redis string payload, got {other:?}"
-                )));
-            }
-        };
+impl TryFrom<&[u8]> for WireMessage {
+    type Error = serde_json::Error;
 
-        serde_json::from_slice(bytes).map_err(|error| ParsingError::from(error.to_string()))
+    fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
+        serde_json::from_slice(value)
     }
+}
 
-    fn from_redis_value(value: Value) -> Result<Self, ParsingError> {
-        Self::from_redis_value_ref(&value)
+/// Serialized CBOR LiveObject bus message carried over Redis Pub/Sub.
+#[derive(Debug)]
+pub(super) struct LiveWireMessage(LiveObjectBusMessage);
+
+impl From<LiveObjectBusMessage> for LiveWireMessage {
+    fn from(value: LiveObjectBusMessage) -> Self {
+        Self(value)
+    }
+}
+
+impl From<LiveWireMessage> for LiveObjectBusMessage {
+    fn from(value: LiveWireMessage) -> Self {
+        value.0
+    }
+}
+
+impl TryFrom<LiveWireMessage> for Vec<u8> {
+    type Error = anyhow::Error;
+
+    fn try_from(value: LiveWireMessage) -> Result<Self, Self::Error> {
+        let mut bytes = Vec::new();
+
+        ciborium::into_writer(&value.0, &mut bytes)?;
+
+        Ok(bytes)
+    }
+}
+
+impl TryFrom<&[u8]> for LiveWireMessage {
+    type Error = anyhow::Error;
+
+    fn try_from(mut value: &[u8]) -> Result<Self, Self::Error> {
+        let message: LiveObjectBusMessage = ciborium::from_reader(&mut value)?;
+
+        if !value.is_empty() {
+            anyhow::bail!("trailing bytes after redis live object message");
+        }
+
+        Ok(Self(message))
     }
 }
 
@@ -65,7 +94,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::EventSource;
+    use crate::{EventSource, LiveObjectControlEvent};
 
     fn sample_message(access: PluginPolicy) -> EventBusMessage {
         let instance_id = PluginInstanceId::from(Uuid::from_u128(10));
@@ -100,29 +129,62 @@ mod tests {
         for policy in policies {
             let original = sample_message(policy);
             let encoded = Vec::try_from(WireMessage::from(original.clone())).unwrap();
-            let decoded = WireMessage::from_redis_value(Value::BulkString(encoded)).unwrap();
+            let decoded = WireMessage::try_from(encoded.as_slice()).unwrap();
 
             assert_eq!(EventBusMessage::from(decoded), original);
         }
     }
 
     #[test]
-    fn decodes_from_redis_bulk_and_simple_string_values() {
-        let original = sample_message(PluginPolicy::Public);
-        let bytes = Vec::try_from(WireMessage::from(original.clone())).unwrap();
-        let text = String::from_utf8(bytes.clone()).unwrap();
-
-        let from_bulk = WireMessage::from_redis_value(Value::BulkString(bytes)).unwrap();
-        let from_simple = WireMessage::from_redis_value(Value::SimpleString(text)).unwrap();
-
-        assert_eq!(EventBusMessage::from(from_bulk), original);
-        assert_eq!(EventBusMessage::from(from_simple), original);
+    fn rejects_invalid_json_bytes() {
+        assert!(WireMessage::try_from(b"not json".as_slice()).is_err());
+        assert!(WireMessage::try_from(b"".as_slice()).is_err());
+        assert!(WireMessage::try_from(b"{}".as_slice()).is_err());
     }
 
     #[test]
-    fn rejects_non_string_and_invalid_json_redis_values() {
-        assert!(WireMessage::from_redis_value(Value::Int(42)).is_err());
-        assert!(WireMessage::from_redis_value(Value::Nil).is_err());
-        assert!(WireMessage::from_redis_value(Value::BulkString(b"not json".to_vec())).is_err());
+    fn live_wire_message_round_trips_compactly_and_rejects_invalid_or_trailing_bytes() {
+        let messages = [
+            LiveObjectBusMessage::Update {
+                origin_node_id: Uuid::from_u128(1),
+                origin_conn_id: 42,
+                seq: 9,
+                author_id: UserId::from(Uuid::from_u128(5)),
+                payload: vec![0xab; 1024],
+            },
+            LiveObjectBusMessage::Presence {
+                origin_node_id: Uuid::from_u128(2),
+                origin_conn_id: 7,
+                user_id: UserId::from(Uuid::from_u128(6)),
+                client_id: 7,
+                payload: vec![0x00, 0x80, 0xfe, 0xff],
+            },
+            LiveObjectBusMessage::Control(LiveObjectControlEvent::AccessChanged),
+            LiveObjectBusMessage::Control(LiveObjectControlEvent::Deleted),
+            LiveObjectBusMessage::Control(LiveObjectControlEvent::Compacted {
+                snapshot_seq: 50,
+                byte_size: 4096,
+            }),
+        ];
+
+        for message in messages {
+            let bytes = Vec::try_from(LiveWireMessage::from(message.clone())).unwrap();
+
+            if let LiveObjectBusMessage::Update { ref payload, .. } = message {
+                assert!(bytes.len() < payload.len() + 160);
+            }
+
+            let decoded = LiveWireMessage::try_from(bytes.as_slice()).unwrap();
+
+            assert_eq!(LiveObjectBusMessage::from(decoded), message);
+
+            let mut with_trailing = bytes;
+            with_trailing.push(0x00);
+
+            assert!(LiveWireMessage::try_from(with_trailing.as_slice()).is_err());
+        }
+
+        assert!(LiveWireMessage::try_from(&[0xff, 0xff][..]).is_err());
+        assert!(LiveWireMessage::try_from(&[][..]).is_err());
     }
 }

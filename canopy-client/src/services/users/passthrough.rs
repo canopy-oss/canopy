@@ -7,9 +7,7 @@ use uuid::Uuid;
 
 use crate::ClientError;
 
-use super::{
-    InstanceUserQuery, MAX_BATCH_SIZE, UserProfileCache, fetch_single_user, format_kinds,
-};
+use super::{InstanceUserQuery, MAX_BATCH_SIZE, UserProfileCache, fetch_single_user, format_kinds};
 
 /// [`UserProfileCache`] implementation that always calls the underlying [`CanopyApi`].
 pub struct PassthroughUserCache {
@@ -119,9 +117,9 @@ mod tests {
 
         let mut api = MockCanopyApi::new();
 
-        api.expect_get_user().times(2).returning(move |_| {
-            Ok(ok_response(make_response_user(alice_id, "Alice")))
-        });
+        api.expect_get_user()
+            .times(2)
+            .returning(move |_| Ok(ok_response(make_response_user(alice_id, "Alice"))));
 
         api.expect_batch_users().times(2).returning(move |_| {
             Ok(ok_response(api_types::UserListResponse {

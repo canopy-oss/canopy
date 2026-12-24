@@ -13,6 +13,16 @@ import {
   type ChildPageWire,
   type ChildQueryRequest,
   type CompositeKeyWire,
+  type CreateLiveObjectRequest,
+  type GetOrCreateLiveObjectRequest,
+  type LiveObjectCursorWire,
+  type LiveObjectPageWire,
+  type LiveObjectQueryRequest,
+  type LiveObjectRecordWire,
+  type LiveObjectRefWire,
+  type LiveObjectSnapshotWire,
+  type LiveOp,
+  type MutateLiveObjectResponse,
   type NewAgentSessionRequest,
   type NewPluginInstanceRequest,
   type ObjectCursorWire,
@@ -42,6 +52,16 @@ export {
   type ChildPageWire as ChildPage,
   type ChildQueryRequest as ChildQuery,
   type CompositeKeyWire as CompositeKey,
+  type CreateLiveObjectRequest,
+  type GetOrCreateLiveObjectRequest,
+  type LiveObjectCursorWire as LiveObjectCursor,
+  type LiveObjectPageWire as LiveObjectPage,
+  type LiveObjectQueryRequest as LiveObjectQuery,
+  type LiveObjectRecordWire as LiveObjectRecord,
+  type LiveObjectRefWire as LiveObjectRef,
+  type LiveObjectSnapshotWire as LiveObjectSnapshot,
+  type LiveOp as LiveOp,
+  type MutateLiveObjectResponse,
   type NewAgentSessionRequest as NewAgentSession,
   type NewPluginInstanceRequest,
   type ObjectCursorWire as ObjectCursor,
@@ -466,6 +486,15 @@ export interface CanopyRuntime {
   getUsers(ids: string[]): Promise<UserProfileWire[]>;
   listUsers(query?: UserQueryRequest): Promise<UserPageWire>;
   describePlugin(name: string, version: string): Promise<PluginManifestWire | null>;
+  createLiveObject(input: CreateLiveObjectRequest): Promise<LiveObjectRecordWire>;
+  getOrCreateLiveObject(input: GetOrCreateLiveObjectRequest): Promise<LiveObjectRecordWire>;
+  getLiveObject(ref: LiveObjectRefWire): Promise<LiveObjectRecordWire | null>;
+  listLiveObjects(query: LiveObjectQueryRequest): Promise<LiveObjectPageWire>;
+  deleteLiveObject(id: string): Promise<LiveObjectRecordWire | null>;
+  readLiveObject<T = unknown>(
+    id: string,
+  ): Promise<(Omit<LiveObjectSnapshotWire, "value"> & { value: T }) | null>;
+  mutateLiveObject(id: string, ops: LiveOp[]): Promise<MutateLiveObjectResponse>;
 }
 
 export interface RpcContext<Config = Record<string, unknown>> {

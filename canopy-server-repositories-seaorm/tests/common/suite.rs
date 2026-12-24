@@ -2794,3 +2794,294 @@ pub async fn tasks_queue_fifo_leasing_and_cleanup(db: &Db) {
             .is_none()
     );
 }
+
+pub async fn live_objects_contract(db: &Db) {
+    use std::num::NonZeroU16;
+
+    use canopy_server_repositories::live_object::{
+        LiveObjectKind, LiveObjectName, LiveObjectQuery, LiveObjectRepository,
+        LiveObjectRepositoryError, NewLiveObject, NewNamedLiveObject,
+    };
+    use canopy_server_repositories_seaorm::SeaOrmLiveObjectRepository;
+
+    let tenants = SeaOrmTenantRepository::new(db.clone());
+    let users = SeaOrmUserRepository::new(db.clone());
+    let plugins = SeaOrmPluginRepository::new(db.clone());
+    let repo =
+        SeaOrmLiveObjectRepository::new(db.clone()).with_max_page_size(NonZeroU16::new(2).unwrap());
+
+    let slug = format!("live-{}", Uuid::new_v4().simple());
+
+    let tenant = tenants
+        .create(NewTenant {
+            slug: slug.parse().unwrap(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    let alice = users
+        .create(tenant.id, human_user("alice-live@example.com"))
+        .await
+        .unwrap();
+
+    let bob = users
+        .create(tenant.id, human_user("bob-live@example.com"))
+        .await
+        .unwrap();
+
+    let identity =
+        PluginIdentity::new("canopy/document".parse().unwrap(), "1.0.0".parse().unwrap());
+
+    let instance = plugins
+        .create_instance(
+            tenant.id,
+            alice.id,
+            NewPluginInstance {
+                plugin: identity,
+                parent: None,
+                config: Default::default(),
+                metadata: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let name = LiveObjectName::new("main").unwrap();
+
+    let (first, created_first) = repo
+        .get_or_create(
+            tenant.id,
+            alice.id,
+            NewNamedLiveObject {
+                plugin_instance_id: instance.id,
+                name: name.clone(),
+                kind: LiveObjectKind::new("doc.v1").unwrap(),
+                initial_bytes: Some(vec![1, 2, 3]),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(created_first);
+    assert_eq!(first.name.as_ref(), Some(&name));
+    assert_eq!(first.latest_seq, 1);
+    assert_eq!(first.byte_size, 3);
+
+    let (second, created_second) = repo
+        .get_or_create(
+            tenant.id,
+            alice.id,
+            NewNamedLiveObject {
+                plugin_instance_id: instance.id,
+                name: name.clone(),
+                kind: LiveObjectKind::new("doc.v1").unwrap(),
+                initial_bytes: Some(vec![9, 9, 9]),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(!created_second);
+    assert_eq!(second.id, first.id);
+
+    let fetched = repo
+        .get_by_name(tenant.id, instance.id, &name)
+        .await
+        .unwrap();
+
+    assert_eq!(fetched.as_ref().map(|r| r.id), Some(first.id));
+
+    let conflict = repo
+        .create(
+            tenant.id,
+            alice.id,
+            NewLiveObject {
+                plugin_instance_id: instance.id,
+                name: Some(name.clone()),
+                kind: LiveObjectKind::new("doc.v1").unwrap(),
+                initial_bytes: None,
+            },
+        )
+        .await;
+
+    assert!(matches!(
+        conflict,
+        Err(LiveObjectRepositoryError::NameConflict)
+    ));
+
+    let unnamed_a = repo
+        .create(
+            tenant.id,
+            alice.id,
+            NewLiveObject {
+                plugin_instance_id: instance.id,
+                name: None,
+                kind: LiveObjectKind::new("whiteboard.v1").unwrap(),
+                initial_bytes: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let unnamed_b = repo
+        .create(
+            tenant.id,
+            alice.id,
+            NewLiveObject {
+                plugin_instance_id: instance.id,
+                name: None,
+                kind: LiveObjectKind::new("whiteboard.v1").unwrap(),
+                initial_bytes: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_ne!(unnamed_a.id, unnamed_b.id);
+    assert!(unnamed_a.name.is_none());
+
+    // Oversized limit is rejected with InvalidRequest.
+    let oversized = repo
+        .list(
+            tenant.id,
+            instance.id,
+            LiveObjectQuery {
+                kind: None,
+                after: None,
+                limit: NonZeroU16::new(3).unwrap(),
+            },
+        )
+        .await;
+
+    assert!(matches!(
+        oversized,
+        Err(LiveObjectRepositoryError::InvalidRequest(_))
+    ));
+
+    // Pagination.
+    let page1 = repo
+        .list(
+            tenant.id,
+            instance.id,
+            LiveObjectQuery {
+                kind: None,
+                after: None,
+                limit: NonZeroU16::new(2).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(page1.objects.len(), 2);
+    assert!(page1.next.is_some());
+    assert_eq!(page1.objects[0].id, first.id);
+
+    let page2 = repo
+        .list(
+            tenant.id,
+            instance.id,
+            LiveObjectQuery {
+                kind: None,
+                after: page1.next,
+                limit: NonZeroU16::new(2).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(page2.objects.len(), 1);
+    assert!(page2.next.is_none());
+
+    // Filtering by kind.
+    let filtered = repo
+        .list(
+            tenant.id,
+            instance.id,
+            LiveObjectQuery {
+                kind: Some(LiveObjectKind::new("doc.v1").unwrap()),
+                after: None,
+                limit: NonZeroU16::new(2).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(filtered.objects.len(), 1);
+    assert_eq!(filtered.objects[0].id, first.id);
+
+    // Updates, load_updates_after, and compaction.
+    let u2 = repo
+        .append_update(tenant.id, first.id, alice.id, vec![4, 5])
+        .await
+        .unwrap();
+
+    let u3 = repo
+        .append_update(tenant.id, first.id, bob.id, vec![6, 7, 8, 9])
+        .await
+        .unwrap();
+
+    assert_eq!(u2.seq, 2);
+    assert_eq!(u3.seq, 3);
+
+    let tail = repo
+        .load_updates_after(tenant.id, first.id, 1)
+        .await
+        .unwrap();
+
+    assert_eq!(tail.len(), 2);
+    assert_eq!(tail[0].seq, 2);
+    assert_eq!(tail[1].seq, 3);
+
+    let state = repo.load_state(tenant.id, first.id).await.unwrap().unwrap();
+    assert!(state.snapshot.is_none());
+    assert_eq!(state.updates.len(), 3);
+    assert_eq!(state.record.latest_seq, 3);
+
+    // Compaction beyond latest_seq fails.
+    let bad_compact = repo.compact(tenant.id, first.id, 99, vec![10, 20]).await;
+
+    assert!(matches!(
+        bad_compact,
+        Err(LiveObjectRepositoryError::InvalidRequest(_))
+    ));
+
+    let compacted_size = repo
+        .compact(tenant.id, first.id, 2, vec![10, 20, 30, 40])
+        .await
+        .unwrap();
+
+    assert_eq!(compacted_size, Some(8));
+
+    // Re-compacting at an equal or lower seq is a no-op returning None.
+    let noop_compact = repo
+        .compact(tenant.id, first.id, 2, vec![1, 2])
+        .await
+        .unwrap();
+
+    assert_eq!(noop_compact, None);
+
+    let compacted = repo.load_state(tenant.id, first.id).await.unwrap().unwrap();
+    assert_eq!(compacted.record.snapshot_seq, 2);
+    assert_eq!(compacted.record.byte_size, 8);
+    assert_eq!(
+        compacted.snapshot.unwrap().snapshot_bytes,
+        vec![10, 20, 30, 40]
+    );
+    assert_eq!(compacted.updates.len(), 1);
+    assert_eq!(compacted.updates[0].seq, 3);
+
+    // Explicit delete returns the deleted record and removes it.
+    let deleted = repo.delete(tenant.id, unnamed_b.id).await.unwrap();
+    assert_eq!(deleted.map(|r| r.id), Some(unnamed_b.id));
+    assert!(repo.get(tenant.id, unnamed_b.id).await.unwrap().is_none());
+
+    // Deleting the plugin instance cascades to remaining LiveObjects.
+    plugins
+        .delete_instance(tenant.id, instance.id)
+        .await
+        .unwrap();
+
+    assert!(repo.get(tenant.id, first.id).await.unwrap().is_none());
+    assert!(repo.get(tenant.id, unnamed_a.id).await.unwrap().is_none());
+}

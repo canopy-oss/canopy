@@ -1,13 +1,15 @@
 use std::{num::NonZeroU16, sync::Arc};
 
 use async_trait::async_trait;
+use canopy_live_crdt::LiveOp;
 use canopy_plugin_cache::PluginIdentity;
 use canopy_protocol::{
-    AcpSessionId, JsonObject, PluginApiManifest,
+    AcpSessionId, JsonObject, LiveObjectId, LiveObjectKind, LiveObjectName, PluginApiManifest,
     rpc::{PluginStatus, RpcRequest},
 };
 use canopy_server_repositories::{
     idempotency::{IdempotencyRepository, IdempotencyResponse, IdempotencyScope},
+    live_object::{LiveObjectPage, LiveObjectQuery, LiveObjectRecord},
     plugin::{
         AccessScope, ChildPage, ChildQuery, CompositeKey, NewPluginInstance, Object, ObjectPage,
         PluginInstance, PluginPolicy, PluginRepository, PluginRepositoryError,
@@ -26,12 +28,17 @@ use crate::{
         ExecutedWork, IdempotencyConfig, IdempotentExecutionError, IdempotentOutcome,
         IdempotentRequest, WorkError,
     },
+    live::{DEFAULT_MAX_DOCUMENT_BYTES, DEFAULT_MAX_UPDATE_BYTES, LiveObjectEffectTask},
     tasks::into_new_task,
 };
 
 pub use crate::user::UserProfile;
 pub use canopy_server_repositories::{
     idempotency::InvalidIdempotencyKey,
+    live_object::{
+        LiveObjectCursor, LiveObjectPage as PluginLiveObjectPage,
+        LiveObjectQuery as PluginLiveObjectQuery, LiveObjectRecord as PluginLiveObjectRecord,
+    },
     plugin::{PluginDescription, PluginInstanceId},
     users::{UserCursor as InstanceUserCursor, UserKind, UserRole, UserStatus},
 };
@@ -90,6 +97,8 @@ impl<T> PluginData<T> {
 #[serde(default, deny_unknown_fields)]
 pub struct PluginServiceConfig {
     pub max_payload_bytes: usize,
+    pub max_live_update_bytes: usize,
+    pub max_live_document_bytes: usize,
     pub idempotency: IdempotencyConfig,
 }
 
@@ -98,6 +107,22 @@ impl PluginServiceConfig {
     pub fn with_max_payload_bytes(self, max_payload_bytes: usize) -> Self {
         Self {
             max_payload_bytes,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_max_live_update_bytes(self, max_live_update_bytes: usize) -> Self {
+        Self {
+            max_live_update_bytes,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_max_live_document_bytes(self, max_live_document_bytes: usize) -> Self {
+        Self {
+            max_live_document_bytes,
             ..self
         }
     }
@@ -115,6 +140,8 @@ impl Default for PluginServiceConfig {
     fn default() -> Self {
         Self {
             max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            max_live_update_bytes: DEFAULT_MAX_UPDATE_BYTES,
+            max_live_document_bytes: DEFAULT_MAX_DOCUMENT_BYTES,
             idempotency: IdempotencyConfig::default(),
         }
     }
@@ -184,6 +211,37 @@ pub(super) fn membership_filter_for_policy(
     }
 }
 
+/// Parameters for creating a LiveObject from a server plugin.
+#[derive(Debug, Clone)]
+pub struct NewLiveObjectInput {
+    pub name: Option<LiveObjectName>,
+    pub kind: LiveObjectKind,
+    pub initial: Vec<LiveOp>,
+}
+
+/// Parameters for fetching or creating a named LiveObject from a server plugin.
+#[derive(Debug, Clone)]
+pub struct NewNamedLiveObjectInput {
+    pub name: LiveObjectName,
+    pub kind: LiveObjectKind,
+    pub initial: Vec<LiveOp>,
+}
+
+/// Materialized JSON snapshot returned to a server plugin by `readLiveObject`.
+#[derive(Debug, Clone)]
+pub struct LiveObjectReadResult {
+    pub id: LiveObjectId,
+    pub seq: u64,
+    pub value: serde_json::Value,
+}
+
+/// Result returned to a server plugin by `mutateLiveObject`.
+#[derive(Debug, Clone)]
+pub struct LiveObjectMutateResult {
+    pub seq: u64,
+    pub created_tree_nodes: std::collections::HashMap<String, String>,
+}
+
 /// Host runtime capabilities exposed to an executing plugin within its scoped transaction.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 #[async_trait]
@@ -248,6 +306,47 @@ pub trait CanopyPluginRuntime: Send + Sync {
         &self,
         identity: PluginIdentity,
     ) -> Result<Option<PluginApiManifest>, PluginRuntimeError>;
+
+    async fn create_live_object(
+        &self,
+        input: NewLiveObjectInput,
+    ) -> Result<LiveObjectRecord, PluginRuntimeError>;
+
+    async fn get_or_create_live_object(
+        &self,
+        input: NewNamedLiveObjectInput,
+    ) -> Result<LiveObjectRecord, PluginRuntimeError>;
+
+    async fn get_live_object(
+        &self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectRecord>, PluginRuntimeError>;
+
+    async fn get_live_object_by_name(
+        &self,
+        name: LiveObjectName,
+    ) -> Result<Option<LiveObjectRecord>, PluginRuntimeError>;
+
+    async fn list_live_objects(
+        &self,
+        query: LiveObjectQuery,
+    ) -> Result<LiveObjectPage, PluginRuntimeError>;
+
+    async fn delete_live_object(
+        &self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectRecord>, PluginRuntimeError>;
+
+    async fn read_live_object(
+        &self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectReadResult>, PluginRuntimeError>;
+
+    async fn mutate_live_object(
+        &self,
+        id: LiveObjectId,
+        ops: Vec<LiveOp>,
+    ) -> Result<LiveObjectMutateResult, PluginRuntimeError>;
 }
 
 /// Errors returned by a [`PluginExecutor`] implementation.
@@ -626,13 +725,15 @@ impl PluginService {
             transaction,
             self.describer.clone(),
             self.config.max_payload_bytes,
+            self.config.max_live_update_bytes,
+            self.config.max_live_document_bytes,
         ));
 
         let runtime_port: Arc<dyn CanopyPluginRuntime> = runtime.clone();
 
         let outcome = self.executor.invoke(invocation, runtime_port).await;
 
-        let (mut transaction, pending_sessions) = Arc::into_inner(runtime)
+        let (mut transaction, pending_sessions, pending_live_effects) = Arc::into_inner(runtime)
             .ok_or_else(|| {
                 PluginServiceError::InternalEngineError(anyhow::anyhow!(
                     "plugin runtime still referenced after invocation completed"
@@ -666,7 +767,10 @@ impl PluginService {
                 };
 
                 let now = Utc::now();
-                let mut tasks = Vec::with_capacity(pending_sessions.len() + emitted_events.len());
+
+                let mut tasks = Vec::with_capacity(
+                    pending_sessions.len() + emitted_events.len() + pending_live_effects.len(),
+                );
 
                 for pending in pending_sessions {
                     let task = AcpStartSessionTask {
@@ -698,6 +802,36 @@ impl PluginService {
                         name: emitted.name,
                         payload: emitted.payload,
                         access,
+                    };
+
+                    match into_new_task(tenant_id, &task, now) {
+                        Ok(new_task) => tasks.push(new_task),
+                        Err(error) => {
+                            rollback_plugin_transaction(transaction).await;
+
+                            return Err(PluginServiceError::InternalEngineError(error.into()));
+                        }
+                    }
+                }
+
+                for effect in pending_live_effects {
+                    let task = match effect {
+                        runtime::PendingLiveEffect::Update {
+                            object_id,
+                            seq,
+                            update_bytes,
+                        } => LiveObjectEffectTask::Update {
+                            live_object_id: object_id,
+                            seq,
+                            author_id: user_id,
+                            update_bytes,
+                        },
+                        runtime::PendingLiveEffect::Control { object_id, event } => {
+                            LiveObjectEffectTask::Control {
+                                live_object_id: object_id,
+                                event,
+                            }
+                        }
                     };
 
                     match into_new_task(tenant_id, &task, now) {

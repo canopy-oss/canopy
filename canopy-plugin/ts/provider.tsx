@@ -16,11 +16,22 @@ import {
   type GetUsersResponse,
   type HostLinkStatePayload,
   type HostLinkStateWire,
+  type LiveDiffEventPayload,
+  type LivePresenceEventPayload,
+  type LiveStateEventPayload,
   type PluginEventPayload,
   type UserPageWire,
   type UserProfileWire,
   type UserQueryRequest,
 } from "./generated";
+import type { LiveSchema, LiveSchemaDef } from "./live";
+import {
+  createLiveObjectHook,
+  type LiveHandleSubscription,
+  type LiveObjectHandle,
+  type RegisterLiveHandle,
+  type UseLiveObjectOptions,
+} from "./use-live-object";
 
 /** Maps every public method on a `CanopyPlugin` subclass to an async RPC call. */
 export type ServiceClient<S> = {
@@ -68,6 +79,11 @@ export interface CanopyHook<S> {
   useUsers(
     ids: Accessor<readonly string[]> | readonly string[],
   ): Accessor<Record<string, UserProfileWire>>;
+  useLiveObject<S extends LiveSchemaDef, P = Record<string, unknown>>(
+    schema: LiveSchema<S>,
+    objectId: Accessor<string | null | undefined> | string | null | undefined,
+    options?: UseLiveObjectOptions<P>,
+  ): LiveObjectHandle<S, P>;
   setRailHidden(hidden: boolean): Promise<void>;
 }
 
@@ -78,6 +94,7 @@ interface CanopyContextValue {
   readonly tenant: Accessor<TenantSummary | null>;
   call(fn: string, args: unknown[]): Promise<unknown>;
   subscribe(handler: (event: PluginEventPayload) => void): () => void;
+  registerLiveHandle: RegisterLiveHandle;
   getUsers(ids: readonly string[]): Promise<Record<string, UserProfileWire>>;
   listUsers(query?: UserQueryRequest): Promise<UserPageWire>;
   setRailHidden(hidden: boolean): Promise<void>;
@@ -149,6 +166,7 @@ export function CanopyProvider(props: CanopyProviderProps): JSX.Element {
       : null,
   );
   const listeners = new Set<(event: PluginEventPayload) => void>();
+  const liveHandles = new Map<string, LiveHandleSubscription>();
 
   const getUsers = async (ids: readonly string[]): Promise<Record<string, UserProfileWire>> => {
     const unique = Array.from(new Set(ids.filter((id) => id.length > 0)));
@@ -211,12 +229,53 @@ export function CanopyProvider(props: CanopyProviderProps): JSX.Element {
     }
   });
 
+  const unsubLiveDiff = host.on(HOST_CHANNELS.liveDiff, (incoming: unknown) => {
+    if (!incoming || typeof incoming !== "object") {
+      return;
+    }
+
+    const payload = incoming as LiveDiffEventPayload;
+    liveHandles.get(payload.handleId)?.onDiff(payload);
+  });
+
+  const unsubLivePresence = host.on(HOST_CHANNELS.livePresenceEvent, (incoming: unknown) => {
+    if (!incoming || typeof incoming !== "object") {
+      return;
+    }
+
+    const payload = incoming as LivePresenceEventPayload;
+    liveHandles.get(payload.handleId)?.onPresence(payload);
+  });
+
+  const unsubLiveState = host.on(HOST_CHANNELS.liveState, (incoming: unknown) => {
+    if (!incoming || typeof incoming !== "object") {
+      return;
+    }
+
+    const payload = incoming as LiveStateEventPayload;
+    liveHandles.get(payload.handleId)?.onState(payload);
+  });
+
   cleanup(() => {
     unsubTheme();
     unsubLink();
     unsubEvents();
+    unsubLiveDiff();
+    unsubLivePresence();
+    unsubLiveState();
     listeners.clear();
+    liveHandles.clear();
   });
+
+  const registerLiveHandle: RegisterLiveHandle = (handleId, callbacks) => {
+    liveHandles.set(handleId, callbacks);
+
+    return () => {
+      if (liveHandles.get(handleId) === callbacks) {
+        liveHandles.delete(handleId);
+      }
+    };
+  };
 
   const value: CanopyContextValue = {
     linkState,
@@ -235,6 +294,7 @@ export function CanopyProvider(props: CanopyProviderProps): JSX.Element {
         listeners.delete(handler);
       };
     },
+    registerLiveHandle,
     getUsers,
     listUsers,
     setRailHidden,
@@ -336,6 +396,14 @@ export function useCanopy<S = unknown>(): CanopyHook<S> {
     return resolved;
   };
 
+  const useLiveObject = <S extends LiveSchemaDef, P = Record<string, unknown>>(
+    schema: LiveSchema<S>,
+    objectId: Accessor<string | null | undefined> | string | null | undefined,
+    options?: UseLiveObjectOptions<P>,
+  ): LiveObjectHandle<S, P> => {
+    return createLiveObjectHook(ctx.registerLiveHandle, schema, objectId, options);
+  };
+
   return {
     rpc,
     linkState: ctx.linkState,
@@ -347,6 +415,22 @@ export function useCanopy<S = unknown>(): CanopyHook<S> {
     listUsers: ctx.listUsers,
     useUser,
     useUsers,
+    useLiveObject,
     setRailHidden: ctx.setRailHidden,
   };
+}
+
+/** Opens a reactive LiveObject handle from inside `<CanopyProvider>`. */
+export function useLiveObject<S extends LiveSchemaDef, P = Record<string, unknown>>(
+  schema: LiveSchema<S>,
+  objectId: Accessor<string | null | undefined> | string | null | undefined,
+  options?: UseLiveObjectOptions<P>,
+): LiveObjectHandle<S, P> {
+  const ctx = CanopyContext();
+
+  if (!ctx) {
+    throw new Error("useLiveObject() must be called inside <CanopyProvider>");
+  }
+
+  return createLiveObjectHook(ctx.registerLiveHandle, schema, objectId, options);
 }

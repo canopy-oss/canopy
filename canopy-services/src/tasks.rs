@@ -24,6 +24,7 @@ use crate::{
         tasks::{SweepOAuthStorage, SweepPendingLogins, SweepPendingOAuth, SweepSessions},
     },
     idempotency::tasks::SweepIdempotencyKeys,
+    live::{CompactLiveObjectHandler, LiveObjectEffectHandler, LiveObjectService},
     rpc::tasks::PluginEventHandler,
 };
 
@@ -94,6 +95,7 @@ pub trait TaskRegistry: Sized {
 pub struct CanopyTasks<O: Storage + Send + Sync + 'static> {
     pub tasks: Arc<dyn TaskRepository>,
     pub idempotency: Arc<dyn IdempotencyRepository>,
+    pub live: Arc<LiveObjectService>,
     pub events: Arc<dyn EventBus>,
     pub acp: Arc<AcpService>,
     pub sessions: Arc<SessionService>,
@@ -118,7 +120,9 @@ pub fn register_canopy_tasks<R: TaskRegistry, O: Storage + Send + Sync + 'static
             deps.wakeup,
         ))
         .register_task(AcpStartSessionHandler::new(Arc::clone(&deps.acp)))
-        .register_task(AcpPromptHandler::new(deps.acp));
+        .register_task(AcpPromptHandler::new(deps.acp))
+        .register_task(LiveObjectEffectHandler::new(Arc::clone(&deps.live)))
+        .register_task(CompactLiveObjectHandler::new(deps.live));
 
     if deps.sweep_expired {
         registry = registry

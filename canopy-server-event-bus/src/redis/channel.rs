@@ -29,6 +29,12 @@ impl RedisBusChannel {
     }
 }
 
+impl From<RedisBusChannel> for String {
+    fn from(channel: RedisBusChannel) -> Self {
+        channel.0
+    }
+}
+
 impl AsRef<str> for RedisBusChannel {
     fn as_ref(&self) -> &str {
         &self.0

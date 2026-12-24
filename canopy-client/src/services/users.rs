@@ -64,7 +64,10 @@ impl UserService {
         self.cache.current_user().await
     }
 
-    pub async fn get_user(&self, id: UserId) -> Result<Option<api_types::UserProfile>, ClientError> {
+    pub async fn get_user(
+        &self,
+        id: UserId,
+    ) -> Result<Option<api_types::UserProfile>, ClientError> {
         self.cache.get_user(id).await
     }
 

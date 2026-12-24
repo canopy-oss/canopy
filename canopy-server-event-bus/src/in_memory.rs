@@ -1,29 +1,28 @@
-//! In-process event bus implementation.
+//! In-process [`EventBus`] and [`LiveObjectBus`] adapters.
 
-use std::{
-    collections::HashMap,
-    pin::Pin,
-    sync::{Arc, Mutex},
-    task::{Context, Poll},
-};
+mod bus;
+
+use std::num::NonZeroUsize;
 
 use async_trait::async_trait;
 use canopy_protocol::TenantId;
-use futures::Stream;
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
 
-use crate::{EventBus, EventBusError, EventBusMessage, EventSource, EventStream, EventStreamError};
+use crate::{
+    EventBus, EventBusError, EventBusMessage, EventSource, EventStream, LiveObjectBus,
+    LiveObjectBusError, LiveObjectBusMessage, LiveObjectChannel, LiveObjectStream,
+};
 
-/// Events buffered per channel before lagging subscribers receive [`EventStreamError::TransportFailure`].
-const DEFAULT_CHANNEL_CAPACITY: usize = 256;
+use bus::LocalBus;
 
-/// Configuration for [`LocalEventBus`].
+/// Default local buffer capacity per subscribed channel.
+pub const DEFAULT_CHANNEL_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
+
+/// Configuration for [`LocalEventBus`] and [`LocalLiveObjectBus`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InMemoryEventBusConfig {
-    pub channel_capacity: usize,
+    pub channel_capacity: NonZeroUsize,
 }
 
 impl Default for InMemoryEventBusConfig {
@@ -34,73 +33,29 @@ impl Default for InMemoryEventBusConfig {
     }
 }
 
-type ChannelKey = (TenantId, EventSource);
-type ChannelMap = Arc<Mutex<HashMap<ChannelKey, broadcast::Sender<EventBusMessage>>>>;
-
 /// In-process [`EventBus`] backed by per-`(TenantId, EventSource)` broadcast channels.
+#[derive(Clone)]
 pub struct LocalEventBus {
-    channels: ChannelMap,
-    config: InMemoryEventBusConfig,
+    bus: LocalBus<(TenantId, EventSource), EventBusMessage>,
 }
 
 impl LocalEventBus {
+    /// Creates a [`LocalEventBus`] with the configured per-channel buffer capacity.
     pub fn new(config: InMemoryEventBusConfig) -> Self {
         Self {
-            channels: Arc::new(Mutex::new(HashMap::new())),
-            config,
+            bus: LocalBus::new(config.channel_capacity),
         }
     }
 
     #[cfg(test)]
     fn channel_count(&self) -> usize {
-        self.channels
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .len()
+        self.bus.channel_count()
     }
 }
 
 impl Default for LocalEventBus {
     fn default() -> Self {
         Self::new(InMemoryEventBusConfig::default())
-    }
-}
-
-struct LocalEventStream {
-    stream: Option<BroadcastStream<EventBusMessage>>,
-    channels: ChannelMap,
-    key: ChannelKey,
-}
-
-impl Stream for LocalEventStream {
-    type Item = Result<EventBusMessage, EventStreamError>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let Some(stream) = self.stream.as_mut() else {
-            return Poll::Ready(None);
-        };
-
-        Pin::new(stream)
-            .poll_next(cx)
-            .map(|item| item.map(|result| result.map_err(Into::into)))
-    }
-}
-
-impl Drop for LocalEventStream {
-    fn drop(&mut self) {
-        self.stream.take();
-
-        let mut channels = self
-            .channels
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-
-        if channels
-            .get(&self.key)
-            .is_some_and(|sender| sender.receiver_count() == 0)
-        {
-            channels.remove(&self.key);
-        }
     }
 }
 
@@ -113,18 +68,7 @@ impl EventBus for LocalEventBus {
     ) -> Result<(), EventBusError> {
         let key = (tenant_id, event.event.source);
 
-        let sender = {
-            let channels = self
-                .channels
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-
-            channels.get(&key).cloned()
-        };
-
-        if let Some(sender) = sender {
-            let _ = sender.send(event);
-        }
+        self.bus.publish(&key, event);
 
         Ok(())
     }
@@ -134,36 +78,73 @@ impl EventBus for LocalEventBus {
         tenant_id: TenantId,
         source: EventSource,
     ) -> Result<EventStream, EventBusError> {
-        let key = (tenant_id, source);
+        Ok(Box::pin(self.bus.subscribe((tenant_id, source), false)))
+    }
+}
 
-        let receiver = {
-            let mut channels = self
-                .channels
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+/// In-process [`LiveObjectBus`] backed by per-`(TenantId, LiveObjectChannel)` broadcast channels.
+#[derive(Clone)]
+pub struct LocalLiveObjectBus {
+    bus: LocalBus<(TenantId, LiveObjectChannel), LiveObjectBusMessage>,
+}
 
-            channels
-                .entry(key)
-                .or_insert_with(|| broadcast::channel(self.config.channel_capacity).0)
-                .subscribe()
-        };
+impl LocalLiveObjectBus {
+    /// Creates a [`LocalLiveObjectBus`] with the configured per-channel buffer capacity.
+    pub fn new(config: InMemoryEventBusConfig) -> Self {
+        Self {
+            bus: LocalBus::new(config.channel_capacity),
+        }
+    }
 
-        Ok(Box::pin(LocalEventStream {
-            stream: Some(BroadcastStream::new(receiver)),
-            channels: self.channels.clone(),
-            key,
-        }))
+    #[cfg(test)]
+    fn channel_count(&self) -> usize {
+        self.bus.channel_count()
+    }
+}
+
+impl Default for LocalLiveObjectBus {
+    fn default() -> Self {
+        Self::new(InMemoryEventBusConfig::default())
+    }
+}
+
+#[async_trait]
+impl LiveObjectBus for LocalLiveObjectBus {
+    async fn publish(
+        &self,
+        tenant_id: TenantId,
+        channel: LiveObjectChannel,
+        message: LiveObjectBusMessage,
+    ) -> Result<(), LiveObjectBusError> {
+        let key = (tenant_id, channel);
+
+        self.bus.publish(&key, message);
+
+        Ok(())
+    }
+
+    async fn subscribe(
+        &self,
+        tenant_id: TenantId,
+        channel: LiveObjectChannel,
+    ) -> Result<LiveObjectStream, LiveObjectBusError> {
+        let ignore_lagged = matches!(channel, LiveObjectChannel::Presence(_));
+
+        Ok(Box::pin(
+            self.bus.subscribe((tenant_id, channel), ignore_lagged),
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use canopy_protocol::PluginInstanceId;
+    use canopy_protocol::{LiveObjectId, PluginInstanceId, UserId};
     use futures::StreamExt;
     use serde_json::json;
     use uuid::Uuid;
 
     use super::*;
+    use crate::EventStreamError;
 
     fn tenant_id() -> TenantId {
         TenantId::from(Uuid::from_u128(1))
@@ -184,6 +165,23 @@ mod tests {
             },
             access: crate::PluginPolicy::Public,
         }
+    }
+
+    fn small_config() -> InMemoryEventBusConfig {
+        InMemoryEventBusConfig {
+            channel_capacity: NonZeroUsize::new(2).unwrap(),
+        }
+    }
+
+    #[test]
+    fn config_rejects_zero_capacity_and_defaults_to_default_capacity() {
+        let default: InMemoryEventBusConfig = serde_json::from_str("{}").unwrap();
+
+        assert_eq!(default.channel_capacity, DEFAULT_CHANNEL_CAPACITY);
+
+        assert!(
+            serde_json::from_str::<InMemoryEventBusConfig>(r#"{"channel_capacity":0}"#).is_err()
+        );
     }
 
     #[tokio::test]
@@ -214,9 +212,7 @@ mod tests {
 
     #[tokio::test]
     async fn lagging_subscriber_reports_lagged_error() {
-        let bus = LocalEventBus::new(InMemoryEventBusConfig {
-            channel_capacity: 2,
-        });
+        let bus = LocalEventBus::new(small_config());
 
         let mut stream = bus.subscribe(tenant_id(), source()).await.unwrap();
 
@@ -228,5 +224,113 @@ mod tests {
             stream.next().await,
             Some(Err(EventStreamError::TransportFailure(_)))
         ));
+    }
+
+    #[tokio::test]
+    async fn live_object_presence_skips_lagged_bursts_without_closing() {
+        let bus = LocalLiveObjectBus::new(small_config());
+        let object_id = LiveObjectId::from(Uuid::from_u128(7));
+        let channel = LiveObjectChannel::Presence(object_id);
+
+        let mut stream = bus.subscribe(tenant_id(), channel).await.unwrap();
+
+        for i in 0..5u8 {
+            bus.publish(
+                tenant_id(),
+                channel,
+                LiveObjectBusMessage::Presence {
+                    origin_node_id: Uuid::from_u128(1),
+                    origin_conn_id: 1,
+                    user_id: UserId::from(Uuid::from_u128(2)),
+                    client_id: 3,
+                    payload: vec![i],
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        let next = stream.next().await.unwrap().unwrap();
+
+        assert!(matches!(
+            next,
+            LiveObjectBusMessage::Presence { payload, .. } if payload == vec![3]
+        ));
+
+        drop(stream);
+
+        assert_eq!(bus.channel_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn live_object_ops_and_control_report_lag_and_isolate_tenants() {
+        let bus = LocalLiveObjectBus::new(small_config());
+        let object_id = LiveObjectId::from(Uuid::from_u128(9));
+        let ops_channel = LiveObjectChannel::Ops(object_id);
+        let control_channel = LiveObjectChannel::Control(object_id);
+        let other_tenant = TenantId::from(Uuid::from_u128(2));
+
+        let mut ops_stream = bus.subscribe(tenant_id(), ops_channel).await.unwrap();
+        let mut control_stream = bus.subscribe(tenant_id(), control_channel).await.unwrap();
+        let mut other_stream = bus.subscribe(other_tenant, ops_channel).await.unwrap();
+
+        for seq in 1..=4u64 {
+            bus.publish(
+                tenant_id(),
+                ops_channel,
+                LiveObjectBusMessage::Update {
+                    origin_node_id: Uuid::from_u128(1),
+                    origin_conn_id: 1,
+                    seq,
+                    author_id: UserId::from(Uuid::from_u128(2)),
+                    payload: vec![seq as u8],
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        assert!(matches!(
+            ops_stream.next().await,
+            Some(Err(EventStreamError::TransportFailure(_)))
+        ));
+
+        for seq in 1..=4u64 {
+            bus.publish(
+                tenant_id(),
+                control_channel,
+                LiveObjectBusMessage::Control(crate::LiveObjectControlEvent::Compacted {
+                    snapshot_seq: seq,
+                    byte_size: seq * 16,
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        assert!(matches!(
+            control_stream.next().await,
+            Some(Err(EventStreamError::TransportFailure(_)))
+        ));
+
+        let expected = LiveObjectBusMessage::Update {
+            origin_node_id: Uuid::from_u128(3),
+            origin_conn_id: 2,
+            seq: 1,
+            author_id: UserId::from(Uuid::from_u128(4)),
+            payload: vec![0xaa, 0xbb],
+        };
+
+        bus.publish(other_tenant, ops_channel, expected.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(other_stream.next().await.unwrap().unwrap(), expected);
+
+        drop(ops_stream);
+        drop(control_stream);
+        drop(other_stream);
+
+        assert_eq!(bus.channel_count(), 0);
     }
 }

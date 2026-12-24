@@ -1,22 +1,33 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     io::Cursor,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
 };
 
 use async_trait::async_trait;
 use canopy_host_nsh::{ThemeAppearanceMode, ThemeId, ThemeRadius, ThemeSettings};
-use canopy_plugin::user::{UserKindWire, UserProfileWire, UserRoleWire, UserStatusWire};
+use canopy_live_crdt::LiveOp;
+use canopy_plugin::{
+    live::{LiveDiffEventPayload, LivePresenceEventPayload, LiveStateEventPayload},
+    user::{UserKindWire, UserProfileWire, UserRoleWire, UserStatusWire},
+};
 use canopy_plugin_cache::{PluginCache, PluginCacheError, PluginFilePath, PluginIdentity};
-use canopy_protocol::{AcpSessionId, JsonObject, PluginInstanceId, PluginPolicy, TenantId, UserId};
-use canopy_server_repositories::plugin::{
-    ChildCursor, ChildPage, ChildQuery, CollectionKey, CompositeKey, Direction, NewPluginInstance,
-    Object, ObjectCursor, ObjectPage, PluginInstance, Put, Query, RangeKey,
+use canopy_protocol::{
+    AcpSessionId, JsonObject, LiveObjectId, LiveObjectName, PluginInstanceId, PluginPolicy,
+    TenantId, UserId,
+};
+use canopy_server_repositories::{
+    live_object::{LiveObjectPage, LiveObjectQuery, LiveObjectRecord},
+    plugin::{
+        ChildCursor, ChildPage, ChildQuery, CollectionKey, CompositeKey, Direction,
+        NewPluginInstance, Object, ObjectCursor, ObjectPage, PluginInstance, Put, Query, RangeKey,
+    },
 };
 use canopy_services::{
     acp::NewAgentSession,
     rpc::{
         CanopyPluginRuntime, InstanceUserCursor, InstanceUserProfilePage, InstanceUserQuery,
+        LiveObjectMutateResult, LiveObjectReadResult, NewLiveObjectInput, NewNamedLiveObjectInput,
         PluginRuntimeError, UserKind, UserProfile, UserRole, UserStatus,
     },
 };
@@ -25,6 +36,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{io::AsyncRead, sync::broadcast};
 use uuid::Uuid;
+
+use super::live::SandboxLiveStore;
 
 const MAX_LOG_ENTRIES: usize = 200;
 
@@ -243,6 +256,18 @@ pub enum DevWsMessage {
     AgentSession {
         session: CapturedAgentSession,
     },
+    LiveDiff {
+        client_id: String,
+        payload: LiveDiffEventPayload,
+    },
+    LivePresence {
+        client_id: String,
+        payload: LivePresenceEventPayload,
+    },
+    LiveState {
+        client_id: String,
+        payload: LiveStateEventPayload,
+    },
 }
 
 /// Shared mutable state for a running `canopy plugin dev` session.
@@ -253,6 +278,7 @@ pub struct SandboxState {
     pub scenario: RwLock<SandboxScenario>,
     pub instances: RwLock<HashMap<PluginInstanceId, PluginInstance>>,
     pub objects: RwLock<HashMap<PluginInstanceId, BTreeMap<(String, Option<String>), Object>>>,
+    pub live: Mutex<SandboxLiveStore>,
     pub frontends: RwLock<HashMap<PluginIdentity, String>>,
     pub assets: RwLock<HashMap<PluginIdentity, HashMap<String, Vec<u8>>>>,
     pub surfaces: RwLock<HashMap<String, MountedSurface>>,
@@ -324,6 +350,7 @@ impl SandboxState {
             scenario: RwLock::new(initial_scenario),
             instances: RwLock::new(instances),
             objects: RwLock::new(HashMap::new()),
+            live: Mutex::new(SandboxLiveStore::default()),
             frontends: RwLock::new(frontends),
             assets: RwLock::new(all_assets),
             surfaces: RwLock::new(HashMap::new()),
@@ -375,7 +402,11 @@ impl SandboxState {
 
         self.personas.iter().find(|persona| {
             persona.handle == needle
-                || persona.profile.user_id.to_string().eq_ignore_ascii_case(&needle)
+                || persona
+                    .profile
+                    .user_id
+                    .to_string()
+                    .eq_ignore_ascii_case(&needle)
                 || persona
                     .profile
                     .display_name
@@ -552,6 +583,7 @@ impl SandboxState {
         }
 
         self.objects.write().expect("objects lock").clear();
+        self.live.lock().expect("live lock").clear();
         self.surfaces.write().expect("surfaces lock").clear();
         self.rpc_logs.write().expect("rpc logs lock").clear();
         self.event_logs.write().expect("event logs lock").clear();
@@ -823,9 +855,25 @@ impl CanopyPluginRuntime for SandboxPluginRuntime {
         }
 
         let removed = instances.remove(&id);
+        drop(instances);
 
         if removed.is_some() {
-            self.state.objects.write().expect("objects lock").remove(&id);
+            self.state
+                .objects
+                .write()
+                .expect("objects lock")
+                .remove(&id);
+
+            let live_messages = self
+                .state
+                .live
+                .lock()
+                .expect("live lock")
+                .delete_for_instance(id);
+
+            for message in live_messages {
+                let _ = self.state.ws_tx.send(message);
+            }
         }
 
         Ok(removed)
@@ -837,9 +885,9 @@ impl CanopyPluginRuntime for SandboxPluginRuntime {
     ) -> Result<PluginInstance, PluginRuntimeError> {
         let mut instances = self.state.instances.write().expect("instances lock");
 
-        let instance = instances
-            .get_mut(&self.instance_id)
-            .ok_or_else(|| PluginRuntimeError::InvalidArgument("plugin instance not found".into()))?;
+        let instance = instances.get_mut(&self.instance_id).ok_or_else(|| {
+            PluginRuntimeError::InvalidArgument("plugin instance not found".into())
+        })?;
 
         merge_json_object(&mut instance.metadata, patch);
         instance.updated_at = Utc::now();
@@ -858,7 +906,9 @@ impl CanopyPluginRuntime for SandboxPluginRuntime {
         let instance = instances
             .get_mut(&id)
             .filter(|inst| inst.parent == Some(self.instance_id))
-            .ok_or_else(|| PluginRuntimeError::InvalidArgument("child instance not found".into()))?;
+            .ok_or_else(|| {
+                PluginRuntimeError::InvalidArgument("child instance not found".into())
+            })?;
 
         merge_json_object(&mut instance.config, patch);
         instance.updated_at = Utc::now();
@@ -1010,6 +1060,95 @@ impl CanopyPluginRuntime for SandboxPluginRuntime {
             Err(_) => Ok(None),
         }
     }
+
+    async fn create_live_object(
+        &self,
+        input: NewLiveObjectInput,
+    ) -> Result<LiveObjectRecord, PluginRuntimeError> {
+        let mut live = self.state.live.lock().expect("live lock");
+
+        live.create(self.instance_id, self.actor_id, input)
+    }
+
+    async fn get_or_create_live_object(
+        &self,
+        input: NewNamedLiveObjectInput,
+    ) -> Result<LiveObjectRecord, PluginRuntimeError> {
+        let mut live = self.state.live.lock().expect("live lock");
+
+        live.get_or_create(self.instance_id, self.actor_id, input)
+    }
+
+    async fn get_live_object(
+        &self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectRecord>, PluginRuntimeError> {
+        let live = self.state.live.lock().expect("live lock");
+
+        Ok(live.get(self.instance_id, id))
+    }
+
+    async fn get_live_object_by_name(
+        &self,
+        name: LiveObjectName,
+    ) -> Result<Option<LiveObjectRecord>, PluginRuntimeError> {
+        let live = self.state.live.lock().expect("live lock");
+
+        Ok(live.get_by_name(self.instance_id, &name))
+    }
+
+    async fn list_live_objects(
+        &self,
+        query: LiveObjectQuery,
+    ) -> Result<LiveObjectPage, PluginRuntimeError> {
+        let live = self.state.live.lock().expect("live lock");
+
+        Ok(live.list(self.instance_id, query))
+    }
+
+    async fn delete_live_object(
+        &self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectRecord>, PluginRuntimeError> {
+        let (removed, messages) = {
+            let mut live = self.state.live.lock().expect("live lock");
+
+            live.delete(self.instance_id, id)
+        };
+
+        for message in messages {
+            let _ = self.state.ws_tx.send(message);
+        }
+
+        Ok(removed)
+    }
+
+    async fn read_live_object(
+        &self,
+        id: LiveObjectId,
+    ) -> Result<Option<LiveObjectReadResult>, PluginRuntimeError> {
+        let live = self.state.live.lock().expect("live lock");
+
+        Ok(live.read(self.instance_id, id))
+    }
+
+    async fn mutate_live_object(
+        &self,
+        id: LiveObjectId,
+        ops: Vec<LiveOp>,
+    ) -> Result<LiveObjectMutateResult, PluginRuntimeError> {
+        let (result, messages) = {
+            let mut live = self.state.live.lock().expect("live lock");
+
+            live.mutate_from_server(self.instance_id, self.actor_id, id, &ops)?
+        };
+
+        for message in messages {
+            let _ = self.state.ws_tx.send(message);
+        }
+
+        Ok(result)
+    }
 }
 
 pub fn user_profile_to_wire(user: &UserProfile) -> UserProfileWire {
@@ -1145,18 +1284,12 @@ mod tests {
 
         let alice = state.active_persona().profile.user_id;
         let cache = Arc::new(SandboxPluginCache::new());
-        let describer = Arc::new(
-            canopy_plugin_executor_quickjs::QuickJsPluginExecutor::new(
-                cache,
-                canopy_plugin_executor_quickjs::QuickJsExecutorConfig::default(),
-            ),
-        );
-        let runtime = SandboxPluginRuntime::new(
-            state.clone(),
-            state.root_instance_id,
-            alice,
-            describer,
-        );
+        let describer = Arc::new(canopy_plugin_executor_quickjs::QuickJsPluginExecutor::new(
+            cache,
+            canopy_plugin_executor_quickjs::QuickJsExecutorConfig::default(),
+        ));
+        let runtime =
+            SandboxPluginRuntime::new(state.clone(), state.root_instance_id, alice, describer);
 
         for (rk, label) in [("001", "first"), ("002", "second"), ("003", "third")] {
             runtime

@@ -1,7 +1,8 @@
 use canopy_server_repositories::{
     acp_session::AcpSessionRepositoryError, idempotency::IdempotencyRepositoryError,
-    plugin::PluginRepositoryError, task::TaskRepositoryError, tenant::TenantRepositoryError,
-    users::UserRepositoryError, webhook::WebhookRepositoryError,
+    live_object::LiveObjectRepositoryError, plugin::PluginRepositoryError,
+    task::TaskRepositoryError, tenant::TenantRepositoryError, users::UserRepositoryError,
+    webhook::WebhookRepositoryError,
 };
 use sea_orm::{DbErr, RuntimeErr, sqlx::error::DatabaseError};
 
@@ -143,4 +144,26 @@ pub(crate) fn task_error(error: DbErr) -> TaskRepositoryError {
     }
 
     TaskRepositoryError::Storage(error.into())
+}
+
+pub(crate) fn live_object_error(error: DbErr) -> LiveObjectRepositoryError {
+    if is_transaction_conflict(&error) {
+        return LiveObjectRepositoryError::TransactionConflict;
+    }
+
+    if let Some(e) = database_error(&error) {
+        if unique(
+            e,
+            "live_objects_instance_name",
+            "live_objects.tenant_id, live_objects.plugin_instance_id, live_objects.name",
+        ) {
+            return LiveObjectRepositoryError::NameConflict;
+        }
+
+        if e.is_foreign_key_violation() {
+            return LiveObjectRepositoryError::NotFound;
+        }
+    }
+
+    LiveObjectRepositoryError::EngineError(error.into())
 }

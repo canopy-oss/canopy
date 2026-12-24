@@ -62,6 +62,14 @@ impl TenantBaseUrl {
 
         url
     }
+
+    /// Returns the tenant-scoped LiveObject binary WebSocket URL (`ws(s)://{host}/t/{slug}/api/live/{id}/ws`).
+    pub fn live_websocket_url(&self, object_id: canopy_protocol::LiveObjectId) -> Url {
+        let mut url = self.origin.live_websocket_url(object_id);
+        url.set_path(&format!("/t/{}/api/live/{object_id}/ws", self.slug));
+
+        url
+    }
 }
 
 #[cfg(test)]
@@ -80,6 +88,13 @@ mod tests {
         assert_eq!(
             tenant.events_websocket_url().as_str(),
             "wss://canopy.example.com/t/acme-1/api/events",
+        );
+
+        let obj_id = canopy_protocol::LiveObjectId::from(uuid::Uuid::nil());
+
+        assert_eq!(
+            tenant.live_websocket_url(obj_id).as_str(),
+            "wss://canopy.example.com/t/acme-1/api/live/00000000-0000-0000-0000-000000000000/ws",
         );
 
         let local_origin: ServerOrigin = "http://localhost:3000".parse().unwrap();

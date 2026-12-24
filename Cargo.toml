@@ -6,6 +6,7 @@ members = [
     "canopy-app-native",
     "canopy-client",
     "canopy-host-nsh",
+    "canopy-live-crdt",
     "canopy-server",
     "canopy-app-web/bridge",
     "canopy-cli",
@@ -26,22 +27,18 @@ members = [
 [workspace.dependencies]
 rquickjs = { package = "quickjs-jit", version = "=0.15.1", default-features = false, features = ["std", "futures", "loader", "macro"] }
 quickjs-jit-stdlib = "=0.15.1"
-nsh-core = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false }
-nsh-base = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false }
-nsh-bundler = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["bundle"] }
-nsh-engine = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js"] }
-nsh-js = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false }
-nsh-platform-tui = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "run-app", "svg"] }
-nsh-platform-macos = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
-nsh-platform-linux = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
-nsh-platform-windows = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
-nsh-platform-ios = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
-nsh-platform-android = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
-nsh-longbridge = { git = "https://github.com/longbridge/nsh-longbridge.git", rev = "97b47b5eeec9c376f2b7124936c2c30d3cc256b8" }
-
-[patch.crates-io]
-nsh-core = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815" }
-nsh-base = { git = "https://github.com/tomleavy/nsh.git", rev = "3d8598f6928954a6e3619f79cf69291286bf6815" }
+nsh-core = { version = "0.10.1", default-features = false }
+nsh-base = { version = "0.10.1", default-features = false }
+nsh-bundler = { version = "0.10.1", default-features = false, features = ["bundle"] }
+nsh-engine = { version = "0.10.1", default-features = false, features = ["js"] }
+nsh-js = { version = "0.10.1", default-features = false }
+nsh-platform-tui = { version = "0.10.1", default-features = false, features = ["js", "run-app", "svg"] }
+nsh-platform-macos = { version = "0.10.1", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-linux = { version = "0.10.1", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-windows = { version = "0.10.1", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-ios = { version = "0.10.1", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-android = { version = "0.10.1", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-longbridge = "0.1.0"
 
 [profile.dev]
 debug = 0

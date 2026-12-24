@@ -8,6 +8,7 @@ description = "Cross-platform NSH shell frontend bundle and multi-profile host r
 anyhow = "1"
 base64 = "0.22"
 canopy-client = { path = "../canopy-client" }
+canopy-live-crdt = { path = "../canopy-live-crdt" }
 canopy-plugin = { path = "../canopy-plugin" }
 canopy-protocol = { path = "../canopy-protocol" }
 futures = "0.3"

@@ -396,18 +396,21 @@ async fn bundle_server_module_with_sdk(
     let mut aliases = read_project_aliases(project_dir)?;
 
     if let Some(sdk_dir) = sdk_override {
-        let has_server_alias = aliases
-            .iter()
-            .any(|(key, _)| key == "@canopy/plugin-sdk/server");
+        for (alias_key, rel_path) in [
+            ("@canopy/plugin-sdk/server", "ts/server.ts"),
+            ("@canopy/plugin-sdk/live", "ts/live.ts"),
+        ] {
+            let has_alias = aliases.iter().any(|(key, _)| key == alias_key);
 
-        if !has_server_alias {
-            let server_entry = sdk_dir.join("ts/server.ts");
+            if !has_alias {
+                let entry_path = sdk_dir.join(rel_path);
 
-            if server_entry.is_file() {
-                aliases.push((
-                    "@canopy/plugin-sdk/server".to_owned(),
-                    vec![Some(server_entry.to_string_lossy().into_owned())],
-                ));
+                if entry_path.is_file() {
+                    aliases.push((
+                        alias_key.to_owned(),
+                        vec![Some(entry_path.to_string_lossy().into_owned())],
+                    ));
+                }
             }
         }
     }

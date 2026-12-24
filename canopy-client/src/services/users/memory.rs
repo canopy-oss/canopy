@@ -7,20 +7,14 @@ use std::{
 use async_trait::async_trait;
 use canopy_api_client::{CanopyApi, types as api_types};
 use canopy_protocol::{PluginInstanceId, UserId};
-use futures::{
-    FutureExt,
-    channel::oneshot,
-    future::Shared,
-};
+use futures::{FutureExt, channel::oneshot, future::Shared};
 use hashlink::LruCache;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
 use crate::ClientError;
 
-use super::{
-    InstanceUserQuery, MAX_BATCH_SIZE, UserProfileCache, fetch_single_user, format_kinds,
-};
+use super::{InstanceUserQuery, MAX_BATCH_SIZE, UserProfileCache, fetch_single_user, format_kinds};
 
 const DEFAULT_CAPACITY: usize = 1000;
 const DEFAULT_TTL: Duration = Duration::from_secs(5 * 60);
@@ -221,11 +215,7 @@ impl InMemoryUserCache {
         }
     }
 
-    fn fail_chunk(
-        &self,
-        chunk: Vec<(UserId, oneshot::Sender<InflightResult>)>,
-        message: &str,
-    ) {
+    fn fail_chunk(&self, chunk: Vec<(UserId, oneshot::Sender<InflightResult>)>, message: &str) {
         {
             let mut state = self.state.lock();
 
@@ -353,10 +343,7 @@ impl UserProfileCache for InMemoryUserCache {
             }
         }
 
-        let ordered = ids
-            .iter()
-            .filter_map(|id| resolved.remove(id))
-            .collect();
+        let ordered = ids.iter().filter_map(|id| resolved.remove(id)).collect();
 
         Ok(ordered)
     }
@@ -683,10 +670,7 @@ mod tests {
             futures::executor::block_on(release_batch.notified());
 
             Ok(ok_response(api_types::UserListResponse {
-                users: vec![
-                    sample_user(alice_id, "Alice"),
-                    sample_user(bob_id, "Bob"),
-                ],
+                users: vec![sample_user(alice_id, "Alice"), sample_user(bob_id, "Bob")],
             }))
         });
 
@@ -800,7 +784,11 @@ mod tests {
         assert!(task_b.await.unwrap().is_err());
         assert!(cache.state.lock().inflight.is_empty());
 
-        let retried = cache.get_user(UserId::from(alice_id)).await.unwrap().unwrap();
+        let retried = cache
+            .get_user(UserId::from(alice_id))
+            .await
+            .unwrap()
+            .unwrap();
 
         assert_eq!(retried.display_name, "Alice");
     }
@@ -996,11 +984,8 @@ mod tests {
         api.expect_get_user().never();
         api.expect_batch_users().never();
 
-        let cache = InMemoryUserCache::new(
-            Arc::new(api),
-            InMemoryUserCacheConfig::default(),
-            clock,
-        );
+        let cache =
+            InMemoryUserCache::new(Arc::new(api), InMemoryUserCacheConfig::default(), clock);
 
         let users = cache.get_users(&BTreeSet::new()).await.unwrap();
 

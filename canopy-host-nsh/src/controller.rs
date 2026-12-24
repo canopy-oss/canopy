@@ -18,8 +18,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     HostCore, MountedPluginMeta, PluginEventHandle, ProfileSession, ProfileSessionState,
-    SHELL_CAPABILITIES, SHELL_JS, ShellState, SurfaceRegistrar, ThemeAppearanceMode, ThemeId,
-    ThemeDensity, ThemeRadius, ThemeSettings, capabilities_json,
+    SHELL_CAPABILITIES, SHELL_JS, ShellState, SurfaceRegistrar, ThemeAppearanceMode, ThemeDensity,
+    ThemeId, ThemeRadius, ThemeSettings, capabilities_json,
     channel::{build_plugin_bundle, configure_host_channel},
     core::{
         SESSION_EXPIRED_MESSAGE, TenantSummaryWire, derive_profile_name, fetch_plugin_source,
@@ -986,6 +986,7 @@ mod tests {
             Arc::new(files),
             Some(Arc::new(MockTokenProvider::new())),
             Arc::new(events),
+            Arc::new(canopy_client::services::live::MockLiveConnector::new()),
             Arc::new(canopy_client::services::users::MockUserProfileCache::new()),
         );
 
@@ -1153,7 +1154,10 @@ mod tests {
             "text/html",
             "application/octet-stream",
         ] {
-            assert_eq!(crate::core::parse_allowed_raster_content_type(rejected), None);
+            assert_eq!(
+                crate::core::parse_allowed_raster_content_type(rejected),
+                None
+            );
         }
     }
 }

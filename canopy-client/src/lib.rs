@@ -17,6 +17,10 @@ pub use services::{
     },
     credentials::{CredentialStore, CredentialStoreError, Credentials},
     events::{EventConnector, EventSubscription, HostBusEvent, HostLinkState},
+    live::{
+        LiveConnector, LiveHandleEvent, LiveHandleStream, LiveObjectClient, LiveObjectError,
+        LiveOpenSnapshot, LiveSyncState, LiveUndoRedoOutcome,
+    },
     oauth::{AuthorizeOptions, OAuthAuthorizationRequest, OAuthBrowser, OAuthClient, OAuthError},
     plugin_files::{PluginFileClient, PluginFileError},
     profiles::{Profile, ProfileStore, ProfileStoreError},

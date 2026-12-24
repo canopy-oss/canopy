@@ -5,10 +5,12 @@ use canopy_plugin_cache::{
     PluginCache, ReadThroughCache, storage::disk_lru::DiskBackedPluginStorage,
 };
 use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
-use canopy_server_event_bus::{EventBus, EventBusConfig, LocalEventBus, RedisEventBus};
+use canopy_server_event_bus::{
+    EventBus, EventBusConfig, LiveObjectBus, LocalEventBus, LocalLiveObjectBus, RedisEventBus,
+};
 use canopy_server_repositories_seaorm::{
-    SeaOrmAcpSessionRepository, SeaOrmIdempotencyRepository, SeaOrmOAuthRepository,
-    SeaOrmPendingLoginRepository, SeaOrmPendingOAuthAuthorizationRepository,
+    SeaOrmAcpSessionRepository, SeaOrmIdempotencyRepository, SeaOrmLiveObjectRepository,
+    SeaOrmOAuthRepository, SeaOrmPendingLoginRepository, SeaOrmPendingOAuthAuthorizationRepository,
     SeaOrmPluginRepository, SeaOrmTaskRepository, SeaOrmTenantRepository, SeaOrmUserRepository,
     SeaOrmWebhookRepository,
 };
@@ -26,6 +28,7 @@ use canopy_services::{
     bootstrap::BootstrapService,
     events::EventService,
     health::HealthCheckService,
+    live::LiveObjectService,
     object_storage::ObjectStorage,
     plugin_assets::PluginAssetService,
     rpc::PluginService as PluginRpcService,
@@ -56,6 +59,7 @@ pub struct AppState {
     pub plugins: Arc<PluginAssetService>,
     pub disable_plugin_asset_cache: bool,
     pub events: Arc<EventService>,
+    pub live: Arc<LiveObjectService>,
     pub health_check: Arc<HealthCheckService>,
     pub bootstrap: Arc<BootstrapService>,
     pub rpc: Arc<PluginRpcService>,
@@ -114,18 +118,24 @@ impl AppState {
             config.session.clone(),
         )?);
 
-        let events_bus: Arc<dyn EventBus> = match &config.event_bus {
-            EventBusConfig::Local(local) => Arc::new(LocalEventBus::new(local.clone())),
-            EventBusConfig::Redis(redis) => {
-                let bus = RedisEventBus::connect(redis.clone())
-                    .await
-                    .context("connect to redis event bus")?;
+        let (events_bus, live_bus): (Arc<dyn EventBus>, Arc<dyn LiveObjectBus>) =
+            match &config.event_bus {
+                EventBusConfig::Local(local) => (
+                    Arc::new(LocalEventBus::new(local.clone())),
+                    Arc::new(LocalLiveObjectBus::new(local.clone())),
+                ),
+                EventBusConfig::Redis(redis) => {
+                    let bus = RedisEventBus::connect(redis.clone())
+                        .await
+                        .context("connect to redis event bus")?;
 
-                tracing::info!("connected to redis event bus");
+                    let live = bus.live_object_bus();
 
-                Arc::new(bus)
-            }
-        };
+                    tracing::info!("connected to redis event bus");
+
+                    (Arc::new(bus), Arc::new(live))
+                }
+            };
 
         let tokens: Arc<dyn TokenFactory> = Arc::new(TokenGenerator::new());
 
@@ -261,8 +271,19 @@ impl AppState {
         ));
 
         let idempotency_repository = Arc::new(SeaOrmIdempotencyRepository::new(db.clone()));
+        let live_object_repository = Arc::new(SeaOrmLiveObjectRepository::new(db.clone()));
         let task_repository = Arc::new(SeaOrmTaskRepository::new(db.clone()));
         let task_wakeup = config.worker.enabled.then(|| Arc::new(Notify::new()));
+
+        let live = Arc::new(LiveObjectService::new(
+            live_object_repository.clone(),
+            live_bus,
+            authorization.clone(),
+            Some(task_repository.clone()
+                as Arc<dyn canopy_server_repositories::task::TaskRepository>),
+            task_wakeup.clone(),
+            config.live.clone(),
+        ));
 
         let rpc = Arc::new(PluginRpcService::new(
             plugin_repository.clone(),
@@ -285,6 +306,7 @@ impl AppState {
                 CanopyTasks {
                     tasks: task_repository,
                     idempotency: idempotency_repository,
+                    live: live.clone(),
                     events: events_bus.clone(),
                     acp: acp.clone(),
                     sessions: sessions.clone(),
@@ -350,6 +372,7 @@ impl AppState {
                 events_bus,
                 config.events.clone(),
             )),
+            live,
             health_check: Arc::new(HealthCheckService),
             bootstrap,
             public_origin: Some(config.public_origin.clone()),

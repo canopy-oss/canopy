@@ -705,3 +705,10 @@ async fn user_query_and_effective_policy_support_membership_search_and_paginatio
     assert_eq!(by_email.users.len(), 1);
     assert_eq!(by_email.users[0].id, alice.id);
 }
+
+#[tokio::test]
+async fn live_objects_contract() {
+    let db = sqlite_db().await;
+
+    common::suite::live_objects_contract(&db).await;
+}

@@ -219,6 +219,12 @@ async fn main() -> anyhow::Result<()> {
                             "version": "1.0.0",
                             "label": "Todo List",
                             "icon": "circle-check"
+                        },
+                        {
+                            "name": "canopy/document",
+                            "version": "1.0.0",
+                            "label": "Document",
+                            "icon": "file"
                         }
                     ]
                 }
@@ -228,6 +234,12 @@ async fn main() -> anyhow::Result<()> {
                 "version": "1.0.0",
                 "label": "Todo List",
                 "icon": "circle-check"
+            },
+            {
+                "name": "canopy/document",
+                "version": "1.0.0",
+                "label": "Document",
+                "icon": "file"
             }
         ]
     });

@@ -21,6 +21,7 @@ use self::{
     server::{DevServerState, WebRuntimeAssets, router},
 };
 
+mod live;
 mod runtime;
 mod server;
 

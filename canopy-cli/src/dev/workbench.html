@@ -232,6 +232,7 @@
     </select>
   </label>
   <span class="spacer"></span>
+  <button id="ctrl-second-user" title="Open a second browser window as another user for live multiplayer testing">+ 2nd User</button>
   <button id="ctrl-inspector">Inspector</button>
   <button id="ctrl-reset">Reset</button>
 </div>
@@ -253,6 +254,7 @@
       <button data-tab="events">Events</button>
       <button data-tab="agents">Agents</button>
       <button data-tab="objects">Objects</button>
+      <button data-tab="live">Live</button>
       <button data-tab="errors">Errors</button>
     </div>
     <div id="inspector-body">Loading...</div>
@@ -273,6 +275,11 @@ const params = new URLSearchParams(window.location.search);
 if (params.get("frameless") === "1") {
   document.body.classList.add("frameless");
 }
+const tabUserOverride = params.get("user") || null;
+const tabClientId =
+  (globalThis.crypto && typeof globalThis.crypto.randomUUID === "function")
+    ? globalThis.crypto.randomUUID()
+    : `tab-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 const stage = document.getElementById("stage");
 const statusDot = document.getElementById("status-dot");
@@ -292,6 +299,7 @@ const ctrlAutoReply = document.getElementById("ctrl-auto-reply");
 const ctrlViewport = document.getElementById("ctrl-viewport");
 const ctrlInspector = document.getElementById("ctrl-inspector");
 const ctrlReset = document.getElementById("ctrl-reset");
+const ctrlSecondUser = document.getElementById("ctrl-second-user");
 
 let wasmModule = null;
 let activePlayer = null;
@@ -407,6 +415,8 @@ async function hostCall(instanceId, channel, args) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       instanceId,
+      clientId: tabClientId,
+      ...(tabUserOverride ? { user: tabUserOverride } : {}),
       channel,
       args: args ?? {},
     }),
@@ -481,7 +491,10 @@ function createPluginSurfaceComponent() {
 
   async function mount(surfaceId, expectedGen) {
     try {
-      const res = await fetch(`/__dev/surface/${encodeURIComponent(surfaceId)}`);
+      const surfaceUrl = tabUserOverride
+        ? `/__dev/surface/${encodeURIComponent(surfaceId)}?user=${encodeURIComponent(tabUserOverride)}`
+        : `/__dev/surface/${encodeURIComponent(surfaceId)}`;
+      const res = await fetch(surfaceUrl);
       const surface = await res.json();
 
       if (expectedGen !== gen) return;
@@ -505,6 +518,11 @@ function createPluginSurfaceComponent() {
         embedded: true,
         host: {
           call: (fnName, args) => hostCall(surface.instanceId, fnName, args),
+          post: (fnName, args) => {
+            hostCall(surface.instanceId, fnName, args).catch((err) => {
+              console.warn(`Host post ${fnName} failed:`, err);
+            });
+          },
         },
       });
 
@@ -557,7 +575,7 @@ function syncControls(scenario, personas, autoReply) {
     }
   }
 
-  ctrlUser.value = scenario.user;
+  ctrlUser.value = tabUserOverride || scenario.user;
   ctrlTheme.value = scenario.theme;
   ctrlAppearance.value = scenario.appearance;
   ctrlRadius.value = scenario.radius;
@@ -573,7 +591,10 @@ function syncControls(scenario, personas, autoReply) {
 }
 
 async function mountPlugin() {
-  const res = await fetch("/__dev/bundle");
+  const bundleUrl = tabUserOverride
+    ? `/__dev/bundle?user=${encodeURIComponent(tabUserOverride)}`
+    : "/__dev/bundle";
+  const res = await fetch(bundleUrl);
   const bundle = await res.json();
 
   rootInstanceId = bundle.rootInstanceId;
@@ -603,6 +624,11 @@ async function mountPlugin() {
     embedded: true,
     host: {
       call: (fnName, args) => hostCall(rootInstanceId, fnName, args),
+      post: (fnName, args) => {
+        hostCall(rootInstanceId, fnName, args).catch((err) => {
+          console.warn(`Host post ${fnName} failed:`, err);
+        });
+      },
     },
   });
 
@@ -647,6 +673,13 @@ ctrlViewport.addEventListener("change", () => {
 ctrlReset.addEventListener("click", () => {
   void fetch("/__dev/reset", { method: "POST" });
 });
+ctrlSecondUser.addEventListener("click", () => {
+  const current = tabUserOverride || currentScenario?.user || "alice";
+  const nextUser = current === "bob" ? "alice" : "bob";
+  const url = new URL(window.location.href);
+  url.searchParams.set("user", nextUser);
+  window.open(url.toString(), "_blank");
+});
 ctrlInspector.addEventListener("click", () => {
   inspectorEl.classList.toggle("open");
   ctrlInspector.classList.toggle("active", inspectorEl.classList.contains("open"));
@@ -671,6 +704,9 @@ async function refreshInspector() {
     if (inspectorTab === "objects") {
       const state = await (await fetch("/__dev/state")).json();
       inspectorBody.textContent = JSON.stringify(state.objects, null, 2);
+    } else if (inspectorTab === "live") {
+      const state = await (await fetch("/__dev/state")).json();
+      inspectorBody.textContent = JSON.stringify(state.liveObjects ?? [], null, 2);
     } else if (inspectorTab === "agents") {
       const agents = await (await fetch("/__dev/agents")).json();
       inspectorBody.textContent = JSON.stringify(agents, null, 2);
@@ -685,7 +721,7 @@ async function refreshInspector() {
 
 function connectWs() {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${proto}//${window.location.host}/__dev/ws`);
+  const ws = new WebSocket(`${proto}//${window.location.host}/__dev/ws?clientId=${encodeURIComponent(tabClientId)}`);
 
   ws.addEventListener("message", (ev) => {
     let msg;
@@ -717,6 +753,15 @@ function connectWs() {
         void refreshInspector();
         break;
       }
+      case "liveDiff":
+        broadcastToAllPlayers("canopy.live.diff", msg.payload);
+        break;
+      case "livePresence":
+        broadcastToAllPlayers("canopy.live.presenceEvent", msg.payload);
+        break;
+      case "liveState":
+        broadcastToAllPlayers("canopy.live.state", msg.payload);
+        break;
       case "agentSession":
         void refreshInspector();
         break;

@@ -17,16 +17,17 @@ static EMBEDDED_NSH_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nsh.js
 static EMBEDDED_NSH_WASM_ZST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nsh.wasm.zst"));
 static EMBEDDED_BRIDGE_JS: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/canopy_app_web_bridge.js"));
-static EMBEDDED_BRIDGE_WASM_ZST: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/canopy_app_web_bridge_bg.wasm.zst"));
+static EMBEDDED_BRIDGE_WASM_ZST: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/canopy_app_web_bridge_bg.wasm.zst"
+));
 
 fn embedded_nsh_wasm() -> &'static [u8] {
     static DECOMPRESSED: OnceLock<Vec<u8>> = OnceLock::new();
 
     DECOMPRESSED
         .get_or_init(|| {
-            zstd::stream::decode_all(EMBEDDED_NSH_WASM_ZST)
-                .expect("decompress embedded nsh.wasm")
+            zstd::stream::decode_all(EMBEDDED_NSH_WASM_ZST).expect("decompress embedded nsh.wasm")
         })
         .as_slice()
 }
@@ -133,7 +134,10 @@ pub(crate) fn embedded_router() -> Router {
             get(|| async {
                 (
                     [
-                        (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+                        (
+                            header::CONTENT_TYPE,
+                            "application/javascript; charset=utf-8",
+                        ),
                         (header::CACHE_CONTROL, "no-store"),
                     ],
                     canopy_host_nsh::SHELL_JS.as_bytes(),
@@ -160,12 +164,7 @@ pub(crate) fn embedded_router() -> Router {
                 static ETAG: OnceLock<HeaderValue> = OnceLock::new();
                 let etag = ETAG.get_or_init(|| compute_etag(EMBEDDED_NSH_WASM_ZST));
 
-                serve_revalidated_asset(
-                    &headers,
-                    "application/wasm",
-                    etag,
-                    embedded_nsh_wasm(),
-                )
+                serve_revalidated_asset(&headers, "application/wasm", etag, embedded_nsh_wasm())
             }),
         )
         .route(
@@ -188,12 +187,7 @@ pub(crate) fn embedded_router() -> Router {
                 static ETAG: OnceLock<HeaderValue> = OnceLock::new();
                 let etag = ETAG.get_or_init(|| compute_etag(EMBEDDED_BRIDGE_WASM_ZST));
 
-                serve_revalidated_asset(
-                    &headers,
-                    "application/wasm",
-                    etag,
-                    embedded_bridge_wasm(),
-                )
+                serve_revalidated_asset(&headers, "application/wasm", etag, embedded_bridge_wasm())
             }),
         )
         .route(
@@ -379,7 +373,10 @@ mod tests {
                 .await
                 .unwrap();
 
-            assert_eq!(res.headers().get(header::CACHE_CONTROL).unwrap(), "no-cache");
+            assert_eq!(
+                res.headers().get(header::CACHE_CONTROL).unwrap(),
+                "no-cache"
+            );
 
             let etag = res.headers().get(header::ETAG).unwrap().clone();
 

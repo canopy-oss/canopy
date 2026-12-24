@@ -1,5 +1,6 @@
 pub mod acp_session;
 pub mod idempotency;
+pub mod live_object;
 pub mod oauth;
 pub mod pending_login;
 pub mod plugin;

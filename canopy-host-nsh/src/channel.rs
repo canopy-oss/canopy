@@ -1,34 +1,59 @@
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc};
 
-use canopy_client::CanopyClient;
+use canopy_client::{CanopyClient, LiveObjectError};
 use canopy_plugin::{
     host::{
-        HOST_CALL_GET_USERS, HOST_CALL_LIST_USERS, HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC,
-        HOST_CALL_SET_RAIL_HIDDEN, HOST_CALL_UNMOUNT_SURFACE, HostAck, HostLinkStateWire,
-        MountSurfaceResponse,
+        HOST_CALL_GET_USERS, HOST_CALL_LIST_USERS, HOST_CALL_LIVE_CLOSE, HOST_CALL_LIVE_MUTATE,
+        HOST_CALL_LIVE_OPEN, HOST_CALL_LIVE_PRESENCE, HOST_CALL_LIVE_REDO, HOST_CALL_LIVE_UNDO,
+        HOST_CALL_MOUNT_SURFACE, HOST_CALL_RPC, HOST_CALL_SET_RAIL_HIDDEN,
+        HOST_CALL_UNMOUNT_SURFACE, HostAck, HostLinkStateWire, MountSurfaceResponse,
     },
     user::UserProfileWire,
 };
 use futures::StreamExt;
 use nsh_engine::{Bundle, HostChannel};
+use parking_lot::Mutex;
 
 use crate::{
     DEFAULT_PLUGIN_CAPABILITIES, MountedPluginMeta, ThemeSettings, capabilities_json,
     core::{
         TenantSummaryWire, dispatch_get_users, dispatch_list_users, dispatch_rpc,
-        encode_host_bus_event, parse_mount_surface_payload, parse_set_rail_hidden_payload,
-        parse_unmount_surface_payload, plugin_host_params,
+        encode_host_bus_event, encode_live_handle_event, live_open_snapshot_to_wire,
+        live_undo_redo_to_wire, parse_live_close_payload, parse_live_mutate_payload,
+        parse_live_open_payload, parse_live_presence_payload, parse_live_undo_redo_payload,
+        parse_mount_surface_payload, parse_set_rail_hidden_payload, parse_unmount_surface_payload,
+        plugin_host_params,
     },
 };
 
-/// Active event-bus subscription handle for a mounted plugin surface.
+#[derive(Default)]
+struct LiveHandleRegistry {
+    closed: bool,
+    tasks: HashMap<String, tokio::task::JoinHandle<()>>,
+}
+
+/// Active event-bus and LiveObject subscription handles for a mounted plugin surface.
 pub struct PluginEventHandle {
     task: tokio::task::JoinHandle<()>,
+    client: CanopyClient,
+    live_handles: Arc<Mutex<LiveHandleRegistry>>,
 }
 
 impl Drop for PluginEventHandle {
     fn drop(&mut self) {
         self.task.abort();
+
+        let handles: Vec<(String, tokio::task::JoinHandle<()>)> = {
+            let mut registry = self.live_handles.lock();
+            registry.closed = true;
+
+            registry.tasks.drain().collect()
+        };
+
+        for (handle_id, task) in handles {
+            task.abort();
+            self.client.live().close(&handle_id);
+        }
     }
 }
 
@@ -66,12 +91,8 @@ pub fn configure_host_channel(
     runtime: tokio::runtime::Handle,
     registrar: Arc<dyn SurfaceRegistrar>,
 ) -> PluginEventHandle {
-    let initial_params = plugin_host_params(
-        theme,
-        HostLinkStateWire::Disconnected,
-        current_user,
-        tenant,
-    );
+    let initial_params =
+        plugin_host_params(theme, HostLinkStateWire::Disconnected, current_user, tenant);
 
     channel.set_params(initial_params.clone());
 
@@ -217,6 +238,204 @@ pub fn configure_host_channel(
         });
     }
 
+    let live_handles: Arc<Mutex<LiveHandleRegistry>> =
+        Arc::new(Mutex::new(LiveHandleRegistry::default()));
+
+    {
+        let live_client = client.clone();
+        let live_handles = Arc::clone(&live_handles);
+        let registrar = Arc::clone(&registrar);
+        let channel_clone = channel.clone();
+        let runtime = runtime.clone();
+
+        channel.handle(HOST_CALL_LIVE_OPEN, move |call| {
+            let (object_id, requested_handle_id) = match parse_live_open_payload(call.data()) {
+                Ok(parsed) => parsed,
+                Err(message) => {
+                    call.reject(message);
+                    return;
+                }
+            };
+
+            let live_client = live_client.clone();
+            let live_handles = Arc::clone(&live_handles);
+            let registrar = Arc::clone(&registrar);
+            let channel_clone = channel_clone.clone();
+            let pump_runtime = runtime.clone();
+
+            runtime.spawn(async move {
+                match live_client
+                    .live()
+                    .open_with_handle_id(object_id, requested_handle_id)
+                    .await
+                {
+                    Ok((snap, mut stream)) => {
+                        let handle_id = snap.handle_id.clone();
+
+                        {
+                            let mut registry = live_handles.lock();
+
+                            if registry.closed {
+                                drop(registry);
+                                live_client.live().close(&handle_id);
+                                call.reject("surface unmounted while opening live object");
+
+                                return;
+                            }
+
+                            let pump_handle_id = handle_id.clone();
+                            let pump_channel = channel_clone.clone();
+
+                            let pump = pump_runtime.spawn(async move {
+                                while let Some(event) = stream.next().await {
+                                    if let Some((name, payload)) =
+                                        encode_live_handle_event(&pump_handle_id, event)
+                                    {
+                                        let _ = pump_channel.send(name, payload);
+                                    }
+                                }
+                            });
+
+                            registry.tasks.insert(handle_id, pump);
+                        }
+
+                        let wire = live_open_snapshot_to_wire(snap);
+
+                        call.resolve(
+                            serde_json::to_value(wire).expect("LiveOpenResponse serializes"),
+                        );
+                    }
+                    Err(err) => {
+                        if matches!(err, LiveObjectError::Unauthorized) {
+                            registrar.on_unauthorized();
+                        }
+
+                        call.reject(err.to_string());
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let live_client = client.clone();
+        let live_handles = Arc::clone(&live_handles);
+
+        channel.handle(HOST_CALL_LIVE_CLOSE, move |call| {
+            let handle_id = match parse_live_close_payload(call.data()) {
+                Ok(id) => id,
+                Err(message) => {
+                    call.reject(message);
+                    return;
+                }
+            };
+
+            if let Some(task) = live_handles.lock().tasks.remove(&handle_id) {
+                task.abort();
+            }
+
+            live_client.live().close(&handle_id);
+            call.resolve(serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"));
+        });
+    }
+
+    {
+        let live_client = client.clone();
+
+        channel.handle(HOST_CALL_LIVE_MUTATE, move |call| {
+            let (handle_id, ops, undo_group) = match parse_live_mutate_payload(call.data()) {
+                Ok(parsed) => parsed,
+                Err(message) => {
+                    call.reject(message);
+                    return;
+                }
+            };
+
+            match live_client
+                .live()
+                .mutate(&handle_id, &ops, undo_group.as_deref())
+            {
+                Ok(()) => {
+                    call.resolve(
+                        serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"),
+                    );
+                }
+                Err(err) => call.reject(err.to_string()),
+            }
+        });
+    }
+
+    {
+        let live_client = client.clone();
+
+        channel.handle(HOST_CALL_LIVE_UNDO, move |call| {
+            let handle_id = match parse_live_undo_redo_payload(call.data()) {
+                Ok(id) => id,
+                Err(message) => {
+                    call.reject(message);
+                    return;
+                }
+            };
+
+            match live_client.live().undo(&handle_id) {
+                Ok(outcome) => {
+                    call.resolve(
+                        serde_json::to_value(live_undo_redo_to_wire(outcome))
+                            .expect("LiveUndoRedoResponse serializes"),
+                    );
+                }
+                Err(err) => call.reject(err.to_string()),
+            }
+        });
+    }
+
+    {
+        let live_client = client.clone();
+
+        channel.handle(HOST_CALL_LIVE_REDO, move |call| {
+            let handle_id = match parse_live_undo_redo_payload(call.data()) {
+                Ok(id) => id,
+                Err(message) => {
+                    call.reject(message);
+                    return;
+                }
+            };
+
+            match live_client.live().redo(&handle_id) {
+                Ok(outcome) => {
+                    call.resolve(
+                        serde_json::to_value(live_undo_redo_to_wire(outcome))
+                            .expect("LiveUndoRedoResponse serializes"),
+                    );
+                }
+                Err(err) => call.reject(err.to_string()),
+            }
+        });
+    }
+
+    {
+        let live_client = client.clone();
+
+        channel.handle(HOST_CALL_LIVE_PRESENCE, move |call| {
+            let (handle_id, state) = match parse_live_presence_payload(call.data()) {
+                Ok(parsed) => parsed,
+                Err(message) => {
+                    call.reject(message);
+                    return;
+                }
+            };
+
+            match live_client.live().set_presence(&handle_id, &state) {
+                Ok(()) => {
+                    call.resolve(
+                        serde_json::to_value(HostAck { ok: true }).expect("HostAck serializes"),
+                    );
+                }
+                Err(err) => call.reject(err.to_string()),
+            }
+        });
+    }
+
     let mut subscription = client.subscribe(meta.instance_id);
     let channel_clone = channel.clone();
     let mut params = initial_params;
@@ -236,5 +455,9 @@ pub fn configure_host_channel(
         }
     });
 
-    PluginEventHandle { task }
+    PluginEventHandle {
+        task,
+        client,
+        live_handles,
+    }
 }

@@ -47,3 +47,4 @@ uuid_id!(ApiTokenId);
 uuid_id!(WebhookId);
 uuid_id!(AcpSessionId);
 uuid_id!(AcpSubscriptionId);
+uuid_id!(LiveObjectId);

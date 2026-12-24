@@ -8,6 +8,7 @@ mock = ["dep:mockall"]
 
 [dependencies]
 canopy-acp = { path = "../canopy-acp" }
+canopy-live-crdt = { path = "../canopy-live-crdt" }
 canopy-protocol = { path = "../canopy-protocol" }
 canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-server-event-bus = { path = "../canopy-server-event-bus" }

@@ -13,9 +13,18 @@ pub const HOST_CALL_UNMOUNT_SURFACE: &str = "canopy.unmountSurface";
 pub const HOST_CALL_GET_USERS: &str = "canopy.users.get";
 pub const HOST_CALL_LIST_USERS: &str = "canopy.users.list";
 pub const HOST_CALL_SET_RAIL_HIDDEN: &str = "canopy.setRailHidden";
+pub const HOST_CALL_LIVE_OPEN: &str = "canopy.live.open";
+pub const HOST_CALL_LIVE_CLOSE: &str = "canopy.live.close";
+pub const HOST_CALL_LIVE_MUTATE: &str = "canopy.live.mutate";
+pub const HOST_CALL_LIVE_UNDO: &str = "canopy.live.undo";
+pub const HOST_CALL_LIVE_REDO: &str = "canopy.live.redo";
+pub const HOST_CALL_LIVE_PRESENCE: &str = "canopy.live.presence";
 pub const HOST_EVENT_THEME: &str = "canopy.theme";
 pub const HOST_EVENT_PLUGIN: &str = "canopy.event";
 pub const HOST_EVENT_LINK_STATE: &str = "canopy.linkState";
+pub const HOST_EVENT_LIVE_DIFF: &str = "canopy.live.diff";
+pub const HOST_EVENT_LIVE_PRESENCE: &str = "canopy.live.presenceEvent";
+pub const HOST_EVENT_LIVE_STATE: &str = "canopy.live.state";
 pub const PLUGIN_SURFACE_COMPONENT: &str = "canopy.plugin-surface";
 
 /// Connection state of the host event bus link for a mounted plugin instance.

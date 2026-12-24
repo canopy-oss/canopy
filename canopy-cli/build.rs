@@ -124,15 +124,15 @@ fn locate_nsh_web_js(cargo: &std::ffi::OsStr, runtime_manifest: &std::path::Path
         .expect("cargo metadata packages array");
 
     for pkg in packages {
-        if pkg["name"].as_str() == Some("nsh-platform-web")
+        if pkg["name"].as_str() == Some("nsh-platform-web-canopy")
             && let Some(manifest_path) = pkg["manifest_path"].as_str()
         {
             return PathBuf::from(manifest_path)
                 .parent()
-                .expect("nsh-platform-web crate dir")
+                .expect("nsh-platform-web-canopy crate dir")
                 .join("web/nsh.js");
         }
     }
 
-    panic!("nsh-platform-web not found in canopy-app-web/runtime cargo metadata");
+    panic!("nsh-platform-web-canopy not found in canopy-app-web/runtime cargo metadata");
 }

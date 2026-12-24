@@ -2,20 +2,30 @@ use std::collections::{BTreeSet, HashMap};
 
 use base64::Engine as _;
 use canopy_client::{
-    CanopyClient, HostBusEvent, HostLinkState, IdempotencyKey, InstanceUserQuery, Profile,
-    ProfileName, ServerOrigin, api_types,
+    CanopyClient, HostBusEvent, HostLinkState, IdempotencyKey, InstanceUserQuery, LiveHandleEvent,
+    LiveOpenSnapshot, LiveSyncState, LiveUndoRedoOutcome, Profile, ProfileName, ServerOrigin,
+    api_types,
 };
+use canopy_live_crdt::{LiveDiffBatch, LiveDiffOrigin, LiveOp};
 use canopy_plugin::{
     host::{
-        GetUsersRequest, GetUsersResponse, HOST_EVENT_LINK_STATE, HOST_EVENT_PLUGIN,
-        HostLinkStatePayload, HostLinkStateWire, PluginEventPayload,
+        GetUsersRequest, GetUsersResponse, HOST_EVENT_LINK_STATE, HOST_EVENT_LIVE_DIFF,
+        HOST_EVENT_LIVE_PRESENCE, HOST_EVENT_LIVE_STATE, HOST_EVENT_PLUGIN, HostLinkStatePayload,
+        HostLinkStateWire, PluginEventPayload,
+    },
+    live::{
+        LiveCloseRequest, LiveDiffEventPayload, LiveMutateRequest, LiveOpenRequest,
+        LiveOpenResponse, LivePresenceEventPayload, LivePresenceRequest, LiveStateEventPayload,
+        LiveSyncStateWire, LiveUndoRedoRequest, LiveUndoRedoResponse,
     },
     user::{
         UserCursorWire, UserKindWire, UserPageWire, UserProfileWire, UserQueryRequest,
         UserRoleWire, UserStatusWire,
     },
 };
-use canopy_protocol::{PluginIdentity, PluginInstanceId, PluginName, PluginVersion, UserId};
+use canopy_protocol::{
+    LiveObjectId, PluginIdentity, PluginInstanceId, PluginName, PluginVersion, UserId,
+};
 use futures::StreamExt;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -797,7 +807,9 @@ pub async fn dispatch_list_users(
     let (after_display_name, after_id) = match request.after {
         Some(cursor) => {
             let id = cursor.id.parse::<Uuid>().map_err(|err| {
-                HostCallError::invalid_argument(format!("INVALID_ARGUMENT: invalid cursor id: {err}"))
+                HostCallError::invalid_argument(format!(
+                    "INVALID_ARGUMENT: invalid cursor id: {err}"
+                ))
             })?;
 
             (Some(cursor.display_name), Some(id))
@@ -971,6 +983,189 @@ pub fn parse_set_rail_hidden_payload(payload: &Value) -> Result<bool, &'static s
         .ok_or("INVALID_ARGUMENT: canopy.setRailHidden requires a boolean hidden field")
 }
 
+fn live_sync_state_to_wire(state: LiveSyncState) -> LiveSyncStateWire {
+    match state {
+        LiveSyncState::Loading => LiveSyncStateWire::Loading,
+        LiveSyncState::Synced => LiveSyncStateWire::Synced,
+        LiveSyncState::Offline => LiveSyncStateWire::Offline,
+        LiveSyncState::Error => LiveSyncStateWire::Error,
+        LiveSyncState::Closed => LiveSyncStateWire::Closed,
+    }
+}
+
+/// Converts a client [`LiveOpenSnapshot`] into a [`LiveOpenResponse`] wire DTO.
+pub fn live_open_snapshot_to_wire(snap: LiveOpenSnapshot) -> LiveOpenResponse {
+    LiveOpenResponse {
+        handle_id: snap.handle_id,
+        object_id: snap.object_id.to_string(),
+        writable: snap.writable,
+        pending_writes: snap.pending_writes,
+        seq: snap.seq,
+        sync_state: live_sync_state_to_wire(snap.sync_state),
+        snapshot: snap.snapshot,
+        presence: snap.presence,
+        can_undo: snap.can_undo,
+        can_redo: snap.can_redo,
+    }
+}
+
+/// Converts a client [`LiveUndoRedoOutcome`] into a [`LiveUndoRedoResponse`] wire DTO.
+pub fn live_undo_redo_to_wire(outcome: LiveUndoRedoOutcome) -> LiveUndoRedoResponse {
+    LiveUndoRedoResponse {
+        applied: outcome.applied,
+        can_undo: outcome.can_undo,
+        can_redo: outcome.can_redo,
+    }
+}
+
+/// Encodes a [`LiveHandleEvent`] into its `(channel, payload)` pair for NSH event delivery.
+pub fn encode_live_handle_event(
+    handle_id: &str,
+    event: LiveHandleEvent,
+) -> Option<(&'static str, Value)> {
+    match event {
+        LiveHandleEvent::Diff {
+            batch,
+            created_tree_nodes,
+            can_undo,
+            can_redo,
+        } => {
+            let payload = LiveDiffEventPayload {
+                handle_id: handle_id.to_owned(),
+                batch,
+                created_tree_nodes,
+                reset_snapshot: None,
+                can_undo,
+                can_redo,
+            };
+
+            serde_json::to_value(payload)
+                .ok()
+                .map(|value| (HOST_EVENT_LIVE_DIFF, value))
+        }
+        LiveHandleEvent::Reset {
+            snapshot,
+            can_undo,
+            can_redo,
+            ..
+        } => {
+            let payload = LiveDiffEventPayload {
+                handle_id: handle_id.to_owned(),
+                batch: LiveDiffBatch {
+                    origin: LiveDiffOrigin::Reconcile,
+                    diffs: Vec::new(),
+                },
+                created_tree_nodes: HashMap::new(),
+                reset_snapshot: Some(snapshot),
+                can_undo,
+                can_redo,
+            };
+
+            serde_json::to_value(payload)
+                .ok()
+                .map(|value| (HOST_EVENT_LIVE_DIFF, value))
+        }
+        LiveHandleEvent::Presence { peers } => {
+            let payload = LivePresenceEventPayload {
+                handle_id: handle_id.to_owned(),
+                peers,
+            };
+
+            serde_json::to_value(payload)
+                .ok()
+                .map(|value| (HOST_EVENT_LIVE_PRESENCE, value))
+        }
+        LiveHandleEvent::State {
+            state,
+            writable,
+            pending_writes,
+            can_undo,
+            can_redo,
+            error,
+        } => {
+            let payload = LiveStateEventPayload {
+                handle_id: handle_id.to_owned(),
+                state: live_sync_state_to_wire(state),
+                writable,
+                pending_writes,
+                can_undo,
+                can_redo,
+                error,
+            };
+
+            serde_json::to_value(payload)
+                .ok()
+                .map(|value| (HOST_EVENT_LIVE_STATE, value))
+        }
+    }
+}
+
+fn require_non_empty_handle_id(handle_id: String, channel: &str) -> Result<String, String> {
+    if handle_id.is_empty() {
+        return Err(format!(
+            "INVALID_ARGUMENT: {channel} requires a non-empty handleId"
+        ));
+    }
+
+    Ok(handle_id)
+}
+
+/// Parses a `canopy.live.open` host call payload into `(object_id, optional handle_id)`.
+pub fn parse_live_open_payload(payload: &Value) -> Result<(LiveObjectId, Option<String>), String> {
+    let request: LiveOpenRequest = serde_json::from_value(payload.clone())
+        .map_err(|err| format!("INVALID_ARGUMENT: invalid canopy.live.open payload: {err}"))?;
+
+    let object_id = request
+        .object_id
+        .parse::<LiveObjectId>()
+        .map_err(|err| format!("INVALID_ARGUMENT: invalid objectId: {err}"))?;
+
+    let handle_id = match request.handle_id {
+        Some(id) => Some(require_non_empty_handle_id(id, "canopy.live.open")?),
+        None => None,
+    };
+
+    Ok((object_id, handle_id))
+}
+
+/// Parses a `canopy.live.close` host call payload into a handle ID.
+pub fn parse_live_close_payload(payload: &Value) -> Result<String, String> {
+    let request: LiveCloseRequest = serde_json::from_value(payload.clone())
+        .map_err(|err| format!("INVALID_ARGUMENT: invalid canopy.live.close payload: {err}"))?;
+
+    require_non_empty_handle_id(request.handle_id, "canopy.live.close")
+}
+
+/// Parses a `canopy.live.mutate` host call payload into `(handle_id, ops, undo_group)`.
+pub fn parse_live_mutate_payload(
+    payload: &Value,
+) -> Result<(String, Vec<LiveOp>, Option<String>), String> {
+    let request: LiveMutateRequest = serde_json::from_value(payload.clone())
+        .map_err(|err| format!("INVALID_ARGUMENT: invalid canopy.live.mutate payload: {err}"))?;
+
+    let handle_id = require_non_empty_handle_id(request.handle_id, "canopy.live.mutate")?;
+
+    Ok((handle_id, request.ops, request.undo_group))
+}
+
+/// Parses a `canopy.live.undo` or `canopy.live.redo` host call payload into a handle ID.
+pub fn parse_live_undo_redo_payload(payload: &Value) -> Result<String, String> {
+    let request: LiveUndoRedoRequest = serde_json::from_value(payload.clone())
+        .map_err(|err| format!("INVALID_ARGUMENT: invalid canopy.live.undo/redo payload: {err}"))?;
+
+    require_non_empty_handle_id(request.handle_id, "canopy.live.undo/redo")
+}
+
+/// Parses a `canopy.live.presence` host call payload into `(handle_id, state)`.
+pub fn parse_live_presence_payload(payload: &Value) -> Result<(String, Value), String> {
+    let request: LivePresenceRequest = serde_json::from_value(payload.clone())
+        .map_err(|err| format!("INVALID_ARGUMENT: invalid canopy.live.presence payload: {err}"))?;
+
+    let handle_id = require_non_empty_handle_id(request.handle_id, "canopy.live.presence")?;
+
+    Ok((handle_id, request.state))
+}
+
 fn collect_surface_subtree<V>(
     surfaces: &HashMap<String, V>,
     parent_of: impl Fn(&V) -> Option<&str>,
@@ -1040,4 +1235,62 @@ pub fn derive_profile_name(
     combined
         .parse::<ProfileName>()
         .map_err(|err| format!("Invalid tenant slug: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn live_payload_parsers_reject_empty_handle_ids_and_invalid_object_ids() {
+        assert!(parse_live_open_payload(&json!({ "objectId": "not-a-uuid" })).is_err());
+
+        assert!(
+            parse_live_open_payload(&json!({
+                "objectId": Uuid::nil().to_string(),
+                "handleId": "",
+            }))
+            .is_err()
+        );
+
+        let (obj, hid) = parse_live_open_payload(&json!({
+            "objectId": Uuid::nil().to_string(),
+            "handleId": "h-1",
+        }))
+        .unwrap();
+
+        assert_eq!(obj, LiveObjectId::from(Uuid::nil()));
+        assert_eq!(hid.as_deref(), Some("h-1"));
+
+        assert!(parse_live_close_payload(&json!({ "handleId": "" })).is_err());
+        assert!(parse_live_undo_redo_payload(&json!({ "handleId": "" })).is_err());
+        assert!(parse_live_presence_payload(&json!({ "handleId": "", "state": null })).is_err());
+        assert!(parse_live_mutate_payload(&json!({ "handleId": "", "ops": [] })).is_err());
+    }
+
+    #[test]
+    fn encode_live_handle_event_encodes_reset_snapshot_as_reconcile_diff() {
+        let (channel, payload) = encode_live_handle_event(
+            "h-9",
+            LiveHandleEvent::Reset {
+                snapshot: json!({ "meta": { "title": "Rehydrated" } }),
+                presence: BTreeMap::new(),
+                writable: true,
+                pending_writes: false,
+                can_undo: false,
+                can_redo: false,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(channel, HOST_EVENT_LIVE_DIFF);
+        assert_eq!(payload["handleId"], json!("h-9"));
+        assert_eq!(payload["batch"]["origin"], json!("reconcile"));
+        assert_eq!(
+            payload["resetSnapshot"]["meta"]["title"],
+            json!("Rehydrated")
+        );
+    }
 }

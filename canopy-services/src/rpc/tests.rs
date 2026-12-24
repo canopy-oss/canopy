@@ -113,7 +113,10 @@ async fn describe_instance_returns_manifest_from_describer() {
         .await
         .unwrap();
 
-    assert_eq!(described.manifest.description.as_deref(), Some("Mocked plugin"));
+    assert_eq!(
+        described.manifest.description.as_deref(),
+        Some("Mocked plugin")
+    );
     assert_eq!(described.manifest.methods[0].name, "ping");
 }
 
@@ -1095,4 +1098,187 @@ async fn execute_rpc_returns_key_mismatch_for_different_payload() {
         .unwrap_err();
 
     assert!(matches!(error, PluginServiceError::IdempotencyKeyMismatch));
+}
+
+#[tokio::test]
+async fn execute_rpc_enqueues_live_object_effect_tasks_in_transaction() {
+    use canopy_live_crdt::{ContainerAddress, ContainerKind, LiveOp};
+    use canopy_protocol::{LiveObjectId, LiveObjectKind};
+    use canopy_server_repositories::{
+        live_object::{LiveObjectRecord, LiveObjectState, LiveObjectUpdateRecord},
+        task::TaskId,
+    };
+
+    use crate::{live::LiveObjectEffectTask, tasks::Task};
+
+    let tenant_id: TenantId = Uuid::from_u128(1).into();
+    let user_id: UserId = Uuid::from_u128(5).into();
+    let instance_id: PluginInstanceId = Uuid::from_u128(2).into();
+    let live_id: LiveObjectId = Uuid::from_u128(9).into();
+    let now = Utc::now();
+
+    let record = LiveObjectRecord {
+        id: live_id,
+        plugin_instance_id: instance_id,
+        name: None,
+        kind: LiveObjectKind::new("doc.v1").unwrap(),
+        snapshot_seq: 0,
+        latest_seq: 0,
+        byte_size: 0,
+        created_at: now,
+        updated_at: now,
+        created_by: user_id,
+        updated_by: user_id,
+    };
+
+    let mut plugins = MockPluginRepository::new();
+
+    plugins
+        .expect_access_path()
+        .once()
+        .returning(|_, _, id| Ok(public_access(id)));
+
+    plugins
+        .expect_get_instance()
+        .once()
+        .returning(|_, id| Ok(Some(sample_instance(id))));
+
+    let rec_for_tx = record.clone();
+
+    plugins
+        .expect_begin_transaction()
+        .once()
+        .returning(move |_, _| {
+            let mut tx = MockPluginRepositoryTransaction::new();
+            let rec = rec_for_tx.clone();
+
+            tx.expect_access()
+                .once()
+                .returning(|id, _| Ok(public_access(id)));
+
+            tx.expect_load_live_object_state()
+                .once()
+                .returning(move |_| {
+                    Ok(Some(LiveObjectState {
+                        record: rec.clone(),
+                        snapshot: None,
+                        updates: Vec::new(),
+                    }))
+                });
+
+            tx.expect_append_live_object_update()
+                .once()
+                .returning(move |_, bytes| {
+                    Ok(LiveObjectUpdateRecord {
+                        seq: 1,
+                        author_id: user_id,
+                        update_bytes: bytes,
+                        created_at: now,
+                    })
+                });
+
+            tx.expect_enqueue_tasks()
+                .once()
+                .withf(move |tasks| {
+                    if tasks.len() != 1 {
+                        return false;
+                    }
+
+                    let task = &tasks[0];
+
+                    let decoded: LiveObjectEffectTask =
+                        serde_json::from_value(task.payload.clone()).unwrap();
+
+                    task.tenant_id == tenant_id
+                        && task.kind == LiveObjectEffectTask::KIND
+                        && task.ordering_key.as_deref()
+                            == Some(&format!("live_object:effect:{live_id}"))
+                        && matches!(
+                            decoded,
+                            LiveObjectEffectTask::Update {
+                                live_object_id,
+                                seq: 1,
+                                author_id,
+                                ref update_bytes,
+                            } if live_object_id == live_id
+                                && author_id == user_id
+                                && !update_bytes.is_empty()
+                        )
+                })
+                .returning(|_| Ok(vec![TaskId::new()]));
+
+            tx.expect_complete_idempotency_key()
+                .once()
+                .returning(|_, _, _| Ok(true));
+
+            tx.expect_commit().once().returning(|| Ok(()));
+
+            Ok(Box::new(tx) as Box<dyn PluginRepositoryTransaction>)
+        });
+
+    let mut executor = MockPluginExecutor::new();
+
+    executor
+        .expect_invoke()
+        .once()
+        .returning(move |_, runtime| {
+            let mutated = futures::executor::block_on(runtime.mutate_live_object(
+                live_id,
+                vec![LiveOp::MapSet {
+                    target: ContainerAddress::root("meta", ContainerKind::Map),
+                    key: "title".into(),
+                    value: "Live".into(),
+                }],
+            ))
+            .unwrap();
+
+            assert_eq!(mutated.seq, 1);
+
+            Ok(InvocationOutput {
+                data: PluginData::new(serde_json::json!({ "seq": 1 }), 9),
+                events: PluginData::new(Vec::new(), 0),
+            })
+        });
+
+    let mut idempotency = MockIdempotencyRepository::new();
+
+    idempotency
+        .expect_claim()
+        .once()
+        .returning(|_| Ok(ClaimOutcome::Acquired));
+
+    let wakeup = Arc::new(tokio::sync::Notify::new());
+    let woken = wakeup.notified();
+    tokio::pin!(woken);
+    woken.as_mut().enable();
+
+    let plugins: Arc<dyn PluginRepository> = Arc::new(plugins);
+
+    let service = PluginService::new(
+        plugins.clone(),
+        Arc::new(idempotency),
+        Arc::new(MockUserRepository::new()),
+        authorization(plugins),
+        Arc::new(executor),
+        Arc::new(MockPluginDescriber::new()),
+        Some(Arc::clone(&wakeup)),
+        PluginServiceConfig::default(),
+    );
+
+    let response = service
+        .execute_rpc(
+            &crate::authn::AuthenticatedPrincipal::session(tenant_id, user_id, Uuid::nil()),
+            instance_id,
+            RpcRequest {
+                function: "update_title".into(),
+                data: serde_json::json!({}),
+            },
+            IdempotencyKey::generate(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response, serde_json::json!({ "seq": 1 }));
+
+    woken.await;
 }

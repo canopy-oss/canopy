@@ -10,6 +10,7 @@ use canopy_server_event_bus::EventBusConfig;
 use canopy_services::{
     authn::{MokaOidcProviderCacheConfig, SessionConfig, oauth::PublicOrigin},
     events::EventServiceConfig,
+    live::LiveObjectServiceConfig,
     object_storage::ObjectStorageConfig,
     rpc::PluginServiceConfig,
     tasks::WorkerSweeps,
@@ -51,6 +52,7 @@ pub struct Config {
     pub plugin_executor: QuickJsExecutorConfig,
     pub agents: Agents,
     pub events: EventServiceConfig,
+    pub live: LiveObjectServiceConfig,
     pub event_bus: EventBusConfig,
     pub worker: Worker,
 }
@@ -72,6 +74,7 @@ impl Default for Config {
             plugin_executor: QuickJsExecutorConfig::default(),
             agents: Agents::default(),
             events: EventServiceConfig::default(),
+            live: LiveObjectServiceConfig::default(),
             event_bus: EventBusConfig::default(),
             worker: Worker::default(),
         }

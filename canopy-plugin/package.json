@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./client": "./ts/client.ts",
+    "./live": "./ts/live.ts",
     "./server": "./ts/server.ts",
     "./tsconfig.json": "./tsconfig.base.json"
   },

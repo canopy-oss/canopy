@@ -43,10 +43,12 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
         rpc: state.rpc.clone(),
         webhooks: state.webhooks.clone(),
         acp: state.acp.clone(),
+        live: state.live.clone(),
     };
 
     let api: axum::Router = routes::api().with_state(api_state).into();
-    let events = routes::events::router(state.events, origins);
+    let events = routes::events::router(state.events, origins.clone());
+    let live = routes::live::router(state.live, origins);
     let agent_streams = routes::agents::stream_router(state.acp.clone());
 
     let attach_extensions = |r: axum::Router| {
@@ -65,6 +67,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
     let tenant_scoped = attach_extensions(
         api.clone()
             .merge(events.clone())
+            .merge(live.clone())
             .merge(agent_streams.clone()),
     );
 
@@ -79,10 +82,16 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
                     async move {
                         let tenant = extract_scoped_tenant(&mut request);
 
-                        // Preserve `hyper::upgrade::OnUpgrade` on WebSocket upgrades; clear outer
-                        // `UrlParams` on HTTP routes so inner `Path<T>` extractors only see inner params.
-                        if request.uri().path() != "/api/events" {
-                            request.extensions_mut().clear();
+                        // Clear outer `UrlParams` so inner `Path<T>` extractors only see inner
+                        // params, while preserving `hyper::upgrade::OnUpgrade` for WebSockets.
+                        let on_upgrade = request
+                            .extensions_mut()
+                            .remove::<hyper::upgrade::OnUpgrade>();
+
+                        request.extensions_mut().clear();
+
+                        if let Some(on_upgrade) = on_upgrade {
+                            request.extensions_mut().insert(on_upgrade);
                         }
 
                         if let Some(tenant) = tenant {
@@ -101,6 +110,7 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
                 state.disable_plugin_asset_cache,
             ))
             .merge(events)
+            .merge(live)
             .merge(agent_streams)
             .merge(routes::oauth::router(
                 state.oauth_server,

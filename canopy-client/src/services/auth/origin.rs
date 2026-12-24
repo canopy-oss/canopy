@@ -27,6 +27,14 @@ impl ServerOrigin {
 
         url
     }
+
+    /// Returns the LiveObject binary WebSocket URL (`ws(s)://{host}/api/live/{id}/ws`).
+    pub fn live_websocket_url(&self, object_id: canopy_protocol::LiveObjectId) -> url::Url {
+        let mut url = self.events_websocket_url();
+        url.set_path(&format!("/api/live/{object_id}/ws"));
+
+        url
+    }
 }
 
 impl TryFrom<String> for ServerOrigin {

@@ -159,6 +159,11 @@ function createPluginSurfaceComponent() {
       embedded: true,
       host: {
         call: (fnName, args) => webHost.handlePluginCall(surfaceId, fnName, args),
+        post: (fnName, args) => {
+          webHost.handlePluginCall(surfaceId, fnName, args).catch((err) => {
+            console.warn(`Host post ${fnName} failed:`, err);
+          });
+        },
       },
     });
 

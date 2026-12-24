@@ -8,9 +8,18 @@ export const HOST_CHANNELS = {
   getUsers: "canopy.users.get",
   listUsers: "canopy.users.list",
   setRailHidden: "canopy.setRailHidden",
+  liveOpen: "canopy.live.open",
+  liveClose: "canopy.live.close",
+  liveMutate: "canopy.live.mutate",
+  liveUndo: "canopy.live.undo",
+  liveRedo: "canopy.live.redo",
+  livePresence: "canopy.live.presence",
   theme: "canopy.theme",
   event: "canopy.event",
   linkState: "canopy.linkState",
+  liveDiff: "canopy.live.diff",
+  livePresenceEvent: "canopy.live.presenceEvent",
+  liveState: "canopy.live.state",
 } as const;
 
 export const PLUGIN_SURFACE_COMPONENT = "canopy.plugin-surface" as const;
@@ -103,3 +112,65 @@ export type RpcCallRequest = { function: string, data?: unknown, };
 export type PluginEventPayload = { name: string, payload: unknown, };
 
 export type HostAck = { ok: boolean, };
+
+export type ContainerKind = "map" | "list" | "movable_list" | "tree" | "text" | "counter";
+
+export type PathSegment = { "type": "map", key: string, } | { "type": "list", index: number, } | { "type": "tree_meta", nodeId: string, };
+
+export type ContainerAddress = { root: string, rootKind: ContainerKind, path?: Array<PathSegment>, };
+
+export type LiveOp = { "op": "map_set", target: ContainerAddress, key: string, value: unknown, } | { "op": "map_set_container", target: ContainerAddress, key: string, kind: ContainerKind, } | { "op": "map_delete", target: ContainerAddress, key: string, } | { "op": "list_insert", target: ContainerAddress, index: number, value: unknown, } | { "op": "list_insert_container", target: ContainerAddress, index: number, kind: ContainerKind, } | { "op": "list_delete", target: ContainerAddress, index: number, len: number, } | { "op": "movable_list_insert", target: ContainerAddress, index: number, value: unknown, } | { "op": "movable_list_insert_container", target: ContainerAddress, index: number, kind: ContainerKind, } | { "op": "movable_list_set", target: ContainerAddress, index: number, value: unknown, } | { "op": "movable_list_move", target: ContainerAddress, from: number, to: number, } | { "op": "movable_list_delete", target: ContainerAddress, index: number, len: number, } | { "op": "tree_create", target: ContainerAddress, clientRef?: string, parent?: string, index?: number, meta?: Record<string, unknown> | null, } | { "op": "tree_move", target: ContainerAddress, nodeId: string, parent?: string, index?: number, } | { "op": "tree_delete", target: ContainerAddress, nodeId: string, } | { "op": "text_insert", target: ContainerAddress, index: number, text: string, } | { "op": "text_delete", target: ContainerAddress, index: number, len: number, } | { "op": "text_update", target: ContainerAddress, text: string, } | { "op": "text_mark", target: ContainerAddress, start: number, end: number, key: string, value: unknown, } | { "op": "text_unmark", target: ContainerAddress, start: number, end: number, key: string, } | { "op": "counter_inc", target: ContainerAddress, delta: number, };
+
+export type LiveDiffOrigin = "local" | "remote" | "undo" | "redo" | "reconcile";
+
+export type LiveTextDelta = { "op": "retain", retain: number, attributes?: Record<string, unknown> | null, } | { "op": "insert", insert: string, attributes?: Record<string, unknown> | null, } | { "op": "delete", delete: number, };
+
+export type LiveListDiffItem = { "op": "retain", retain: number, } | { "op": "delete", delete: number, } | { "op": "insert", insert: unknown[], isMove: boolean, };
+
+export type LiveTreeDiffItem = { "op": "create", nodeId: string, parent?: string, index: number, fractionalIndex: string, meta: unknown, } | { "op": "move", nodeId: string, parent?: string, index: number, fractionalIndex: string, oldParent?: string, oldIndex: number, } | { "op": "delete", nodeId: string, oldParent?: string, oldIndex: number, };
+
+export type LiveDiffKind = { "type": "map", updated: Record<string, unknown>, deleted?: Array<string>, } | { "type": "list", delta: Array<LiveListDiffItem>, } | { "type": "text", delta: Array<LiveTextDelta>, } | { "type": "tree", items: Array<LiveTreeDiffItem>, } | { "type": "counter", delta: number, };
+
+export type LiveContainerDiff = { target: ContainerAddress, diff: LiveDiffKind, };
+
+export type LiveDiffBatch = { origin: LiveDiffOrigin, diffs: Array<LiveContainerDiff>, };
+
+export type CreateLiveObjectRequest = { name?: string, kind: string, initial?: Array<LiveOp>, };
+
+export type GetOrCreateLiveObjectRequest = { name: string, kind: string, initial?: Array<LiveOp>, };
+
+export type LiveObjectRefWire = { id?: string, name?: string, };
+
+export type LiveObjectRecordWire = { id: string, pluginInstanceId: string, name: string | null, kind: string, latestSeq: number, byteSize: number, createdAt: string, updatedAt: string, createdBy: string, updatedBy: string, };
+
+export type LiveObjectCursorWire = { createdAt: string, id: string, };
+
+export type LiveObjectQueryRequest = { kind?: string, after?: LiveObjectCursorWire, limit: number, };
+
+export type LiveObjectPageWire = { objects: Array<LiveObjectRecordWire>, next: LiveObjectCursorWire | null, };
+
+export type LiveObjectSnapshotWire = { id: string, seq: number, value: unknown, };
+
+export type MutateLiveObjectResponse = { seq: number, createdTreeNodes: { [key in string]: string }, };
+
+export type LiveSyncStateWire = "loading" | "synced" | "offline" | "error" | "closed";
+
+export type LiveOpenRequest = { objectId: string, handleId?: string, };
+
+export type LiveOpenResponse = { handleId: string, objectId: string, writable: boolean, pendingWrites: boolean, seq: number, syncState: LiveSyncStateWire, snapshot: unknown, presence: Record<string, unknown>, canUndo: boolean, canRedo: boolean, };
+
+export type LiveCloseRequest = { handleId: string, };
+
+export type LiveMutateRequest = { handleId: string, txId?: number, ops: Array<LiveOp>, undoGroup?: string, };
+
+export type LiveUndoRedoRequest = { handleId: string, };
+
+export type LiveUndoRedoResponse = { applied: boolean, canUndo: boolean, canRedo: boolean, };
+
+export type LivePresenceRequest = { handleId: string, state: unknown, };
+
+export type LiveDiffEventPayload = { handleId: string, batch: LiveDiffBatch, createdTreeNodes?: { [key in string]: string }, resetSnapshot?: unknown, canUndo: boolean, canRedo: boolean, };
+
+export type LivePresenceEventPayload = { handleId: string, peers: Record<string, unknown>, };
+
+export type LiveStateEventPayload = { handleId: string, state: LiveSyncStateWire, writable: boolean, pendingWrites: boolean, canUndo: boolean, canRedo: boolean, error?: string, };
