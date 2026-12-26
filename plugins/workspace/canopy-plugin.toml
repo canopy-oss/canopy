@@ -1,4 +1,0 @@
-name = "canopy/workspace"
-version = "1.0.0"
-frontend = "src/frontend.tsx"
-server = "src/service.ts"

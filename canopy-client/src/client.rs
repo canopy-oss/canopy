@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use canopy_api_client::{
     AUTH_ERROR_PREFIX, AuthHeaderProvider, AuthHook, CanopyApi, types as api_types,
 };
-use canopy_protocol::{PluginFilePath, PluginIdentity, PluginInstanceId, UserId};
+use canopy_protocol::{PluginFilePath, PluginInstanceId, PluginName, UserId};
 
 use crate::services::{
     auth::{ServerOrigin, TenantBaseUrl, TokenError, TokenProvider},
@@ -32,7 +32,12 @@ pub enum ClientError {
 impl ClientError {
     /// Returns `true` when the failure indicates expired, revoked, or missing authentication.
     pub fn is_auth_failure(&self) -> bool {
-        matches!(self, Self::Unauthorized(_) | Self::Token(_))
+        matches!(
+            self,
+            Self::Unauthorized(_)
+                | Self::Token(_)
+                | Self::PluginFiles(PluginFileError::Unauthorized(_))
+        )
     }
 }
 
@@ -139,8 +144,11 @@ impl CanopyClient {
             auth,
         ));
 
-        let files: Arc<dyn PluginFileClient> =
-            Arc::new(HttpPluginFileClient::new(http, server.clone()));
+        let files: Arc<dyn PluginFileClient> = Arc::new(HttpPluginFileClient::new(
+            http,
+            server.clone(),
+            Arc::clone(&tokens),
+        ));
 
         let events: Arc<dyn EventConnector> = Arc::new(
             crate::services::events::websocket::WebSocketEventConnector::new(
@@ -182,7 +190,7 @@ impl CanopyClient {
         ));
 
         let files: Arc<dyn PluginFileClient> =
-            Arc::new(HttpPluginFileClient::new(http, tenant.origin().clone()));
+            Arc::new(HttpPluginFileClient::for_tenant_cookies(http, &tenant));
 
         let events: Arc<dyn EventConnector> = Arc::new(
             crate::services::events::websocket::WebSocketEventConnector::for_tenant_cookies(
@@ -234,22 +242,22 @@ impl CanopyClient {
         self.users.list_users(instance_id, query).await
     }
 
-    /// Downloads a static asset belonging to a plugin identity, returning `None` on HTTP 404.
+    /// Downloads a static asset belonging to a plugin, returning `None` on HTTP 404.
     pub async fn get_plugin_asset(
         &self,
-        identity: &PluginIdentity,
+        name: &PluginName,
         file_path: &PluginFilePath,
     ) -> Result<Option<Vec<u8>>, ClientError> {
-        Ok(self.files.get_plugin_asset(identity, file_path).await?)
+        Ok(self.files.get_plugin_asset(name, file_path).await?)
     }
 
-    /// Downloads a plugin identity's compiled UTF-8 frontend script, returning `None` on HTTP 404.
+    /// Downloads a plugin's compiled UTF-8 frontend script, returning `None` on HTTP 404.
     pub async fn get_plugin_frontend(
         &self,
-        identity: &PluginIdentity,
+        name: &PluginName,
     ) -> Result<Option<String>, ClientError> {
         let Some(bytes) = self
-            .get_plugin_asset(identity, &PluginFilePath::frontend_script())
+            .get_plugin_asset(name, &PluginFilePath::frontend_script())
             .await?
         else {
             return Ok(None);
@@ -261,9 +269,9 @@ impl CanopyClient {
         Ok(Some(source))
     }
 
-    /// Returns the HTTP base URL for a plugin identity's static assets.
-    pub fn plugin_asset_base_url(&self, identity: &PluginIdentity) -> String {
-        self.files.plugin_asset_base_url(identity)
+    /// Returns the HTTP base URL for a plugin's static assets.
+    pub fn plugin_asset_base_url(&self, name: &PluginName) -> String {
+        self.files.plugin_asset_base_url(name)
     }
 
     /// Subscribes to live host bus events for `instance_id`, lazily starting the reconnect loop.
@@ -345,10 +353,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_plugin_frontend_fetches_frontend_script_as_utf8() {
-        let identity = PluginIdentity::new(
-            "canopy/todo".to_owned().try_into().unwrap(),
-            "1.0.0".to_owned().try_into().unwrap(),
-        );
+        let name: PluginName = "@canopy/plugin-todo".parse().unwrap();
 
         let mut files = MockPluginFileClient::new();
 
@@ -367,9 +372,29 @@ mod tests {
             Arc::new(MockUserProfileCache::new()),
         );
 
-        let source = client.get_plugin_frontend(&identity).await.unwrap();
+        let source = client.get_plugin_frontend(&name).await.unwrap();
 
         assert_eq!(source.as_deref(), Some("export default () => null;"));
+
+        let mut unauthorized_files = MockPluginFileClient::new();
+
+        unauthorized_files
+            .expect_get_plugin_asset()
+            .once()
+            .returning(|_, _| Err(PluginFileError::Unauthorized(anyhow::anyhow!("expired"))));
+
+        let failing_client = CanopyClient::new(
+            Arc::new(MockCanopyApi::new()),
+            Arc::new(unauthorized_files),
+            None,
+            Arc::new(MockEventConnector::new()),
+            Arc::new(crate::services::live::MockLiveConnector::new()),
+            Arc::new(MockUserProfileCache::new()),
+        );
+
+        let err = failing_client.get_plugin_frontend(&name).await.unwrap_err();
+
+        assert!(err.is_auth_failure());
     }
 
     #[tokio::test]

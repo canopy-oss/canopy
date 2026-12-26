@@ -11,6 +11,10 @@ mod m20261222_000010_drop_user_avatar_url;
 mod m20261223_000011_oauth_pending_requested_tenant;
 mod m20261223_000012_decoupled_oauth_broker;
 mod m20261223_000013_live_objects;
+mod m20261224_000014_installed_plugins;
+mod m20261224_000015_plugin_blobs;
+mod m20261224_000016_drop_plugin_instance_version;
+mod m20261224_000017_default_plugins;
 
 use anyhow::{Result, ensure};
 use sea_orm::DatabaseConnection;
@@ -34,6 +38,10 @@ impl MigratorTrait for Migrator {
             Box::new(m20261223_000011_oauth_pending_requested_tenant::Migration),
             Box::new(m20261223_000012_decoupled_oauth_broker::Migration),
             Box::new(m20261223_000013_live_objects::Migration),
+            Box::new(m20261224_000014_installed_plugins::Migration),
+            Box::new(m20261224_000015_plugin_blobs::Migration),
+            Box::new(m20261224_000016_drop_plugin_instance_version::Migration),
+            Box::new(m20261224_000017_default_plugins::Migration),
         ]
     }
 }

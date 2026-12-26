@@ -4,8 +4,8 @@ use canopy_server_repositories::{
     oauth::{PendingOAuthAuthorization, PendingOAuthAuthorizationRepository},
     pending_login::{PendingLogin, PendingLoginRepository},
     plugin::{
-        CollectionKey, CompositeKey, JsonObject, NewPluginInstance, PluginIdentity,
-        PluginInstanceId, PluginRepository, PluginRepositoryError, Put, RangeKey,
+        CollectionKey, CompositeKey, JsonObject, NewPluginInstance, PluginInstanceId, PluginName,
+        PluginRepository, PluginRepositoryError, Put, RangeKey,
     },
     tenant::{
         AuthConfig, NewTenant, TenantId, TenantOidcConfig, TenantRepository, TenantRepositoryError,
@@ -60,22 +60,76 @@ pub async fn migrations_are_idempotent(db: &Db) {
 pub async fn tenant_crud_and_slug_uniqueness(db: &Db) {
     let repo = SeaOrmTenantRepository::new(db.clone());
     let slug = format!("acme-{}", Uuid::new_v4().simple());
-    let parsed_slug = slug.parse().unwrap();
+    let parsed_slug: canopy_server_repositories::tenant::TenantSlug = slug.parse().unwrap();
 
-    let created = repo
-        .create(NewTenant {
+    // Committing without setting a root plugin instance must fail and roll back the tenant row.
+    let incomplete_tx = repo
+        .begin_create(NewTenant {
+            slug: parsed_slug.clone(),
+            auth: AuthConfig::Disabled,
+        })
+        .await
+        .unwrap();
+
+    assert!(incomplete_tx.commit().await.is_err());
+    assert!(repo.get_by_slug(&parsed_slug).await.unwrap().is_none());
+
+    // Dropping a creation transaction without committing rolls back the tenant row.
+    {
+        let mut dropped_tx = repo
+            .begin_create(NewTenant {
+                slug: parsed_slug.clone(),
+                auth: AuthConfig::Disabled,
+            })
+            .await
+            .unwrap();
+
+        let non_root = dropped_tx
+            .set_root_plugin_instance(
+                Uuid::nil().into(),
+                NewPluginInstance {
+                    plugin: "@canopy/plugin-workspace".parse().unwrap(),
+                    parent: Some(PluginInstanceId::from(Uuid::new_v4())),
+                    config: JsonObject::new(),
+                    metadata: JsonObject::new(),
+                },
+            )
+            .await;
+
+        assert!(non_root.is_err());
+    }
+
+    assert!(repo.get_by_slug(&parsed_slug).await.unwrap().is_none());
+
+    let mut tx = repo
+        .begin_create(NewTenant {
             slug: parsed_slug,
             auth: AuthConfig::Disabled,
         })
         .await
         .unwrap();
 
+    let initial_root = tx
+        .set_root_plugin_instance(
+            Uuid::nil().into(),
+            NewPluginInstance {
+                plugin: "@canopy/plugin-workspace".parse().unwrap(),
+                parent: None,
+                config: JsonObject::new(),
+                metadata: JsonObject::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let created = tx.commit().await.unwrap();
+
     assert_eq!(created.slug.as_ref(), slug);
     assert!(matches!(created.auth, AuthConfig::Disabled));
-    assert!(created.root_plugin_instance.is_none());
+    assert_eq!(created.root_plugin_instance, initial_root.id);
 
     let conflict = repo
-        .create(NewTenant {
+        .begin_create(NewTenant {
             slug: slug.to_uppercase().parse().unwrap(),
             auth: AuthConfig::Disabled,
         })
@@ -85,6 +139,7 @@ pub async fn tenant_crud_and_slug_uniqueness(db: &Db) {
 
     let fetched = repo.get(created.id).await.unwrap().unwrap();
     assert_eq!(fetched.id, created.id);
+    assert_eq!(fetched.root_plugin_instance, initial_root.id);
 
     let by_slug = repo.get_by_slug(&created.slug).await.unwrap().unwrap();
     assert_eq!(by_slug.id, created.id);
@@ -105,18 +160,11 @@ pub async fn tenant_crud_and_slug_uniqueness(db: &Db) {
     super::seed_instance(db, created.id, root_id).await;
 
     let updated = repo
-        .set_root_plugin_instance(created.id, Some(root_id))
+        .set_root_plugin_instance(created.id, root_id)
         .await
         .unwrap();
 
-    assert_eq!(updated.root_plugin_instance, Some(root_id));
-
-    let cleared = repo
-        .set_root_plugin_instance(created.id, None)
-        .await
-        .unwrap();
-
-    assert!(cleared.root_plugin_instance.is_none());
+    assert_eq!(updated.root_plugin_instance, root_id);
 
     let deleted = repo.delete(created.id).await.unwrap().unwrap();
     assert_eq!(deleted.id, created.id);
@@ -452,10 +500,7 @@ pub async fn plugin_instances_cascade_and_transactions(db: &Db) {
                 t,
                 super::actor(),
                 NewPluginInstance {
-                    plugin: PluginIdentity {
-                        name: "example/plugin".parse().unwrap(),
-                        version: "1.0.0".parse().unwrap(),
-                    },
+                    plugin: "@example/plugin".parse().unwrap(),
                     parent,
                     metadata: JsonObject::new(),
                     config: object(json!({"ok": true})),
@@ -530,10 +575,7 @@ pub async fn plugin_instances_cascade_and_transactions(db: &Db) {
 
     let rolled_back = tx
         .create_instance(NewPluginInstance {
-            plugin: PluginIdentity {
-                name: "example/tx".parse().unwrap(),
-                version: "1.0.0".parse().unwrap(),
-            },
+            plugin: "@example/tx".parse().unwrap(),
             parent: None,
             metadata: JsonObject::new(),
             config: JsonObject::new(),
@@ -574,10 +616,7 @@ pub async fn plugin_instances_cascade_and_transactions(db: &Db) {
 
     let committed = tx
         .create_instance(NewPluginInstance {
-            plugin: PluginIdentity {
-                name: "example/tx".parse().unwrap(),
-                version: "1.0.0".parse().unwrap(),
-            },
+            plugin: "@example/tx".parse().unwrap(),
             parent: None,
             metadata: JsonObject::new(),
             config: JsonObject::new(),
@@ -626,10 +665,7 @@ pub async fn instance_config_and_metadata_patches(db: &Db) {
                 tenant,
                 super::actor(),
                 NewPluginInstance {
-                    plugin: PluginIdentity {
-                        name: "example/plugin".parse().unwrap(),
-                        version: "1.0.0".parse().unwrap(),
-                    },
+                    plugin: "@example/plugin".parse().unwrap(),
                     parent,
                     metadata: JsonObject::new(),
                     config: object(json!({ "theme": "dark" })),
@@ -838,10 +874,7 @@ pub async fn foreign_keys_and_direct_cascades(db: &Db) {
     super::seed_tenant(db, other_tenant).await;
 
     let instance = NewPluginInstance {
-        plugin: PluginIdentity {
-            name: "example/child".parse().unwrap(),
-            version: "1.0.0".parse().unwrap(),
-        },
+        plugin: "@example/child".parse().unwrap(),
         parent: Some(root),
         metadata: JsonObject::new(),
         config: JsonObject::new(),
@@ -863,13 +896,13 @@ pub async fn foreign_keys_and_direct_cascades(db: &Db) {
 
     assert!(
         tenants
-            .set_root_plugin_instance(other_tenant, Some(child.id))
+            .set_root_plugin_instance(other_tenant, child.id)
             .await
             .is_err()
     );
 
     tenants
-        .set_root_plugin_instance(tenant, Some(child.id))
+        .set_root_plugin_instance(tenant, child.id)
         .await
         .unwrap();
 
@@ -915,15 +948,7 @@ pub async fn foreign_keys_and_direct_cascades(db: &Db) {
             .is_none()
     );
 
-    assert!(
-        tenants
-            .get(tenant)
-            .await
-            .unwrap()
-            .unwrap()
-            .root_plugin_instance
-            .is_none()
-    );
+    assert!(tenants.get(tenant).await.is_err());
 }
 
 pub async fn plugin_access(db: &Db) {
@@ -959,30 +984,42 @@ pub async fn plugin_access(db: &Db) {
         .unwrap()
         .id;
 
-    let instance = |parent, version: &str| NewPluginInstance {
-        plugin: PluginIdentity::new("canopy/todo".parse().unwrap(), version.parse().unwrap()),
+    let instance = |parent, name: &str| NewPluginInstance {
+        plugin: name.parse().unwrap(),
         parent,
         config: JsonObject::new(),
         metadata: object(json!({"title": "Roadmap"})),
     };
 
     let root = repo
-        .create_instance(tenant, alice, instance(None, "1"))
+        .create_instance(tenant, alice, instance(None, "@canopy/plugin-workspace"))
         .await
         .unwrap();
 
     let child = repo
-        .create_instance(tenant, alice, instance(Some(root.id), "1"))
+        .create_instance(
+            tenant,
+            alice,
+            instance(Some(root.id), "@canopy/plugin-todo"),
+        )
         .await
         .unwrap();
 
     let sibling = repo
-        .create_instance(tenant, alice, instance(Some(root.id), "2"))
+        .create_instance(
+            tenant,
+            alice,
+            instance(Some(root.id), "@canopy/plugin-chat"),
+        )
         .await
         .unwrap();
 
     let grandchild = repo
-        .create_instance(tenant, alice, instance(Some(child.id), "1"))
+        .create_instance(
+            tenant,
+            alice,
+            instance(Some(child.id), "@canopy/plugin-todo"),
+        )
         .await
         .unwrap();
 
@@ -1094,7 +1131,7 @@ pub async fn plugin_access(db: &Db) {
         .list_children(
             root.id,
             ChildQuery {
-                plugin: Some(child.identity.clone()),
+                plugin: Some(child.plugin.clone()),
                 after: None,
                 limit: page_limit,
             },
@@ -1215,7 +1252,7 @@ pub async fn child_pages(db: &Db) {
     for _ in 0..max_page_size.get() + 3 {
         let child = tx
             .create_instance(NewPluginInstance {
-                plugin: PluginIdentity::new("example/item".parse().unwrap(), "1".parse().unwrap()),
+                plugin: "@example/item".parse().unwrap(),
                 parent: Some(root),
                 metadata: JsonObject::new(),
                 config: JsonObject::new(),
@@ -1355,13 +1392,17 @@ pub async fn access_cascades(db: &Db) {
     let root = PluginInstanceId::from(Uuid::new_v4());
 
     super::seed_instance(db, tenant, root).await;
+    tenants
+        .set_root_plugin_instance(tenant, root)
+        .await
+        .unwrap();
 
     let first = repo
         .create_instance(
             tenant,
             alice,
             NewPluginInstance {
-                plugin: PluginIdentity::new("canopy/todo".parse().unwrap(), "1".parse().unwrap()),
+                plugin: "@canopy/plugin-todo".parse().unwrap(),
                 parent: Some(root),
                 config: JsonObject::new(),
                 metadata: JsonObject::new(),
@@ -1376,7 +1417,7 @@ pub async fn access_cascades(db: &Db) {
             tenant,
             alice,
             NewPluginInstance {
-                plugin: PluginIdentity::new("canopy/todo".parse().unwrap(), "1".parse().unwrap()),
+                plugin: "@canopy/plugin-todo".parse().unwrap(),
                 parent: Some(root),
                 config: JsonObject::new(),
                 metadata: JsonObject::new(),
@@ -1488,15 +1529,17 @@ pub async fn oauth_repository_contract(db: &Db) {
     let users = SeaOrmUserRepository::new(db.clone());
     let oauth = SeaOrmPendingOAuthAuthorizationRepository::new(db.clone());
 
-    let tenant = tenants
-        .create(NewTenant {
+    let tenant = super::create_tenant(
+        &tenants,
+        NewTenant {
             slug: format!("oauth-{}", Uuid::new_v4().simple())
                 .parse()
                 .unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
     let user = users
         .create(tenant.id, human_user("oauth-user@example.test"))
@@ -1580,25 +1623,29 @@ pub async fn sessions(db: &Db) {
     let sessions = SeaOrmSessionRepository::new(db.clone());
     let now = Utc::now();
 
-    let tenant = tenants
-        .create(NewTenant {
+    let tenant = super::create_tenant(
+        &tenants,
+        NewTenant {
             slug: format!("sess-a-{}", Uuid::new_v4().simple())
                 .parse()
                 .unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
-    let other_tenant = tenants
-        .create(NewTenant {
+    let other_tenant = super::create_tenant(
+        &tenants,
+        NewTenant {
             slug: format!("sess-b-{}", Uuid::new_v4().simple())
                 .parse()
                 .unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
     let user = users
         .create(tenant.id, human_user("alice@example.test"))
@@ -1687,15 +1734,17 @@ pub async fn agent_users_crud_and_cascade(db: &Db) {
     let tenants = SeaOrmTenantRepository::new(db.clone());
     let users = SeaOrmUserRepository::new(db.clone());
 
-    let tenant = tenants
-        .create(NewTenant {
+    let tenant = super::create_tenant(
+        &tenants,
+        NewTenant {
             slug: format!("agents-{}", Uuid::new_v4().simple())
                 .parse()
                 .unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
     let admin = users
         .create(tenant.id, human_user("admin@agents.test"))
@@ -1816,7 +1865,7 @@ pub async fn acp_sessions_atomic_claim_and_isolation(db: &Db) {
             AcpSessionId, AcpSessionRepository, AcpSessionRepositoryError, AcpSessionState,
             AcpSessionSubscriptionFilter, NewAcpSession, NewAcpSessionSubscription,
         },
-        plugin::{NewPluginInstance, PluginIdentity, PluginRepository},
+        plugin::{NewPluginInstance, PluginRepository},
         users::AgentTransportConfig,
     };
     use canopy_server_repositories_seaorm::SeaOrmAcpSessionRepository;
@@ -1826,23 +1875,27 @@ pub async fn acp_sessions_atomic_claim_and_isolation(db: &Db) {
     let plugins = SeaOrmPluginRepository::new(db.clone());
     let sessions = SeaOrmAcpSessionRepository::new(db.clone());
 
-    let tenant = tenants
-        .create(NewTenant {
+    let tenant = super::create_tenant(
+        &tenants,
+        NewTenant {
             slug: format!("acp-{}", Uuid::new_v4().simple()).parse().unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
-    let other_tenant = tenants
-        .create(NewTenant {
+    let other_tenant = super::create_tenant(
+        &tenants,
+        NewTenant {
             slug: format!("acp-other-{}", Uuid::new_v4().simple())
                 .parse()
                 .unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
     let agent = users
         .create(
@@ -1871,10 +1924,7 @@ pub async fn acp_sessions_atomic_claim_and_isolation(db: &Db) {
             tenant.id,
             agent.id,
             NewPluginInstance {
-                plugin: PluginIdentity::new(
-                    "canopy/chat".parse().unwrap(),
-                    "0.1.0".parse().unwrap(),
-                ),
+                plugin: "@canopy/plugin-chat".parse().unwrap(),
                 parent: None,
                 config: Default::default(),
                 metadata: Default::default(),
@@ -2118,25 +2168,29 @@ pub async fn rpc_idempotency_keys_lifecycle_and_isolation(db: &Db) {
     let plugins = SeaOrmPluginRepository::new(db.clone());
     let idempotency = SeaOrmIdempotencyRepository::new(db.clone());
 
-    let tenant = tenants
-        .create(NewTenant {
+    let tenant = super::create_tenant(
+        &tenants,
+        NewTenant {
             slug: format!("idem-a-{}", Uuid::new_v4().simple())
                 .parse()
                 .unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
-    let other_tenant = tenants
-        .create(NewTenant {
+    let other_tenant = super::create_tenant(
+        &tenants,
+        NewTenant {
             slug: format!("idem-b-{}", Uuid::new_v4().simple())
                 .parse()
                 .unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
     let user = users
         .create(tenant.id, human_user("alice@idem.test"))
@@ -2153,7 +2207,7 @@ pub async fn rpc_idempotency_keys_lifecycle_and_isolation(db: &Db) {
         .await
         .unwrap();
 
-    let plugin = PluginIdentity::new("acme/demo".parse().unwrap(), "1.0.0".parse().unwrap());
+    let plugin: PluginName = "@acme/demo".parse().unwrap();
 
     let instance = plugins
         .create_instance(
@@ -2497,15 +2551,17 @@ pub async fn tasks_queue_fifo_leasing_and_cleanup(db: &Db) {
     let plugins = SeaOrmPluginRepository::new(db.clone());
     let tasks = SeaOrmTaskRepository::new(db.clone());
 
-    let tenant = tenants
-        .create(NewTenant {
+    let tenant = super::create_tenant(
+        &tenants,
+        NewTenant {
             slug: format!("tasks-{}", Uuid::new_v4().simple())
                 .parse()
                 .unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
     let user = users
         .create(tenant.id, human_user("worker@tasks.test"))
@@ -2812,13 +2868,15 @@ pub async fn live_objects_contract(db: &Db) {
 
     let slug = format!("live-{}", Uuid::new_v4().simple());
 
-    let tenant = tenants
-        .create(NewTenant {
+    let tenant = super::create_tenant(
+        &tenants,
+        NewTenant {
             slug: slug.parse().unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
     let alice = users
         .create(tenant.id, human_user("alice-live@example.com"))
@@ -2830,15 +2888,12 @@ pub async fn live_objects_contract(db: &Db) {
         .await
         .unwrap();
 
-    let identity =
-        PluginIdentity::new("canopy/document".parse().unwrap(), "1.0.0".parse().unwrap());
-
     let instance = plugins
         .create_instance(
             tenant.id,
             alice.id,
             NewPluginInstance {
-                plugin: identity,
+                plugin: "@canopy/plugin-document".parse().unwrap(),
                 parent: None,
                 config: Default::default(),
                 metadata: Default::default(),
@@ -3084,4 +3139,491 @@ pub async fn live_objects_contract(db: &Db) {
 
     assert!(repo.get(tenant.id, first.id).await.unwrap().is_none());
     assert!(repo.get(tenant.id, unnamed_a.id).await.unwrap().is_none());
+}
+
+pub async fn installed_plugins_contract(db: &Db) {
+    use canopy_server_repositories::plugin::{NewInstalledPlugin, PluginDigest, PluginVersion};
+
+    let tenants = SeaOrmTenantRepository::new(db.clone());
+    let users = SeaOrmUserRepository::new(db.clone());
+    let plugins = SeaOrmPluginRepository::new(db.clone());
+
+    let tenant_a = super::create_tenant(
+        &tenants,
+        NewTenant {
+            slug: format!("plugins-a-{}", Uuid::new_v4().simple())
+                .parse()
+                .unwrap(),
+            auth: AuthConfig::Disabled,
+        },
+    )
+    .await
+    .unwrap();
+
+    let tenant_b = super::create_tenant(
+        &tenants,
+        NewTenant {
+            slug: format!("plugins-b-{}", Uuid::new_v4().simple())
+                .parse()
+                .unwrap(),
+            auth: AuthConfig::Disabled,
+        },
+    )
+    .await
+    .unwrap();
+
+    let alice = users
+        .create(tenant_a.id, human_user("alice@plugins.test"))
+        .await
+        .unwrap();
+
+    let bob = users
+        .create(tenant_b.id, human_user("bob@plugins.test"))
+        .await
+        .unwrap();
+
+    let chat_name: PluginName = "@canopy/plugin-chat".parse().unwrap();
+    let v1: PluginVersion = "1.0.0".parse().unwrap();
+    let v2: PluginVersion = "2.0.0".parse().unwrap();
+    let todo_name: PluginName = "todo-plugin".parse().unwrap();
+
+    let digest_a = PluginDigest::new("a".repeat(64)).unwrap();
+    let digest_b = PluginDigest::new("b".repeat(64)).unwrap();
+
+    let installed = plugins
+        .upsert_installed_plugin(
+            tenant_a.id,
+            alice.id,
+            NewInstalledPlugin {
+                name: chat_name.clone(),
+                version: v1.clone(),
+                display_name: Some("Channel".into()),
+                description: Some("Team chat".into()),
+                config_schema: Some(json!({ "type": "object" })),
+                digest: digest_a.clone(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(installed.name, chat_name);
+    assert_eq!(installed.version, v1);
+    assert_eq!(installed.display_name.as_deref(), Some("Channel"));
+    assert_eq!(installed.digest, digest_a);
+
+    // Same digest installed in tenant B increments digest reference count without leaking across tenants.
+    plugins
+        .upsert_installed_plugin(
+            tenant_b.id,
+            bob.id,
+            NewInstalledPlugin {
+                name: todo_name,
+                version: v1.clone(),
+                display_name: Some("Todo".into()),
+                description: None,
+                config_schema: None,
+                digest: digest_a.clone(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        plugins
+            .count_installed_plugin_digest(&digest_a)
+            .await
+            .unwrap(),
+        2
+    );
+
+    // Upserting the same (tenant, name) with a newer version replaces the single installed record.
+    let updated = plugins
+        .upsert_installed_plugin(
+            tenant_a.id,
+            alice.id,
+            NewInstalledPlugin {
+                name: chat_name.clone(),
+                version: v2.clone(),
+                display_name: Some("Chat Room".into()),
+                description: Some("Updated".into()),
+                config_schema: None,
+                digest: digest_b.clone(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(updated.name, chat_name);
+    assert_eq!(updated.version, v2);
+    assert_eq!(updated.display_name.as_deref(), Some("Chat Room"));
+    assert_eq!(updated.digest, digest_b);
+
+    assert_eq!(
+        plugins
+            .count_installed_plugin_digest(&digest_a)
+            .await
+            .unwrap(),
+        1
+    );
+
+    assert_eq!(
+        plugins
+            .count_installed_plugin_digest(&digest_b)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let list_a = plugins.list_installed_plugins(tenant_a.id).await.unwrap();
+    assert_eq!(list_a.len(), 1);
+    assert_eq!(list_a[0].name, chat_name);
+    assert_eq!(list_a[0].version, v2);
+
+    let mut tx = plugins
+        .begin_transaction(tenant_a.id, alice.id)
+        .await
+        .unwrap();
+    assert_eq!(tx.list_installed_plugins().await.unwrap().len(), 1);
+
+    assert_eq!(
+        tx.get_installed_plugin(&chat_name)
+            .await
+            .unwrap()
+            .map(|p| p.digest),
+        Some(digest_b.clone())
+    );
+
+    tx.commit().await.unwrap();
+
+    let mut tx = plugins
+        .begin_transaction(tenant_a.id, alice.id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        tx.get_root_plugin_instance().await.unwrap(),
+        tenant_a.root_plugin_instance,
+    );
+
+    let root_instance = tx
+        .create_instance(NewPluginInstance {
+            plugin: chat_name.clone(),
+            parent: None,
+            config: JsonObject::new(),
+            metadata: JsonObject::new(),
+        })
+        .await
+        .unwrap();
+
+    tx.set_root_plugin_instance(root_instance.id).await.unwrap();
+
+    assert_eq!(
+        tx.get_root_plugin_instance().await.unwrap(),
+        root_instance.id,
+    );
+
+    tx.commit().await.unwrap();
+
+    assert_eq!(
+        tenants
+            .get(tenant_a.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .root_plugin_instance,
+        root_instance.id,
+    );
+
+    // Replacing and rolling back leaves the committed root pointer and instance intact.
+    let mut tx = plugins
+        .begin_transaction(tenant_a.id, alice.id)
+        .await
+        .unwrap();
+
+    let replaced = tx
+        .create_instance(NewPluginInstance {
+            plugin: chat_name.clone(),
+            parent: None,
+            config: JsonObject::new(),
+            metadata: JsonObject::new(),
+        })
+        .await
+        .unwrap();
+
+    tx.set_root_plugin_instance(replaced.id).await.unwrap();
+    tx.delete_instance(root_instance.id).await.unwrap();
+    tx.rollback().await.unwrap();
+
+    assert_eq!(
+        tenants
+            .get(tenant_a.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .root_plugin_instance,
+        root_instance.id,
+    );
+
+    assert!(
+        plugins
+            .get_instance(tenant_a.id, replaced.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    assert_eq!(
+        plugins
+            .count_instances_for_plugin(tenant_a.id, &chat_name)
+            .await
+            .unwrap(),
+        1
+    );
+
+    plugins
+        .delete_instance(tenant_a.id, root_instance.id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        plugins
+            .count_instances_for_plugin(tenant_a.id, &chat_name)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let deleted = plugins
+        .delete_installed_plugin(tenant_a.id, &chat_name)
+        .await
+        .unwrap();
+
+    assert_eq!(deleted.as_ref().map(|p| &p.name), Some(&chat_name));
+    assert_eq!(deleted.as_ref().map(|p| &p.version), Some(&v2));
+
+    assert!(
+        plugins
+            .get_installed_plugin(tenant_a.id, &chat_name)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let past = Utc::now() - chrono::Duration::hours(2);
+    let recent = Utc::now();
+    let cutoff = Utc::now() - chrono::Duration::hours(1);
+
+    plugins.touch_plugin_blob(&digest_a, past).await.unwrap();
+    plugins.touch_plugin_blob(&digest_b, past).await.unwrap();
+
+    // `digest_a` is still referenced by tenant_b, while `digest_b` is unreferenced and expired.
+    let expired = plugins
+        .list_expired_unreferenced_plugin_blobs(cutoff, 10)
+        .await
+        .unwrap();
+
+    assert_eq!(expired, vec![digest_b.clone()]);
+
+    let mut sweep = plugins.begin_blob_sweep_transaction().await.unwrap();
+
+    assert!(
+        !sweep
+            .lock_expired_unreferenced(&digest_a, cutoff)
+            .await
+            .unwrap()
+    );
+
+    assert!(
+        sweep
+            .lock_expired_unreferenced(&digest_b, cutoff)
+            .await
+            .unwrap()
+    );
+
+    sweep.delete_blob_record(&digest_b).await.unwrap();
+    sweep.commit().await.unwrap();
+
+    assert!(
+        plugins
+            .list_expired_unreferenced_plugin_blobs(cutoff, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Touching an unreferenced blob refreshes its timestamp past the cutoff.
+    plugins.touch_plugin_blob(&digest_b, recent).await.unwrap();
+
+    assert!(
+        plugins
+            .list_expired_unreferenced_plugin_blobs(cutoff, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Server-wide default plugins are visible across tenants, can be overridden or disabled per tenant,
+    // and protect their digests from blob GC.
+    let workspace_name: PluginName = "@canopy/plugin-workspace".parse().unwrap();
+    let digest_default = PluginDigest::new("c".repeat(64)).unwrap();
+    let digest_override = PluginDigest::new("d".repeat(64)).unwrap();
+
+    plugins
+        .touch_plugin_blob(&digest_default, past)
+        .await
+        .unwrap();
+
+    let default_ws = plugins
+        .upsert_default_plugin(NewInstalledPlugin {
+            name: workspace_name.clone(),
+            version: v1.clone(),
+            display_name: Some("Workspace".into()),
+            description: Some("Default workspace".into()),
+            config_schema: None,
+            digest: digest_default.clone(),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(default_ws.name, workspace_name);
+    assert_eq!(default_ws.digest, digest_default);
+
+    // Default plugin protects its blob from expiry and shows up in both tenants.
+    assert_eq!(
+        plugins
+            .count_installed_plugin_digest(&digest_default)
+            .await
+            .unwrap(),
+        1
+    );
+
+    assert!(
+        plugins
+            .list_expired_unreferenced_plugin_blobs(cutoff, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert_eq!(
+        plugins
+            .get_installed_plugin(tenant_a.id, &workspace_name)
+            .await
+            .unwrap()
+            .map(|p| p.digest),
+        Some(digest_default.clone()),
+    );
+
+    // Disabling a default plugin hides it only for tenant_a.
+    let mut tx = plugins
+        .begin_transaction(tenant_a.id, alice.id)
+        .await
+        .unwrap();
+
+    tx.disable_default_plugin(&workspace_name).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert!(
+        plugins
+            .get_installed_plugin(tenant_a.id, &workspace_name)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    assert_eq!(
+        plugins
+            .get_installed_plugin(tenant_b.id, &workspace_name)
+            .await
+            .unwrap()
+            .map(|p| p.digest),
+        Some(digest_default.clone()),
+    );
+
+    // Re-enabling restores visibility of the server default for tenant_a.
+    let mut tx = plugins
+        .begin_transaction(tenant_a.id, alice.id)
+        .await
+        .unwrap();
+
+    tx.enable_default_plugin(&workspace_name).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(
+        plugins
+            .get_installed_plugin(tenant_a.id, &workspace_name)
+            .await
+            .unwrap()
+            .map(|p| p.digest),
+        Some(digest_default.clone()),
+    );
+
+    // Tenant_a creating an instance counts as unoverridden until tenant_a installs an override.
+    let ws_inst = plugins
+        .create_instance(
+            tenant_a.id,
+            alice.id,
+            NewPluginInstance {
+                plugin: workspace_name.clone(),
+                parent: None,
+                config: JsonObject::new(),
+                metadata: JsonObject::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        plugins
+            .count_unoverridden_instances_for_default_plugin(&workspace_name)
+            .await
+            .unwrap(),
+        1
+    );
+
+    plugins
+        .upsert_installed_plugin(
+            tenant_a.id,
+            alice.id,
+            NewInstalledPlugin {
+                name: workspace_name.clone(),
+                version: v2.clone(),
+                display_name: Some("Custom Workspace".into()),
+                description: None,
+                config_schema: None,
+                digest: digest_override.clone(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        plugins
+            .get_installed_plugin(tenant_a.id, &workspace_name)
+            .await
+            .unwrap()
+            .map(|p| p.digest),
+        Some(digest_override),
+    );
+
+    assert_eq!(
+        plugins
+            .count_unoverridden_instances_for_default_plugin(&workspace_name)
+            .await
+            .unwrap(),
+        0
+    );
+
+    plugins
+        .delete_instance(tenant_a.id, ws_inst.id)
+        .await
+        .unwrap();
+
+    assert!(
+        plugins
+            .delete_default_plugin(&workspace_name)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

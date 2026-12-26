@@ -1,6 +1,8 @@
-use canopy_plugin_cache::PluginCacheError;
 use canopy_protocol::rpc::PluginStatus;
-use canopy_services::rpc::{PluginData, PluginExecutorError};
+use canopy_services::{
+    plugins::PluginDataCacheError,
+    rpc::{PluginData, PluginExecutorError},
+};
 
 /// Errors produced by [`crate::QuickJsPluginExecutor`].
 #[derive(Debug, thiserror::Error)]
@@ -39,8 +41,8 @@ impl From<tokio::time::error::Elapsed> for QuickJsExecutorError {
     }
 }
 
-impl From<PluginCacheError> for QuickJsExecutorError {
-    fn from(error: PluginCacheError) -> Self {
+impl From<PluginDataCacheError> for QuickJsExecutorError {
+    fn from(error: PluginDataCacheError) -> Self {
         Self::Internal(error.into())
     }
 }

@@ -1,8 +1,21 @@
 {
   "name": "@canopy/plugin-document",
   "version": "1.0.0",
+  "description": "Collaborative rich-text document with comments",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "canopy plugin build",
+    "prepack": "canopy plugin build"
+  },
+  "canopy": {
+    "displayName": "Document",
+    "frontend": "src/frontend.tsx",
+    "server": "src/service.ts"
+  },
   "dependencies": {
     "@canopy/plugin-sdk": "*"
   }

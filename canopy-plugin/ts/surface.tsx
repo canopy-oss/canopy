@@ -14,7 +14,6 @@ const NativePluginSurface = nativeComponent<{ surfaceId: string }, {}>(
 export interface PluginSurfaceProps {
   instanceId: string;
   name: string;
-  version: string;
   class?: string;
   style?: Record<string, unknown>;
 }
@@ -28,7 +27,6 @@ export function PluginSurface(props: PluginSurfaceProps) {
     const req: MountSurfaceRequest = {
       instanceId: props.instanceId,
       name: props.name,
-      version: props.version,
     };
 
     let cancelled = false;

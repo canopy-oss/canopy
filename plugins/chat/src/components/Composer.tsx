@@ -2,8 +2,10 @@ import { platform, resource, signal, Text, View } from "nsh";
 import { EmojiPicker } from "nsh/base";
 import { Avatar, AvatarBadge, Button, Popover, Spinner, Textarea } from "nsh-longbridge";
 import type { UserPage, UserProfile, UserQuery } from "@canopy/plugin-sdk/client";
-import { collectMentionIds, findActiveMention, formatMentionToken } from "../chat";
+import { collectMentionIds, findActiveMention, formatError, formatMentionToken } from "../chat";
 import { ChatIcon } from "../icons";
+import type { AllowedTabDescriptor, ChatMessageInput } from "../service";
+import { PluginPickerDialog, type PluginPickerSubmission } from "./PluginPickerDialog";
 
 export interface ComposerProps {
   placeholder: string;
@@ -11,8 +13,9 @@ export interface ComposerProps {
   disabled: boolean;
   inThread?: boolean;
   currentUserId?: string | null;
+  allowedPlugins: readonly AllowedTabDescriptor[];
   listUsers: (query?: UserQuery) => Promise<UserPage>;
-  onSend: (body: string, mentionIds: string[]) => Promise<void>;
+  onSend: (message: ChatMessageInput, mentionIds: string[]) => Promise<void>;
 }
 
 export function Composer(props: ComposerProps) {
@@ -20,6 +23,9 @@ export function Composer(props: ComposerProps) {
   const caret = signal(0);
   const sending = signal(false);
   const emojiOpen = signal(false);
+  const insertMenuOpen = signal(false);
+  const pluginDialogOpen = signal(false);
+  const pluginDialogError = signal<string | null>(null);
   const trackedMentions = signal<Map<string, string>>(new Map());
 
   const activeMention = () => findActiveMention(text(), caret());
@@ -89,10 +95,50 @@ export function Composer(props: ComposerProps) {
     sending.set(true);
 
     try {
-      await props.onSend(body, mentionIds);
+      await props.onSend({ type: "text", body }, mentionIds);
       text.set("");
       caret.set(0);
       trackedMentions.set(new Map());
+    } finally {
+      sending.set(false);
+    }
+  };
+
+  const openPluginDialog = () => {
+    insertMenuOpen.set(false);
+    pluginDialogError.set(null);
+    pluginDialogOpen.set(true);
+  };
+
+  const submitPlugin = async (submission: PluginPickerSubmission) => {
+    if (sending() || props.disabled) {
+      return;
+    }
+
+    const mentionIds = collectMentionIds(submission.caption, trackedMentions());
+    sending.set(true);
+    pluginDialogError.set(null);
+
+    try {
+      await props.onSend(
+        {
+          type: "plugin",
+          plugin_name: submission.plugin.name,
+          ...(submission.name ? { title: submission.name } : {}),
+          ...(Object.keys(submission.userConfig).length > 0
+            ? { config: submission.userConfig }
+            : {}),
+          ...(submission.caption ? { body: submission.caption } : {}),
+        },
+        mentionIds,
+      );
+
+      text.set("");
+      caret.set(0);
+      trackedMentions.set(new Map());
+      pluginDialogOpen.set(false);
+    } catch (err: unknown) {
+      pluginDialogError.set(formatError(err));
     } finally {
       sending.set(false);
     }
@@ -168,7 +214,51 @@ export function Composer(props: ComposerProps) {
         </View>
       )}
 
-      <View class="flex-row items-center gap-2 rounded-xl border border-border bg-muted/75 px-4 py-2 min-h-12">
+      <View class="flex-row items-center gap-2 rounded-xl border border-border bg-muted/75 pl-2.5 pr-3 py-2 min-h-12">
+        {props.allowedPlugins.length > 0 && (
+          <Popover
+            open={insertMenuOpen()}
+            onOpenChange={({ open }) => insertMenuOpen.set(open)}
+            placement="top"
+            align="start"
+            class="w-60 p-1.5 gap-0.5"
+            trigger={
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                disabled={props.disabled || sending()}
+                tooltip="Insert into message"
+                accessibilityLabel="Insert into message"
+                class="size-8 rounded-lg text-muted-foreground hover:text-foreground"
+              >
+                <ChatIcon name="plus" size={18} class="tint-foreground/80" />
+              </Button>
+            }
+          >
+            <Text class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-2.5 py-1">
+              Insert
+            </Text>
+
+            <View
+              role="button"
+              accessibilityLabel="Insert plugin"
+              onPress={openPluginDialog}
+              class="flex-row items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-accent transition-colors"
+            >
+              <View class="size-7 rounded-md bg-primary/12 border border-primary/20 items-center justify-center shrink-0">
+                <ChatIcon name="blocks" size={14} class="tint-primary" />
+              </View>
+              <View class="flex-1 min-w-0">
+                <Text class="text-sm font-medium text-foreground">Plugin</Text>
+                <Text class="text-xs text-muted-foreground">
+                  Send an interactive plugin
+                </Text>
+              </View>
+            </View>
+          </Popover>
+        )}
+
         <Textarea
           value={text()}
           variant="unstyled"
@@ -236,6 +326,23 @@ export function Composer(props: ComposerProps) {
           )}
         </View>
       </View>
+
+      <PluginPickerDialog
+        mode="message"
+        open={pluginDialogOpen}
+        onOpenChange={(open) => {
+          pluginDialogOpen.set(open);
+          if (!open) {
+            pluginDialogError.set(null);
+          }
+        }}
+        allowed={() => props.allowedPlugins}
+        busy={sending}
+        disabled={() => props.disabled}
+        error={pluginDialogError}
+        initialCaption={text}
+        onSubmit={submitPlugin}
+      />
     </View>
   );
 }

@@ -375,7 +375,7 @@ fn build_service(
                     id,
                     slug: "acme".parse().unwrap(),
                     auth: configs.pop_front().unwrap(),
-                    root_plugin_instance: None,
+                    root_plugin_instance: Uuid::nil().into(),
                 }))
             });
     }

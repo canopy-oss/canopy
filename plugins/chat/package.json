@@ -1,8 +1,21 @@
 {
   "name": "@canopy/plugin-chat",
   "version": "1.0.0",
+  "description": "Channel chat with Markdown, threads, reactions, @mention agent sessions, and child tabs",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "canopy plugin build",
+    "prepack": "canopy plugin build"
+  },
+  "canopy": {
+    "displayName": "Channel",
+    "frontend": "src/frontend.tsx",
+    "server": "src/service.ts"
+  },
   "dependencies": {
     "@canopy/plugin-sdk": "*"
   }

@@ -411,7 +411,7 @@ async fn group_routes_require_admin_scopes_for_bearer_tokens() {
         Ok(Some(Tenant {
             id,
             slug: "acme".parse().unwrap(),
-            root_plugin_instance: None,
+            root_plugin_instance: uuid::Uuid::nil().into(),
             auth: AuthConfig::Oidc(TenantOidcConfig {
                 issuer_url: "https://idp.example".into(),
                 client_id: "canopy".into(),
@@ -608,7 +608,7 @@ async fn service_account_routes_enforce_admin_scopes_and_reject_conflicting_patc
         Ok(Some(Tenant {
             id,
             slug: "acme".parse().unwrap(),
-            root_plugin_instance: None,
+            root_plugin_instance: uuid::Uuid::nil().into(),
             auth: AuthConfig::Oidc(TenantOidcConfig {
                 issuer_url: "https://idp.example".into(),
                 client_id: "canopy".into(),

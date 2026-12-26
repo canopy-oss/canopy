@@ -142,7 +142,7 @@ impl WebhookRepository for SeaOrmWebhookRepository {
 #[cfg(test)]
 mod tests {
     use canopy_server_repositories::{
-        plugin::{NewPluginInstance, PluginIdentity, PluginInstanceId, PluginRepository},
+        plugin::{JsonObject, NewPluginInstance, PluginInstanceId, PluginRepository},
         tenant::{AuthConfig, NewTenant, TenantId, TenantRepository},
         users::{
             HumanDetails, NewUser, ServiceAccountDetails, UserDetails, UserId, UserRepository,
@@ -176,13 +176,27 @@ mod tests {
         let plugins = SeaOrmPluginRepository::new(db.clone());
         let webhooks = SeaOrmWebhookRepository::new(db);
 
-        let tenant = tenants
-            .create(NewTenant {
+        let mut tx = tenants
+            .begin_create(NewTenant {
                 slug: "acme".parse().unwrap(),
                 auth: AuthConfig::Disabled,
             })
             .await
             .unwrap();
+
+        tx.set_root_plugin_instance(
+            Uuid::nil().into(),
+            NewPluginInstance {
+                plugin: "@canopy/plugin-workspace".parse().unwrap(),
+                parent: None,
+                config: JsonObject::new(),
+                metadata: JsonObject::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let tenant = tx.commit().await.unwrap();
 
         let admin = users
             .create(
@@ -220,10 +234,7 @@ mod tests {
                 admin.id,
                 NewPluginInstance {
                     parent: None,
-                    plugin: PluginIdentity::new(
-                        "canopy/todo".parse().unwrap(),
-                        "0.1.0".parse().unwrap(),
-                    ),
+                    plugin: "@canopy/plugin-todo".parse().unwrap(),
                     config: Default::default(),
                     metadata: Default::default(),
                 },

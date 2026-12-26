@@ -66,7 +66,7 @@ fn sample_active_account() -> ActiveAccount {
                 redirect_uri: "https://canopy.example.com/auth/callback".into(),
                 max_age_seconds: None,
             }),
-            root_plugin_instance: None,
+            root_plugin_instance: uuid::Uuid::nil().into(),
         },
         user: sample_service_account(),
     }
@@ -76,7 +76,7 @@ fn sample_described_instance() -> DescribedPluginInstance {
     DescribedPluginInstance {
         plugin: PluginDescription {
             instance_id: PluginInstanceId::from(INSTANCE_ID),
-            name: "canopy/todo".parse().unwrap(),
+            name: "@canopy/plugin-todo".parse().unwrap(),
             version: "0.1.0".parse().unwrap(),
         },
         manifest: Arc::new(PluginApiManifest {

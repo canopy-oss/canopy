@@ -2,7 +2,7 @@ use axum::http::header;
 use axum::{Router, body::Body, http::Request};
 use canopy_api_client::types;
 use canopy_server_repositories::{
-    plugin::{MockPluginRepository, PluginInstance, PluginInstanceId},
+    plugin::{InstalledPlugin, MockPluginRepository, PluginInstance, PluginInstanceId},
     tenant::{AuthConfig, MockTenantRepository, Tenant, TenantId},
     users::{MockUserRepository, User, UserId, UserStatus},
 };
@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::*;
 use crate::routes::extractors::session::tests::{cookie, scoped_tenant, verifier};
 
-fn app(root: Option<PluginInstanceId>) -> Router {
+fn app(root: PluginInstanceId, instance_exists: bool) -> Router {
     let tenant_id = TenantId::from(Uuid::from_u128(1));
     let user_id = UserId::from(Uuid::from_u128(2));
     let mut tenants = MockTenantRepository::new();
@@ -51,17 +51,14 @@ fn app(root: Option<PluginInstanceId>) -> Router {
         }))
     });
 
-    if let Some(root) = root {
+    if instance_exists {
         plugins.expect_get_instance().returning(move |tenant, id| {
             assert_eq!(tenant, tenant_id);
             assert_eq!(id, root);
 
             Ok(Some(PluginInstance {
                 id,
-                identity: canopy_plugin_cache::PluginIdentity {
-                    name: "example/tasks".parse().unwrap(),
-                    version: "2.0.0".parse().unwrap(),
-                },
+                plugin: "@example/tasks".parse().unwrap(),
                 parent: None,
                 config: canopy_protocol::JsonObject::new(),
                 metadata: canopy_protocol::JsonObject::new(),
@@ -70,6 +67,31 @@ fn app(root: Option<PluginInstanceId>) -> Router {
                 created_by: user_id,
                 updated_by: user_id,
             }))
+        });
+
+        plugins
+            .expect_get_installed_plugin()
+            .returning(move |tenant, name| {
+                assert_eq!(tenant, tenant_id);
+                assert_eq!(name.as_str(), "@example/tasks");
+
+                Ok(Some(InstalledPlugin {
+                    name: name.clone(),
+                    version: "2.0.0".parse().unwrap(),
+                    display_name: None,
+                    description: None,
+                    config_schema: None,
+                    digest: canopy_protocol::PluginDigest::new("a".repeat(64)).unwrap(),
+                    installed_at: Default::default(),
+                    installed_by: user_id,
+                }))
+            });
+    } else {
+        plugins.expect_get_instance().returning(move |tenant, id| {
+            assert_eq!(tenant, tenant_id);
+            assert_eq!(id, root);
+
+            Ok(None)
         });
     }
 
@@ -86,7 +108,7 @@ async fn bootstrap_uses_the_signed_in_tenant() {
     let root = PluginInstanceId::from(Uuid::from_u128(3));
     let session = cookie(uuid::Uuid::from_u128(2));
 
-    let response = app(Some(root))
+    let response = app(root, true)
         .oneshot(
             Request::get("/api/client/bootstrap")
                 .header(header::COOKIE, session)
@@ -108,7 +130,7 @@ async fn bootstrap_uses_the_signed_in_tenant() {
         bootstrap.root_plugin,
         types::PluginInstance {
             instance_id: root.into(),
-            name: "example/tasks".into(),
+            name: "@example/tasks".into(),
             version: "2.0.0".into(),
         },
     );
@@ -116,9 +138,10 @@ async fn bootstrap_uses_the_signed_in_tenant() {
 
 #[tokio::test]
 async fn bootstrap_without_a_root_plugin_returns_conflict() {
+    let root = PluginInstanceId::from(Uuid::from_u128(3));
     let session = cookie(uuid::Uuid::from_u128(2));
 
-    let response = app(None)
+    let response = app(root, false)
         .oneshot(
             Request::get("/api/client/bootstrap")
                 .header(header::COOKIE, session)
@@ -140,7 +163,9 @@ async fn bootstrap_without_a_root_plugin_returns_conflict() {
 
 #[tokio::test]
 async fn anonymous_bootstrap_returns_json() {
-    let response = app(None)
+    let root = PluginInstanceId::from(Uuid::from_u128(3));
+
+    let response = app(root, false)
         .oneshot(
             Request::get("/api/client/bootstrap")
                 .body(Body::empty())

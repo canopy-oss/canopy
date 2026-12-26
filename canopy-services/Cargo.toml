@@ -10,7 +10,6 @@ mock = ["dep:mockall"]
 canopy-acp = { path = "../canopy-acp" }
 canopy-live-crdt = { path = "../canopy-live-crdt" }
 canopy-protocol = { path = "../canopy-protocol" }
-canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-server-event-bus = { path = "../canopy-server-event-bus" }
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 mime_guess = "2"
@@ -35,18 +34,21 @@ anyhow = "1"
 async-trait = "0.1.92"
 object_store = { version = "0.12", features = ["aws", "gcp", "azure"] }
 tokio = { version = "1", features = ["fs", "rt", "sync", "io-util", "time"] }
+flate2 = "1"
 futures = "0.3.34"
+sha2 = "0.10"
+tar = "0.4"
+tempfile = "3"
+tokio-util = { version = "0.7", features = ["io"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
 canopy-acp = { path = "../canopy-acp", features = ["mock"] }
-canopy-plugin-cache = { path = "../canopy-plugin-cache", features = ["mock"] }
 canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["mock"] }
 canopy-server-repositories = { path = "../canopy-server-repositories", features = ["mock"] }
 mockall = "0.15"
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
-tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "test-util"] }
 tokio-rustls = "0.26"

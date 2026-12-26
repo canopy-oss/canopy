@@ -19,9 +19,7 @@ axum-extra = { version = "0.12.6", features = ["cookie", "typed-header", "with-r
 canopy-acp = { path = "../canopy-acp", features = ["sdk"] }
 canopy-host-nsh = { path = "../canopy-host-nsh", optional = true }
 canopy-mcp-server = { path = "../canopy-mcp-server", features = ["axum"] }
-canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-plugin-executor-quickjs = { path = "../canopy-plugin-executor-quickjs" }
-canopy-plugin-registry = { path = "../canopy-plugin-registry" }
 canopy-protocol = { path = "../canopy-protocol", features = ["openapi"] }
 canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["in-memory", "redis"] }
 canopy-server-repositories = { path = "../canopy-server-repositories" }
@@ -31,7 +29,6 @@ canopy-task-worker = { path = "../canopy-task-worker" }
 futures-util = "0.3"
 hyper = { version = "1", default-features = false }
 oauth-as = { version = "1", features = ["http", "axum", "cimd", "consent", "resource-metadata"] }
-oci-client = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -56,11 +53,12 @@ zstd = { version = "0.14", optional = true }
 canopy-acp = { path = "../canopy-acp", features = ["mock"] }
 canopy-api-client = { path = "../canopy-api-client" }
 canopy-live-crdt = { path = "../canopy-live-crdt" }
-canopy-plugin-cache = { path = "../canopy-plugin-cache", features = ["mock"] }
 canopy-server-event-bus = { path = "../canopy-server-event-bus", features = ["mock"] }
 canopy-server-repositories = { path = "../canopy-server-repositories", features = ["mock"] }
 canopy-services = { path = "../canopy-services", features = ["mock"] }
+flate2 = "1"
 http-body-util = "0.1"
+tar = "0.4"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

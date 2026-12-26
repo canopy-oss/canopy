@@ -13,7 +13,80 @@ import {
   type UserKind,
 } from "@canopy/plugin-sdk/server";
 
+const EXCLUDED_TAB_PLUGINS = new Set(["@canopy/plugin-workspace", "@canopy/plugin-chat"]);
+const TAB_PLUGIN_KIND = "tab";
+const MESSAGE_PLUGIN_KIND = "message_plugin";
+
 export type AgentStatusState = "thinking" | "working" | "done" | "error";
+export type MessageType = "text" | "plugin";
+
+export interface TextMessageInput {
+  type: "text";
+  body: string;
+}
+
+export interface PluginMessageInput {
+  type: "plugin";
+  plugin_name: string;
+  title?: string;
+  config?: Record<string, unknown>;
+  body?: string;
+  height?: number;
+}
+
+export type ChatMessageInput = TextMessageInput | PluginMessageInput;
+
+export class MessageInputSchema {
+  @field("Message type: \"text\" for Markdown or \"plugin\" for an inline plugin.", {
+    type: String,
+    enum: ["text", "plugin"],
+  })
+  type!: MessageType;
+
+  @optional("Markdown message body (required for \"text\", optional caption for \"plugin\").", {
+    type: String,
+  })
+  body?: string;
+
+  @optional("Installed plugin package name to embed inline (required for \"plugin\").", {
+    type: String,
+  })
+  plugin_name?: string;
+
+  @optional("Optional header title shown above an inline plugin message.", {
+    type: String,
+  })
+  title?: string;
+
+  @optional("Optional configuration object passed to the inline plugin instance.", {
+    type: Object,
+  })
+  config?: Record<string, unknown>;
+
+  @optional("Optional inline viewport height in pixels (200-640) for a plugin message.", {
+    type: Number,
+    integer: true,
+    minimum: 200,
+    maximum: 640,
+  })
+  height?: number;
+}
+
+export interface TextMessageContent {
+  type: "text";
+}
+
+export interface PluginMessageContent {
+  type: "plugin";
+  plugin: {
+    instance_id: string;
+    name: string;
+    title: string;
+    height: number | null;
+  };
+}
+
+export type MessageContent = TextMessageContent | PluginMessageContent;
 
 export interface ChatMessage {
   id: string;
@@ -21,6 +94,7 @@ export interface ChatMessage {
   author_id: string;
   author_kind: UserKind;
   body: string;
+  content: MessageContent;
   mention_ids: string[];
   reactions: Record<string, string[]>;
   edited_at: string | null;
@@ -56,49 +130,22 @@ export interface ThreadAgentPromptEvent {
   author_name: string;
   author_kind: UserKind;
   body: string;
-}
-
-export class AllowedTabPlugin {
-  @field("Plugin identifier (namespace/name)")
-  name!: string;
-
-  @field("Plugin version")
-  version!: string;
-
-  @optional("Human-readable label")
-  label?: string;
-
-  @optional("nsh-longbridge icon name for this tab")
-  icon?: string;
-
-  @optional("Default configuration passed when creating this child tab plugin")
-  config?: Record<string, unknown>;
-}
-
-export class ChatConfig {
-  @optional("Plugin types allowed as extra tabs inside this chat channel", {
-    items: AllowedTabPlugin,
-  })
-  tab_plugins?: AllowedTabPlugin[];
+  content: MessageContent;
 }
 
 export interface AllowedTabDescriptor {
   name: string;
   version: string;
   label?: string;
-  icon?: string;
-  config?: Record<string, unknown>;
   description?: string | null;
   config_schema?: JsonSchema | null;
 }
 
 export interface ChatTab {
   name: string;
-  icon?: string;
   plugin: {
     instance_id: string;
     name: string;
-    version: string;
   };
   created_at: string;
 }
@@ -141,6 +188,7 @@ interface StoredMessage {
   author_id: string;
   author_kind: UserKind;
   body: string;
+  content?: MessageContent;
   mention_ids: string[];
   reactions: Record<string, string[]>;
   edited_at: string | null;
@@ -164,6 +212,9 @@ const AGENT_STATUS_COLLECTION = "agent_status";
 const DEFAULT_PAGE_LIMIT = 50;
 const MAX_PAGE_LIMIT = 100;
 const MAX_BODY_LENGTH = 16_000;
+const MAX_TITLE_LENGTH = 100;
+const MIN_PLUGIN_HEIGHT = 200;
+const MAX_PLUGIN_HEIGHT = 640;
 const MAX_STATUS_SUMMARY_LENGTH = 240;
 const MAX_STATUS_DETAIL_LENGTH = 2_000;
 const MAX_EMOJI_LENGTH = 32;
@@ -184,7 +235,7 @@ function validateId(id: string, label: string): string {
   return id;
 }
 
-function validateBody(body: string): string {
+function validateBody(body: unknown): string {
   if (typeof body !== "string") {
     throw CanopyError.invalidArgument("message body must be a string");
   }
@@ -200,6 +251,62 @@ function validateBody(body: string): string {
   }
 
   return trimmed;
+}
+
+function validateCaption(body: unknown): string {
+  if (body === undefined || body === null) {
+    return "";
+  }
+
+  if (typeof body !== "string") {
+    throw CanopyError.invalidArgument("message caption must be a string");
+  }
+
+  const trimmed = body.trim();
+
+  if (trimmed.length > MAX_BODY_LENGTH) {
+    throw CanopyError.invalidArgument(`message caption exceeds ${MAX_BODY_LENGTH} characters`);
+  }
+
+  return trimmed;
+}
+
+function validatePluginHeight(height: unknown): number | null {
+  if (height === undefined || height === null) {
+    return null;
+  }
+
+  if (typeof height !== "number" || !Number.isFinite(height)) {
+    throw CanopyError.invalidArgument("plugin height must be a finite number");
+  }
+
+  const rounded = Math.round(height);
+
+  if (rounded < MIN_PLUGIN_HEIGHT || rounded > MAX_PLUGIN_HEIGHT) {
+    throw CanopyError.invalidArgument(
+      `plugin height must be between ${MIN_PLUGIN_HEIGHT} and ${MAX_PLUGIN_HEIGHT}`,
+    );
+  }
+
+  return rounded;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isMessagePlugin(instance: PluginInstanceRecord): boolean {
+  return instance.metadata?.kind === MESSAGE_PLUGIN_KIND;
+}
+
+function formatMessageForPrompt(body: string, content: MessageContent): string {
+  if (content.type === "plugin") {
+    const header = `[Inline plugin "${content.plugin.title}" (${content.plugin.name}, instance_id=${content.plugin.instance_id})]`;
+
+    return body.length > 0 ? `${body}\n${header}` : header;
+  }
+
+  return body;
 }
 
 function normalizeLimit(limit?: number): number {
@@ -244,6 +351,7 @@ function toMessage(obj: StoredObject<StoredMessage>): ChatMessage {
     author_id: obj.value.author_id,
     author_kind: obj.value.author_kind ?? "human",
     body: obj.value.body,
+    content: obj.value.content ?? { type: "text" },
     mention_ids: Array.isArray(obj.value.mention_ids) ? obj.value.mention_ids : [],
     reactions: obj.value.reactions ?? {},
     edited_at: obj.value.edited_at ?? null,
@@ -275,111 +383,100 @@ function toTab(instance: PluginInstanceRecord): ChatTab {
   const title =
     typeof instance.metadata?.title === "string" && instance.metadata.title.length > 0
       ? instance.metadata.title
-      : instance.plugin.name;
-  const icon =
-    typeof instance.metadata?.icon === "string" && instance.metadata.icon.length > 0
-      ? instance.metadata.icon
-      : undefined;
+      : instance.plugin;
 
   return {
     name: title,
-    ...(icon ? { icon } : {}),
     plugin: {
       instance_id: instance.id,
-      name: instance.plugin.name,
-      version: instance.plugin.version,
+      name: instance.plugin,
     },
     created_at: instance.createdAt,
   };
 }
 
 @service("Channel chat plugin with Markdown, threads, reactions, @mention agent sessions, and child tabs", {
-  config: ChatConfig,
   events: ChatEvents,
 })
 export default class ChatService extends CanopyPlugin<{
-  config: ChatConfig;
   events: ChatEvents;
 }> {
-  @rpc("List plugin types allowed as tabs inside this chat channel with their config schemas")
+  @rpc("List installed plugin types available as tabs inside this chat channel with their config schemas")
   async allowed_tab_plugins(): Promise<AllowedTabDescriptor[]> {
-    const allowed = Array.isArray(this.config?.tab_plugins) ? this.config.tab_plugins : [];
+    const installed = await this.runtime.listInstalledPlugins();
 
-    return Promise.all(
-      allowed.map(async (plugin) => {
-        let manifest = null;
-
-        try {
-          manifest = await this.runtime.describePlugin(plugin.name, plugin.version);
-        } catch {
-          manifest = null;
-        }
-
-        return {
-          name: plugin.name,
-          version: plugin.version,
-          ...(plugin.label ? { label: plugin.label } : {}),
-          ...(plugin.icon ? { icon: plugin.icon } : {}),
-          ...(plugin.config ? { config: plugin.config } : {}),
-          description: manifest?.description ?? null,
-          config_schema: manifest?.config_schema ?? null,
-        };
-      }),
-    );
+    return installed
+      .filter((plugin) => !EXCLUDED_TAB_PLUGINS.has(plugin.name))
+      .map((plugin) => ({
+        name: plugin.name,
+        version: plugin.version,
+        ...(plugin.displayName ? { label: plugin.displayName } : {}),
+        description: plugin.description ?? null,
+        config_schema: (plugin.configSchema as JsonSchema | null | undefined) ?? null,
+      }));
   }
 
   @rpc("List child plugin tabs mounted in this chat channel")
   async list_tabs(): Promise<ChatTab[]> {
-    const page = await this.runtime.listChildren({ limit: 50 });
+    const tabs: ChatTab[] = [];
+    let after: { createdAt: string; id: string } | undefined;
 
-    return page.children.map(toTab);
+    while (tabs.length < 50) {
+      const page = await this.runtime.listChildren({
+        limit: 50,
+        after,
+      });
+
+      for (const child of page.children) {
+        if (!isMessagePlugin(child)) {
+          tabs.push(toTab(child));
+
+          if (tabs.length >= 50) {
+            break;
+          }
+        }
+      }
+
+      if (!page.next) {
+        break;
+      }
+
+      after = page.next;
+    }
+
+    return tabs;
   }
 
   @rpc("Add a new child plugin tab to this chat channel")
   async create_tab(
     @param("Display title for the tab") name: string,
     @param("Plugin name") plugin_name: string,
-    @param("Plugin version") plugin_version: string,
-    @param("Optional template label when multiple templates share a plugin identity", {
-      optional: true,
-    })
-    template_label?: string,
     @param("Optional user-supplied configuration fields for the child tab plugin", { optional: true })
     user_config?: Record<string, unknown>,
   ): Promise<ChatTab> {
     const trimmed = name.trim();
 
-    if (trimmed.length === 0 || trimmed.length > 100) {
+    if (trimmed.length === 0 || trimmed.length > MAX_TITLE_LENGTH) {
       throw CanopyError.invalidArgument("invalid tab name");
     }
 
-    const allowed = Array.isArray(this.config?.tab_plugins) ? this.config.tab_plugins : [];
-    const matched =
-      allowed.find(
-        (plugin) =>
-          plugin.name === plugin_name &&
-          plugin.version === plugin_version &&
-          (template_label === undefined || plugin.label === template_label),
-      ) ??
-      allowed.find(
-        (plugin) => plugin.name === plugin_name && plugin.version === plugin_version,
-      );
-
-    if (!matched) {
+    if (EXCLUDED_TAB_PLUGINS.has(plugin_name)) {
       throw CanopyError.permissionDenied("plugin is not allowed as a tab in this chat");
     }
 
-    const mergedConfig: Record<string, unknown> = {
-      ...(user_config ?? {}),
-      ...(matched.config ?? {}),
-    };
+    const installed = await this.runtime.listInstalledPlugins();
+    const matched = installed.find((plugin) => plugin.name === plugin_name);
+
+    if (!matched) {
+      throw CanopyError.notFound("plugin is not installed in this tenant");
+    }
 
     const created = await this.runtime.createInstance({
-      plugin: { name: plugin_name, version: plugin_version },
-      config: mergedConfig,
+      plugin: matched.name,
+      config: user_config ?? {},
       metadata: {
+        kind: TAB_PLUGIN_KIND,
         title: trimmed,
-        ...(matched.icon ? { icon: matched.icon } : {}),
       },
     });
 
@@ -393,6 +490,12 @@ export default class ChatService extends CanopyPlugin<{
   async delete_tab(@param("Child plugin instance ID") instance_id: string): Promise<ChatTab | null> {
     if (!instance_id) {
       throw CanopyError.invalidArgument("invalid tab id");
+    }
+
+    const existing = await this.runtime.getChildInstance(instance_id);
+
+    if (!existing || isMessagePlugin(existing)) {
+      return null;
     }
 
     const deleted = await this.runtime.deleteChildInstance(instance_id);
@@ -443,13 +546,13 @@ export default class ChatService extends CanopyPlugin<{
     return stored ? toMessage(stored) : null;
   }
 
-  @rpc("Post a new top-level message; @mentioning an agent starts a thread and subscribes the agent to human replies")
+  @rpc("Post a new top-level message (text or inline plugin); @mentioning an agent starts a thread and subscribes the agent to human replies")
   async send_message(
-    @param("Markdown message body") body: string,
+    @param("Typed message payload", { type: MessageInputSchema }) message: ChatMessageInput,
     @param("Optional list of mentioned user IDs", { optional: true, items: String })
     mention_ids?: string[],
   ): Promise<ChatMessage> {
-    const trimmed = validateBody(body);
+    const prepared = await this.prepareMessage(message);
     const author = await this.runtime.getUser(this.userId);
     const authorKind: UserKind = author?.kind ?? "human";
     const authorName = author?.displayName ?? this.userId;
@@ -474,7 +577,8 @@ export default class ChatService extends CanopyPlugin<{
         thread_id: null,
         author_id: this.userId,
         author_kind: authorKind,
-        body: trimmed,
+        body: prepared.body,
+        content: prepared.content,
         mention_ids: validMentionIds,
         reactions: {},
         edited_at: null,
@@ -485,14 +589,16 @@ export default class ChatService extends CanopyPlugin<{
       },
     });
 
-    const message = toMessage(stored);
-    this.emitEvent("chat.message_created", message);
+    const created = toMessage(stored);
+    this.emitEvent("chat.message_created", created);
+
+    const promptText = formatMessageForPrompt(prepared.body, prepared.content);
 
     for (const agent of mentionedAgents) {
-      await this.startThreadAgentSession(message.id, agent.id, agent.displayName, authorName, trimmed);
+      await this.startThreadAgentSession(created.id, agent.id, agent.displayName, authorName, promptText);
     }
 
-    return message;
+    return created;
   }
 
   @rpc("List replies in a thread in chronological order, with cursor pagination for older replies")
@@ -523,22 +629,21 @@ export default class ChatService extends CanopyPlugin<{
     };
   }
 
-  @rpc("Post a reply in an existing thread; @mentioning a new agent subscribes it to this thread without creating a nested thread")
+  @rpc("Post a reply (text or inline plugin) in an existing thread; @mentioning a new agent subscribes it to this thread without creating a nested thread")
   async reply(
     @param("Parent message / thread ID") thread_id: string,
-    @param("Markdown reply body") body: string,
+    @param("Typed reply message payload", { type: MessageInputSchema }) message: ChatMessageInput,
     @param("Optional list of mentioned user IDs", { optional: true, items: String })
     mention_ids?: string[],
   ): Promise<ChatMessage> {
     const validThreadId = validateId(thread_id, "thread id");
-    const trimmed = validateBody(body);
-
     const parent = await this.runtime.getObject<StoredMessage>(messageKey(validThreadId));
 
     if (parent === null) {
       throw CanopyError.notFound("thread parent message not found");
     }
 
+    const prepared = await this.prepareMessage(message);
     const author = await this.runtime.getUser(this.userId);
     const authorKind: UserKind = author?.kind ?? "human";
     const authorName = author?.displayName ?? this.userId;
@@ -578,7 +683,8 @@ export default class ChatService extends CanopyPlugin<{
         thread_id: validThreadId,
         author_id: this.userId,
         author_kind: authorKind,
-        body: trimmed,
+        body: prepared.body,
+        content: prepared.content,
         mention_ids: validMentionIds,
         reactions: {},
         edited_at: null,
@@ -621,9 +727,14 @@ export default class ChatService extends CanopyPlugin<{
         author_id: this.userId,
         author_name: authorName,
         author_kind: authorKind,
-        body: trimmed,
+        body: prepared.body,
+        content: prepared.content,
       });
     }
+
+    const parentContent = parent.value.content ?? { type: "text" as const };
+    const parentPromptText = formatMessageForPrompt(parent.value.body, parentContent);
+    const replyPromptText = formatMessageForPrompt(prepared.body, prepared.content);
 
     for (const agent of newlyMentionedAgents) {
       await this.startThreadAgentSession(
@@ -631,8 +742,8 @@ export default class ChatService extends CanopyPlugin<{
         agent.id,
         agent.displayName,
         authorName,
-        trimmed,
-        parent.value.body,
+        replyPromptText,
+        parentPromptText,
       );
     }
 
@@ -643,13 +754,12 @@ export default class ChatService extends CanopyPlugin<{
     return replyMessage;
   }
 
-  @rpc("Edit an existing message or thread reply (author only)")
+  @rpc("Edit an existing message body or inline plugin caption (author only)")
   async edit_message(
     @param("Message ID") id: string,
-    @param("Updated Markdown message body") body: string,
+    @param("Updated Markdown message body or caption") body: string,
     @param("Parent thread ID if editing a reply", { optional: true }) thread_id?: string,
   ): Promise<ChatMessage> {
-    const trimmed = validateBody(body);
     const key = messageKey(id, thread_id);
     const existing = await this.runtime.getObject<StoredMessage>(key);
 
@@ -660,6 +770,9 @@ export default class ChatService extends CanopyPlugin<{
     if (existing.value.author_id !== this.userId) {
       throw CanopyError.permissionDenied("only the author can edit this message");
     }
+
+    const contentType = existing.value.content?.type ?? "text";
+    const trimmed = contentType === "text" ? validateBody(body) : validateCaption(body);
 
     const stored = await this.runtime.putObject<StoredMessage>({
       key,
@@ -696,6 +809,10 @@ export default class ChatService extends CanopyPlugin<{
 
     if (deleted === null) {
       return null;
+    }
+
+    if (deleted.value.content?.type === "plugin") {
+      await this.runtime.deleteChildInstance(deleted.value.content.plugin.instance_id);
     }
 
     const message = toMessage(deleted);
@@ -832,6 +949,97 @@ export default class ChatService extends CanopyPlugin<{
     return page.objects.map(toAgentStatus);
   }
 
+  private async prepareMessage(
+    input: ChatMessageInput,
+  ): Promise<{ body: string; content: MessageContent }> {
+    if (!isPlainObject(input)) {
+      throw CanopyError.invalidArgument("message must be an object with a type field");
+    }
+
+    if (input.type === "text") {
+      return {
+        body: validateBody(input.body),
+        content: { type: "text" },
+      };
+    }
+
+    if (input.type === "plugin") {
+      const pluginName = typeof input.plugin_name === "string" ? input.plugin_name.trim() : "";
+
+      if (pluginName.length === 0) {
+        throw CanopyError.invalidArgument("plugin_name is required for plugin messages");
+      }
+
+      if (EXCLUDED_TAB_PLUGINS.has(pluginName)) {
+        throw CanopyError.permissionDenied("plugin is not allowed inside a chat message");
+      }
+
+      const installed = await this.runtime.listInstalledPlugins();
+      const matched = installed.find((plugin) => plugin.name === pluginName);
+
+      if (!matched) {
+        throw CanopyError.notFound("plugin is not installed in this tenant");
+      }
+
+      const caption = validateCaption(input.body);
+      const height = validatePluginHeight(input.height);
+
+      let title = matched.displayName?.trim() || matched.name;
+
+      if (input.title !== undefined && input.title !== null) {
+        if (typeof input.title !== "string") {
+          throw CanopyError.invalidArgument("plugin message title must be a string");
+        }
+
+        const trimmedTitle = input.title.trim();
+
+        if (trimmedTitle.length > MAX_TITLE_LENGTH) {
+          throw CanopyError.invalidArgument(
+            `plugin message title exceeds ${MAX_TITLE_LENGTH} characters`,
+          );
+        }
+
+        if (trimmedTitle.length > 0) {
+          title = trimmedTitle;
+        }
+      }
+
+      let config: Record<string, unknown> = {};
+
+      if (input.config !== undefined && input.config !== null) {
+        if (!isPlainObject(input.config)) {
+          throw CanopyError.invalidArgument("plugin message config must be an object");
+        }
+
+        config = input.config;
+      }
+
+      const created = await this.runtime.createInstance({
+        plugin: matched.name,
+        config,
+        metadata: {
+          kind: MESSAGE_PLUGIN_KIND,
+          title,
+        },
+      });
+
+      return {
+        body: caption,
+        content: {
+          type: "plugin",
+          plugin: {
+            instance_id: created.id,
+            name: created.plugin,
+            title,
+            height,
+          },
+        },
+      };
+    }
+
+    throw CanopyError.invalidArgument("unsupported message type; expected \"text\" or \"plugin\"");
+  }
+
   private async startThreadAgentSession(
     threadId: string,
     agentId: string,
@@ -856,7 +1064,7 @@ export default class ChatService extends CanopyPlugin<{
       `Use your Canopy MCP tools on plugin instance ${this.instanceId}:`,
       `- Call \`update_agent_status\` with thread_id="${threadId}" as soon as you pick up a request and as you make progress (each call overwrites the previous status).`,
       `- Call \`list_thread\` with thread_id="${threadId}" if you need full thread context.`,
-      `- Call \`reply\` with thread_id="${threadId}" to post your Markdown response in this thread (this automatically clears your status).`,
+      `- Call \`reply\` with thread_id="${threadId}" and message={ type: "text", body: "..." } (or { type: "plugin", plugin_name: "...", title: "...", config: {...}, body: "..." } for an inline plugin) to respond in this thread (this automatically clears your status).`,
       ``,
       `Note: You will be prompted on subsequent replies in this thread. If you are engaged in a back-and-forth with another agent, determine when the conversation has reached a conclusion or no further action is needed and stop responding to avoid loops.`,
     );

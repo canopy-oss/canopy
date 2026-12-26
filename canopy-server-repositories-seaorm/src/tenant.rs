@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use canopy_server_repositories::{
-    plugin::PluginInstanceId,
+    plugin::{InstalledPlugin, NewPluginInstance, PluginInstance, PluginInstanceId, PluginName},
     tenant::{
-        AuthConfig, GroupId, NewTenant, NewUserGroup, Tenant, TenantId, TenantRepository,
-        TenantRepositoryError as Error, TenantSlug, UserGroup,
+        AuthConfig, GroupId, NewTenant, NewUserGroup, Tenant, TenantCreationTransaction, TenantId,
+        TenantRepository, TenantRepositoryError as Error, TenantSlug, UserGroup,
     },
     users::UserId,
 };
@@ -23,21 +23,31 @@ use crate::{
         tenant_root_plugin as root, user_group, user_group_member,
     },
     error::tenant_error,
+    plugin::queries as plugin_queries,
 };
 
 const MEMBER_BATCH_SIZE: usize = 250;
 
-impl TryFrom<Model> for Tenant {
-    type Error = anyhow::Error;
+fn hydrate_tenant(model: Model, root: Option<root::Model>) -> Result<Tenant, Error> {
+    let root_plugin_instance =
+        root.map(|link| link.plugin_instance_id.into())
+            .ok_or_else(|| {
+                Error::EngineError(anyhow::anyhow!(
+                    "tenant {} missing root plugin instance",
+                    model.id
+                ))
+            })?;
 
-    fn try_from(model: Model) -> anyhow::Result<Self> {
-        Ok(Self {
-            id: model.id.into(),
-            slug: model.slug.try_into()?,
-            auth: serde_json::from_value(model.auth_config)?,
-            root_plugin_instance: None,
-        })
-    }
+    Ok(Tenant {
+        id: model.id.into(),
+        slug: model
+            .slug
+            .try_into()
+            .map_err(|error| Error::EngineError(anyhow::Error::from(error)))?,
+        auth: serde_json::from_value(model.auth_config)
+            .map_err(|error| Error::EngineError(error.into()))?,
+        root_plugin_instance,
+    })
 }
 
 async fn find(db: &impl ConnectionTrait, query: Select<Entity>) -> Result<Option<Tenant>, Error> {
@@ -51,10 +61,76 @@ async fn find(db: &impl ConnectionTrait, query: Select<Entity>) -> Result<Option
         return Ok(None);
     };
 
-    let mut tenant = Tenant::try_from(model).map_err(Error::EngineError)?;
-    tenant.root_plugin_instance = root.map(|link| link.plugin_instance_id.into());
+    Ok(Some(hydrate_tenant(model, root)?))
+}
 
-    Ok(Some(tenant))
+struct SeaOrmTenantCreationTransaction {
+    tx: DatabaseTransaction,
+    tenant_id: TenantId,
+    slug: TenantSlug,
+    auth: AuthConfig,
+    root_plugin_instance: Option<PluginInstanceId>,
+}
+
+#[async_trait]
+impl TenantCreationTransaction for SeaOrmTenantCreationTransaction {
+    fn tenant_id(&self) -> TenantId {
+        self.tenant_id
+    }
+
+    async fn get_default_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, Error> {
+        plugin_queries::get_default_plugin(&self.tx, name)
+            .await
+            .map_err(|error| Error::EngineError(error.into()))
+    }
+
+    async fn set_root_plugin_instance(
+        &mut self,
+        actor_id: UserId,
+        instance: NewPluginInstance,
+    ) -> Result<PluginInstance, Error> {
+        if instance.parent.is_some() {
+            return Err(Error::EngineError(anyhow::anyhow!(
+                "root plugin instance cannot have a parent"
+            )));
+        }
+
+        let created = plugin_queries::create_instance(&self.tx, self.tenant_id, actor_id, instance)
+            .await
+            .map_err(|error| Error::EngineError(error.into()))?;
+
+        plugin_queries::set_root_plugin_instance(&self.tx, self.tenant_id, created.id)
+            .await
+            .map_err(|error| Error::EngineError(error.into()))?;
+
+        self.root_plugin_instance = Some(created.id);
+
+        Ok(created)
+    }
+
+    async fn commit(self: Box<Self>) -> Result<Tenant, Error> {
+        let root_plugin_instance = self.root_plugin_instance.ok_or_else(|| {
+            Error::EngineError(anyhow::anyhow!(
+                "tenant creation requires a root plugin instance"
+            ))
+        })?;
+
+        self.tx.commit().await.map_err(tenant_error)?;
+
+        Ok(Tenant {
+            id: self.tenant_id,
+            slug: self.slug,
+            auth: self.auth,
+            root_plugin_instance,
+        })
+    }
+
+    async fn rollback(self: Box<Self>) -> Result<(), Error> {
+        self.tx.rollback().await.map_err(tenant_error)
+    }
 }
 
 pub struct SeaOrmTenantRepository {
@@ -69,20 +145,32 @@ impl SeaOrmTenantRepository {
 
 #[async_trait]
 impl TenantRepository for SeaOrmTenantRepository {
-    async fn create(&self, new: NewTenant) -> Result<Tenant, Error> {
+    async fn begin_create(
+        &self,
+        new: NewTenant,
+    ) -> Result<Box<dyn TenantCreationTransaction>, Error> {
+        let tx = begin_transaction(&self.db).await.map_err(tenant_error)?;
+
+        let tenant_id = TenantId::from(Uuid::new_v4());
         let model = Model {
-            id: Uuid::new_v4(),
-            slug: new.slug.into(),
-            auth_config: serde_json::to_value(new.auth)
+            id: tenant_id.into(),
+            slug: new.slug.clone().into(),
+            auth_config: serde_json::to_value(&new.auth)
                 .map_err(|e| Error::EngineError(e.into()))?,
         };
 
-        let saved = Entity::insert(ActiveModel::from(model))
-            .exec_with_returning(&self.db)
+        Entity::insert(ActiveModel::from(model))
+            .exec(&tx)
             .await
             .map_err(tenant_error)?;
 
-        saved.try_into().map_err(Error::EngineError)
+        Ok(Box::new(SeaOrmTenantCreationTransaction {
+            tx,
+            tenant_id,
+            slug: new.slug,
+            auth: new.auth,
+            root_plugin_instance: None,
+        }))
     }
 
     async fn get(&self, id: TenantId) -> Result<Option<Tenant>, Error> {
@@ -123,31 +211,24 @@ impl TenantRepository for SeaOrmTenantRepository {
     async fn set_root_plugin_instance(
         &self,
         id: TenantId,
-        root_plugin_instance: Option<PluginInstanceId>,
+        root_plugin_instance: PluginInstanceId,
     ) -> Result<Tenant, Error> {
         let tx = begin_transaction(&self.db).await.map_err(tenant_error)?;
 
-        if let Some(instance) = root_plugin_instance {
-            let link = root::Model {
-                tenant_id: id.into(),
-                plugin_instance_id: instance.into(),
-            };
+        let link = root::Model {
+            tenant_id: id.into(),
+            plugin_instance_id: root_plugin_instance.into(),
+        };
 
-            root::Entity::insert(root::ActiveModel::from(link))
-                .on_conflict(
-                    OnConflict::column(root::Column::TenantId)
-                        .update_column(root::Column::PluginInstanceId)
-                        .to_owned(),
-                )
-                .exec_without_returning(&tx)
-                .await
-                .map_err(tenant_error)?;
-        } else {
-            root::Entity::delete_by_id(Uuid::from(id))
-                .exec(&tx)
-                .await
-                .map_err(tenant_error)?;
-        }
+        root::Entity::insert(root::ActiveModel::from(link))
+            .on_conflict(
+                OnConflict::column(root::Column::TenantId)
+                    .update_column(root::Column::PluginInstanceId)
+                    .to_owned(),
+            )
+            .exec_without_returning(&tx)
+            .await
+            .map_err(tenant_error)?;
 
         let tenant = find(&tx, Entity::find_by_id(Uuid::from(id)))
             .await?

@@ -228,7 +228,7 @@ mod tests {
             id: tenant_id(),
             slug: TenantSlug::try_from("acme".to_owned()).unwrap(),
             auth,
-            root_plugin_instance: None,
+            root_plugin_instance: Uuid::nil().into(),
         }
     }
 

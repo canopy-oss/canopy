@@ -1,8 +1,21 @@
 {
   "name": "@canopy/plugin-todo",
   "version": "1.0.0",
+  "description": "Shared task list with statuses and live updates",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "canopy plugin build",
+    "prepack": "canopy plugin build"
+  },
+  "canopy": {
+    "displayName": "Todo List",
+    "frontend": "src/frontend.tsx",
+    "server": "src/service.ts"
+  },
   "dependencies": {
     "@canopy/plugin-sdk": "*"
   }

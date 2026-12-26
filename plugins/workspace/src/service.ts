@@ -13,35 +13,14 @@ import {
   type StoredObject,
 } from "@canopy/plugin-sdk/server";
 
-export class AllowedWorkspacePlugin {
-  @field("Plugin identifier (namespace/name)")
-  name!: string;
-
-  @field("Plugin version")
-  version!: string;
-
-  @optional("Human-readable label")
-  label?: string;
-
-  @optional("nsh-longbridge icon name for this plugin")
-  icon?: string;
-
-  @optional("Default configuration passed when creating this child plugin")
-  config?: Record<string, unknown>;
-}
+const SELF_PLUGIN_NAME = "@canopy/plugin-workspace";
 
 export class InitialWorkspacePlugin {
-  @field("Plugin identifier (namespace/name)")
+  @field("Plugin package name")
   name!: string;
-
-  @field("Plugin version")
-  version!: string;
 
   @field("Initial display title")
   title!: string;
-
-  @optional("nsh-longbridge icon name for this plugin")
-  icon?: string;
 
   @optional("Whether this initial entry is pinned and cannot be deleted")
   pinned?: boolean;
@@ -55,17 +34,12 @@ export class WorkspaceConfig {
     items: InitialWorkspacePlugin,
   })
   initial_plugins?: InitialWorkspacePlugin[];
-
-  @optional("Plugin types allowed in this workspace", { items: AllowedWorkspacePlugin })
-  plugins?: AllowedWorkspacePlugin[];
 }
 
 export interface AllowedPluginDescriptor {
   name: string;
   version: string;
   label?: string;
-  icon?: string;
-  config?: Record<string, unknown>;
   description?: string | null;
   config_schema?: JsonSchema | null;
 }
@@ -79,12 +53,10 @@ export interface WorkspaceFolder {
 export interface WorkspaceEntry {
   name: string;
   pinned: boolean;
-  icon?: string;
   folder_id?: string;
   plugin: {
     instance_id: string;
     name: string;
-    version: string;
   };
   created_at: string;
 }
@@ -130,11 +102,7 @@ function toEntry(instance: PluginInstanceRecord): WorkspaceEntry {
   const title =
     typeof instance.metadata?.title === "string" && instance.metadata.title.length > 0
       ? instance.metadata.title
-      : instance.plugin.name;
-  const icon =
-    typeof instance.metadata?.icon === "string" && instance.metadata.icon.length > 0
-      ? instance.metadata.icon
-      : undefined;
+      : instance.plugin;
   const folderId =
     typeof instance.metadata?.folder_id === "string" && instance.metadata.folder_id.length > 0
       ? instance.metadata.folder_id
@@ -143,12 +111,10 @@ function toEntry(instance: PluginInstanceRecord): WorkspaceEntry {
   return {
     name: title,
     pinned: instance.metadata?.pinned === true,
-    ...(icon ? { icon } : {}),
     ...(folderId ? { folder_id: folderId } : {}),
     plugin: {
       instance_id: instance.id,
-      name: instance.plugin.name,
-      version: instance.plugin.version,
+      name: instance.plugin,
     },
     created_at: instance.createdAt,
   };
@@ -162,31 +128,19 @@ export default class WorkspaceService extends CanopyPlugin<{
   config: WorkspaceConfig;
   events: WorkspaceEvents;
 }> {
-  @rpc("List plugin types allowed in this workspace with their config schemas")
+  @rpc("List installed plugin types available in this workspace with their config schemas")
   async allowed_workspace_plugins(): Promise<AllowedPluginDescriptor[]> {
-    const allowed = Array.isArray(this.config?.plugins) ? this.config.plugins : [];
+    const installed = await this.runtime.listInstalledPlugins();
 
-    return Promise.all(
-      allowed.map(async (plugin) => {
-        let manifest = null;
-
-        try {
-          manifest = await this.runtime.describePlugin(plugin.name, plugin.version);
-        } catch {
-          manifest = null;
-        }
-
-        return {
-          name: plugin.name,
-          version: plugin.version,
-          ...(plugin.label ? { label: plugin.label } : {}),
-          ...(plugin.icon ? { icon: plugin.icon } : {}),
-          ...(plugin.config ? { config: plugin.config } : {}),
-          description: manifest?.description ?? null,
-          config_schema: manifest?.config_schema ?? null,
-        };
-      }),
-    );
+    return installed
+      .filter((plugin) => plugin.name !== SELF_PLUGIN_NAME)
+      .map((plugin) => ({
+        name: plugin.name,
+        version: plugin.version,
+        ...(plugin.displayName ? { label: plugin.displayName } : {}),
+        description: plugin.description ?? null,
+        config_schema: (plugin.configSchema as JsonSchema | null | undefined) ?? null,
+      }));
   }
 
   @rpc("List folders used to group spaces in this workspace")
@@ -257,16 +211,21 @@ export default class WorkspaceService extends CanopyPlugin<{
       Array.isArray(this.config?.initial_plugins) &&
       this.config.initial_plugins.length > 0
     ) {
+      const installed = await this.runtime.listInstalledPlugins();
+      const installedByName = new Map(installed.map((plugin) => [plugin.name, plugin]));
       const createdEntries: WorkspaceEntry[] = [];
 
       for (const initial of this.config.initial_plugins) {
+        if (!installedByName.has(initial.name)) {
+          continue;
+        }
+
         const created = await this.runtime.createInstance({
-          plugin: { name: initial.name, version: initial.version },
+          plugin: initial.name,
           config: initial.config ?? {},
           metadata: {
             title: initial.title,
             pinned: initial.pinned === true,
-            ...(initial.icon ? { icon: initial.icon } : {}),
           },
         });
 
@@ -285,11 +244,6 @@ export default class WorkspaceService extends CanopyPlugin<{
   async create(
     @param("Display name for the workspace entry") name: string,
     @param("Plugin name") plugin_name: string,
-    @param("Plugin version") plugin_version: string,
-    @param("Optional template label when multiple templates share a plugin identity", {
-      optional: true,
-    })
-    template_label?: string,
     @param("Optional folder ID to place the new space inside", { optional: true })
     folder_id?: string,
     @param("Optional user-supplied configuration fields for the child plugin", { optional: true })
@@ -303,27 +257,17 @@ export default class WorkspaceService extends CanopyPlugin<{
       throw CanopyError.invalidArgument("invalid workspace entry name");
     }
 
-    const allowedPlugins = Array.isArray(this.config?.plugins) ? this.config.plugins : [];
-
-    const matched =
-      allowedPlugins.find(
-        (plugin) =>
-          plugin.name === plugin_name &&
-          plugin.version === plugin_version &&
-          (template_label === undefined || plugin.label === template_label),
-      ) ??
-      allowedPlugins.find(
-        (plugin) => plugin.name === plugin_name && plugin.version === plugin_version,
-      );
-
-    if (!matched) {
-      throw CanopyError.permissionDenied("plugin is not allowed in this workspace");
+    if (plugin_name === SELF_PLUGIN_NAME) {
+      throw CanopyError.permissionDenied("workspace plugin cannot be nested inside itself");
     }
 
-    const mergedConfig: Record<string, unknown> = {
-      ...(user_config ?? {}),
-      ...(matched.config ?? {}),
-    };
+    const installed = await this.runtime.listInstalledPlugins();
+
+    const matched = installed.find((plugin) => plugin.name === plugin_name);
+
+    if (!matched) {
+      throw CanopyError.notFound("plugin is not installed in this tenant");
+    }
 
     let resolvedAccess: AccessPolicy = access ?? { type: "inherited" };
 
@@ -337,12 +281,11 @@ export default class WorkspaceService extends CanopyPlugin<{
     }
 
     const created = await this.runtime.createInstance({
-      plugin: { name: plugin_name, version: plugin_version },
-      config: mergedConfig,
+      plugin: matched.name,
+      config: user_config ?? {},
       metadata: {
         title: trimmed,
         pinned: false,
-        ...(matched.icon ? { icon: matched.icon } : {}),
         ...(folder_id ? { folder_id } : {}),
       },
     });

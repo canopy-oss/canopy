@@ -12,7 +12,12 @@ import {
 import type { UserPage, UserProfile, UserQuery } from "@canopy/plugin-sdk/client";
 import { buildTimelineRows, type TimelineRow } from "../chat";
 import { ChatIcon } from "../icons";
-import type { AgentStatus, ChatMessage } from "../service";
+import type {
+  AgentStatus,
+  AllowedTabDescriptor,
+  ChatMessage,
+  ChatMessageInput,
+} from "../service";
 import { Composer } from "./Composer";
 import { MessageRow } from "./MessageRow";
 
@@ -26,10 +31,11 @@ export interface ThreadPanelProps {
   currentUserId: string | null;
   disabled: boolean;
   compact: boolean;
+  allowedPlugins: readonly AllowedTabDescriptor[];
   listUsers: (query?: UserQuery) => Promise<UserPage>;
   onClose: () => void;
   onLoadOlder: () => Promise<void>;
-  onReply: (body: string, mentionIds: string[]) => Promise<void>;
+  onReply: (message: ChatMessageInput, mentionIds: string[]) => Promise<void>;
   onEdit: (message: ChatMessage, nextBody: string) => Promise<void>;
   onDelete: (message: ChatMessage) => Promise<void>;
   onToggleReaction: (message: ChatMessage, emoji: string) => Promise<void>;
@@ -58,8 +64,8 @@ export function ThreadPanel(props: ThreadPanelProps) {
   const subscribedAgents = () => props.parent.subscribed_agent_ids;
   const repliesReady = computed(() => props.repliesLoaded);
 
-  const handleReply = async (body: string, mentionIds: string[]) => {
-    await props.onReply(body, mentionIds);
+  const handleReply = async (message: ChatMessageInput, mentionIds: string[]) => {
+    await props.onReply(message, mentionIds);
     listRef?.scrollToEnd({ animated: true });
   };
 
@@ -257,6 +263,7 @@ export function ThreadPanel(props: ThreadPanelProps) {
         disabled={props.disabled}
         inThread
         currentUserId={props.currentUserId}
+        allowedPlugins={props.allowedPlugins}
         listUsers={props.listUsers}
         onSend={handleReply}
       />

@@ -13,6 +13,10 @@ import {
   Button,
   ButtonGroup,
   ContextMenu,
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
   DropdownMenuItem,
   DropdownMenuSeparator,
   HoverCard,
@@ -21,10 +25,12 @@ import {
   Spinner,
   Textarea,
 } from "nsh-longbridge";
-import type { UserProfile } from "@canopy/plugin-sdk/client";
+import { PluginSurface, type UserProfile } from "@canopy/plugin-sdk/client";
 import { formatRelativeTime, formatTime } from "../chat";
 import { ChatIcon } from "../icons";
-import type { AgentStatus, ChatMessage } from "../service";
+import type { AgentStatus, ChatMessage, PluginMessageContent } from "../service";
+
+const DEFAULT_INLINE_PLUGIN_HEIGHT = 320;
 
 const QUICK_REACTIONS = ["👍", "❤️", "🎉", "👀", "🚀"];
 
@@ -63,6 +69,88 @@ function renderCustomNode(node: TextViewCustomNode) {
   return <Text>{node.text ?? ""}</Text>;
 }
 
+function InlinePluginCard(props: { plugin: PluginMessageContent["plugin"] }) {
+  const expanded = signal(false);
+  const height = () => props.plugin.height ?? DEFAULT_INLINE_PLUGIN_HEIGHT;
+  const showPackageName = () => props.plugin.title !== props.plugin.name;
+
+  return (
+    <View class="mt-1.5 rounded-xl border border-border bg-card overflow-hidden">
+      <View class="flex-row items-center justify-between gap-2 px-3 py-2 border-b border-border/80 bg-muted/40">
+        <View class="flex-row items-center gap-2 min-w-0 flex-1 overflow-hidden">
+          <ChatIcon name="blocks" size={14} class="tint-primary" />
+          <Text class="text-xs font-semibold text-foreground truncate shrink-0 max-w-[70%]">
+            {props.plugin.title}
+          </Text>
+          {showPackageName() && (
+            <Text class="text-xs text-muted-foreground truncate min-w-0 flex-1">
+              {props.plugin.name}
+            </Text>
+          )}
+        </View>
+
+        <Button
+          variant="ghost"
+          size="xs"
+          iconOnly
+          onPress={() => expanded.set(true)}
+          tooltip="Expand plugin"
+          accessibilityLabel="Expand plugin"
+          class="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+        >
+          <ChatIcon name="maximize2" size={13} class="tint-foreground/80" />
+        </Button>
+      </View>
+
+      {expanded() ? (
+        <View
+          class="w-full items-center justify-center gap-2 bg-muted/20 px-4"
+          style={{ height: height() }}
+        >
+          <Text class="text-xs text-muted-foreground">Open in expanded view</Text>
+          <Button variant="outline" size="xs" onPress={() => expanded.set(false)}>
+            Restore inline
+          </Button>
+        </View>
+      ) : (
+        <View class="w-full bg-card" style={{ height: height() }}>
+          <PluginSurface
+            instanceId={props.plugin.instance_id}
+            name={props.plugin.name}
+            class="flex-1"
+          />
+        </View>
+      )}
+
+      <Dialog open={expanded()} onOpenChange={({ open }) => expanded.set(open)}>
+        <DialogContent class="max-w-4xl w-full p-0 gap-0 overflow-hidden">
+          <DialogHeader class="px-5 py-3.5 border-b border-border bg-card/40">
+            <View class="flex-row items-center gap-2 min-w-0 pr-8">
+              <ChatIcon name="blocks" size={15} class="tint-primary" />
+              <DialogTitle class="truncate">{props.plugin.title}</DialogTitle>
+              {showPackageName() && (
+                <Badge variant="outline" class="shrink-0">
+                  {props.plugin.name}
+                </Badge>
+              )}
+            </View>
+          </DialogHeader>
+
+          <View class="w-full h-[70vh] min-h-96 bg-card">
+            {expanded() && (
+              <PluginSurface
+                instanceId={props.plugin.instance_id}
+                name={props.plugin.name}
+                class="flex-1"
+              />
+            )}
+          </View>
+        </DialogContent>
+      </Dialog>
+    </View>
+  );
+}
+
 export function MessageRow(props: MessageRowProps) {
   const editing = signal(false);
   const draft = signal("");
@@ -71,6 +159,9 @@ export function MessageRow(props: MessageRowProps) {
   const pickerOpen = signal(false);
   const inlinePickerOpen = signal(false);
   const menuOpen = signal(false);
+
+  const isPlugin = () => props.message.content.type === "plugin";
+  const editLabel = () => (isPlugin() ? "Edit caption" : "Edit message");
 
   const author = () => props.users[props.message.author_id] ?? null;
   const authorName = () => author()?.displayName ?? props.message.author_id;
@@ -107,7 +198,7 @@ export function MessageRow(props: MessageRowProps) {
   const commitEdit = async () => {
     const next = draft().trim();
 
-    if (!next || saving() || props.disabled) {
+    if ((!isPlugin() && !next) || saving() || props.disabled) {
       return;
     }
 
@@ -238,9 +329,10 @@ export function MessageRow(props: MessageRowProps) {
               size="sm"
               submitBehavior="submit"
               disabled={saving() || props.disabled}
+              placeholder={isPlugin() ? "Add a caption (or leave blank to clear)..." : undefined}
               onChange={({ value }) => draft.set(value)}
               onSubmit={() => void commitEdit()}
-              accessibilityLabel="Edit message"
+              accessibilityLabel={editLabel()}
               class="max-h-40"
             />
 
@@ -251,7 +343,7 @@ export function MessageRow(props: MessageRowProps) {
               <Button
                 size="xs"
                 loading={saving()}
-                disabled={!draft().trim() || props.disabled}
+                disabled={(!isPlugin() && !draft().trim()) || props.disabled}
                 onPress={() => void commitEdit()}
               >
                 Save changes
@@ -259,22 +351,35 @@ export function MessageRow(props: MessageRowProps) {
             </View>
           </View>
         ) : (
-          <View class="min-w-0">
-            <TextView
-              markdown={props.message.body}
-              options={{ preserveLineBreaks: true, html: false }}
-              extensions={MENTION_EXTENSIONS}
-              renderCustom={renderCustomNode}
-              codeBlockActions={[{ id: "copy" }]}
-              selectable
-              class="text-sm leading-relaxed text-foreground/95"
-            />
+          props.message.body.length > 0 && (
+            <View class="min-w-0">
+              <TextView
+                markdown={props.message.body}
+                options={{ preserveLineBreaks: true, html: false }}
+                extensions={MENTION_EXTENSIONS}
+                renderCustom={renderCustomNode}
+                codeBlockActions={[{ id: "copy" }]}
+                selectable
+                class="text-sm leading-relaxed text-foreground/95"
+              />
 
-            {props.grouped && props.message.edited_at !== null && (
-              <Text class="text-xs text-muted-foreground/70">(edited)</Text>
-            )}
-          </View>
+              {props.grouped && props.message.edited_at !== null && (
+                <Text class="text-xs text-muted-foreground/70">(edited)</Text>
+              )}
+            </View>
+          )
         )}
+
+        {props.message.content.type === "plugin" && (
+          <InlinePluginCard plugin={props.message.content.plugin} />
+        )}
+
+        {!editing() &&
+          props.message.body.length === 0 &&
+          props.grouped &&
+          props.message.edited_at !== null && (
+            <Text class="text-xs text-muted-foreground/70">(edited)</Text>
+          )}
 
         {reactionEntries().length > 0 && (
           <View class="flex-row flex-wrap items-center gap-1.5 pt-1">
@@ -484,8 +589,8 @@ export function MessageRow(props: MessageRowProps) {
                 iconOnly
                 disabled={props.disabled}
                 onPress={startEditing}
-                tooltip="Edit message"
-                accessibilityLabel="Edit message"
+                tooltip={editLabel()}
+                accessibilityLabel={editLabel()}
                 class="size-7"
               >
                 <ChatIcon name="pencil" size={13} class="tint-foreground" />
@@ -547,7 +652,7 @@ export function MessageRow(props: MessageRowProps) {
 
       {isAuthor() && (
         <DropdownMenuItem onSelect={startEditing}>
-          Edit message
+          {editLabel()}
         </DropdownMenuItem>
       )}
 

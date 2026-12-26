@@ -19,7 +19,6 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: Uuid,
     pub name: String,
-    pub version: String,
     pub parent_id: Option<Uuid>,
     pub config: Json,
     pub metadata: Json,

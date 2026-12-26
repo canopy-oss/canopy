@@ -15,10 +15,7 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use nsh_core::{
-    Command, JsonValue,
-    image::{AssetBase, loader},
-};
+use nsh_core::{Command, JsonValue};
 use nsh_platform_tui::{AppOptions, AppView, NativeComponent};
 use ratatui_core::{buffer::Buffer, layout::Rect, terminal::Terminal};
 use ratatui_crossterm::CrosstermBackend;
@@ -149,30 +146,6 @@ fn register_plugin_surface(
     .map_err(|err| TuiError::Bundle(anyhow::anyhow!("{err}")))
 }
 
-struct AssetReader(AssetBase);
-
-impl nsh_engine::Assets for AssetReader {
-    fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
-        if !uri.starts_with("asset:/") {
-            return Err(format!("not an asset URI: {uri}"));
-        }
-
-        let context = loader::Context {
-            asset_base: Some(self.0.clone()),
-            ..loader::Context::default()
-        };
-
-        match context.resolve(uri) {
-            Some(location) => loader::read_now(&location, &context).map(|b| b.to_vec()),
-            None => Err(format!("{uri}: no asset location configured")),
-        }
-    }
-
-    fn base(&self) -> Option<AssetBase> {
-        Some(self.0.clone())
-    }
-}
-
 struct PluginSurface {
     slot_id: u64,
     controller: Arc<HostController>,
@@ -205,9 +178,7 @@ impl PluginSurface {
         options.appearance = prepared.appearance;
         options.ui_sets = tui_ui_sets();
         options.host = prepared.host_channel;
-        options.assets = Some(Arc::new(AssetReader(AssetBase::Http(
-            prepared.asset_base_url,
-        ))));
+        options.assets = Some(prepared.assets);
 
         let mut view = AppView::new(options);
 
@@ -336,7 +307,11 @@ pub async fn run_tui(controller: Arc<HostController>) -> Result<(), TuiError> {
 
             // Reconcile focus if a previously focused surface was unmounted.
             if let Some(slot) = focused_slot
-                && !registry.borrow().surfaces.iter().any(|entry| entry.id == slot)
+                && !registry
+                    .borrow()
+                    .surfaces
+                    .iter()
+                    .any(|entry| entry.id == slot)
             {
                 focused_slot = None;
                 shell_view.set_focused(true);
@@ -498,8 +473,7 @@ mod tests {
 
         builder
             .build(&BuildRequest {
-                manifest_path: Some(repo_root.join("plugins/workspace/canopy-plugin.toml")),
-                name: None,
+                manifest_path: Some(repo_root.join("plugins/workspace/package.json")),
                 output: Some(ws_dir.clone()),
             })
             .await
@@ -509,17 +483,14 @@ mod tests {
 
         builder
             .build(&BuildRequest {
-                manifest_path: Some(repo_root.join("plugins/todo/canopy-plugin.toml")),
-                name: None,
+                manifest_path: Some(repo_root.join("plugins/todo/package.json")),
                 output: Some(todo_dir.clone()),
             })
             .await
             .unwrap();
 
         let ws_source = std::fs::read_to_string(ws_dir.join("files/frontend.js")).unwrap();
-        let caps = canopy_host_nsh::capabilities_json(
-            canopy_host_nsh::DEFAULT_PLUGIN_CAPABILITIES,
-        );
+        let caps = canopy_host_nsh::capabilities_json(canopy_host_nsh::DEFAULT_PLUGIN_CAPABILITIES);
         let ws_bundle = Bundle::source(ws_source)
             .with_capabilities_json(Some(&caps))
             .unwrap();
@@ -557,7 +528,7 @@ mod tests {
 
             match func.as_str() {
                 "allowed_workspace_plugins" => {
-                    call.resolve(json!([{ "name": "canopy/todo", "version": "1.0.0", "label": "Todo List" }]));
+                    call.resolve(json!([{ "name": "@canopy/plugin-todo", "version": "1.0.0", "label": "Todo List" }]));
                 }
                 "list_folders" => {
                     call.resolve(json!([]));
@@ -567,7 +538,7 @@ mod tests {
                         "name": "NSH Launch Checklist",
                         "plugin": {
                             "instance_id": "todo-1",
-                            "name": "canopy/todo",
+                            "name": "@canopy/plugin-todo",
                             "version": "1.0.0"
                         },
                         "created_at": "2026-12-17T00:00:00Z"
@@ -701,23 +672,5 @@ mod tests {
             screen.contains("Ditch WASM for NSH + QuickJS"),
             "missing todo item in TUI buffer:\n{screen}",
         );
-    }
-
-    #[test]
-    fn asset_reader_reads_from_directory_and_exposes_base() {
-        use nsh_engine::Assets as _;
-
-        let dir = tempfile::tempdir().unwrap();
-        let img_dir = dir.path().join("img");
-
-        std::fs::create_dir_all(&img_dir).unwrap();
-        std::fs::write(img_dir.join("logo.txt"), b"hello").unwrap();
-
-        let base = AssetBase::Directory(dir.path().to_path_buf());
-        let reader = AssetReader(base.clone());
-
-        assert_eq!(reader.base(), Some(base));
-        assert_eq!(reader.read("asset:/img/logo.txt").unwrap(), b"hello");
-        assert!(reader.read("https://example.com/logo.txt").is_err());
     }
 }

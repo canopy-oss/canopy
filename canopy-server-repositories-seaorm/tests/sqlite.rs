@@ -167,7 +167,7 @@ async fn sessions() {
 #[tokio::test]
 async fn service_accounts_api_tokens_and_creator_deletion() {
     use canopy_server_repositories::{
-        tenant::{AuthConfig, NewTenant, TenantRepository},
+        tenant::{AuthConfig, NewTenant},
         users::{
             ApiScope, ApiToken, HumanDetails, McpScope, NewUser, Scope, ServiceAccountDetails,
             UserDetails, UserDetailsPatch, UserKind, UserPatch, UserRepository,
@@ -181,13 +181,15 @@ async fn service_accounts_api_tokens_and_creator_deletion() {
     let tenants = SeaOrmTenantRepository::new(db.clone());
     let users = SeaOrmUserRepository::new(db);
 
-    let tenant = tenants
-        .create(NewTenant {
+    let tenant = common::create_tenant(
+        &tenants,
+        NewTenant {
             slug: "acme".parse().unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
     let admin = users
         .create(
@@ -414,10 +416,7 @@ async fn user_query_and_effective_policy_support_membership_search_and_paginatio
     use std::num::NonZeroU16;
 
     use canopy_server_repositories::{
-        plugin::{
-            NewPluginInstance, PluginIdentity, PluginName, PluginPolicy, PluginRepository,
-            PluginVersion,
-        },
+        plugin::{NewPluginInstance, PluginName, PluginPolicy, PluginRepository},
         tenant::{AuthConfig, NewTenant, NewUserGroup, TenantRepository},
         users::{
             AgentDetails, AgentTransportConfig, HumanDetails, NewUser, ServiceAccountDetails,
@@ -432,13 +431,15 @@ async fn user_query_and_effective_policy_support_membership_search_and_paginatio
     let users = SeaOrmUserRepository::new(db.clone());
     let plugins = SeaOrmPluginRepository::new(db.clone());
 
-    let tenant = tenants
-        .create(NewTenant {
+    let tenant = common::create_tenant(
+        &tenants,
+        NewTenant {
             slug: "acme".parse().unwrap(),
             auth: AuthConfig::Disabled,
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
     let alice = users
         .create(
@@ -546,17 +547,14 @@ async fn user_query_and_effective_policy_support_membership_search_and_paginatio
         .await
         .unwrap();
 
-    let identity = PluginIdentity::new(
-        PluginName::new("canopy/chat").unwrap(),
-        PluginVersion::new("1.0.0").unwrap(),
-    );
+    let plugin = PluginName::new("@canopy/plugin-chat").unwrap();
 
     let root = plugins
         .create_instance(
             tenant.id,
             alice.id,
             NewPluginInstance {
-                plugin: identity.clone(),
+                plugin: plugin.clone(),
                 parent: None,
                 config: Default::default(),
                 metadata: Default::default(),
@@ -570,7 +568,7 @@ async fn user_query_and_effective_policy_support_membership_search_and_paginatio
             tenant.id,
             alice.id,
             NewPluginInstance {
-                plugin: identity.clone(),
+                plugin: plugin.clone(),
                 parent: Some(root.id),
                 config: Default::default(),
                 metadata: Default::default(),
@@ -584,7 +582,7 @@ async fn user_query_and_effective_policy_support_membership_search_and_paginatio
             tenant.id,
             alice.id,
             NewPluginInstance {
-                plugin: identity,
+                plugin,
                 parent: Some(restricted.id),
                 config: Default::default(),
                 metadata: Default::default(),
@@ -593,7 +591,10 @@ async fn user_query_and_effective_policy_support_membership_search_and_paginatio
         .await
         .unwrap();
 
-    let mut tx = plugins.begin_transaction(tenant.id, alice.id).await.unwrap();
+    let mut tx = plugins
+        .begin_transaction(tenant.id, alice.id)
+        .await
+        .unwrap();
 
     tx.update_access_policy(
         restricted.id,
@@ -711,4 +712,11 @@ async fn live_objects_contract() {
     let db = sqlite_db().await;
 
     common::suite::live_objects_contract(&db).await;
+}
+
+#[tokio::test]
+async fn installed_plugins_contract() {
+    let db = sqlite_db().await;
+
+    common::suite::installed_plugins_contract(&db).await;
 }

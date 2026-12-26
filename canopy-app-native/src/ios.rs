@@ -12,8 +12,8 @@ use canopy_client::{
 };
 use canopy_host_nsh::{HostController, PLUGIN_SURFACE_COMPONENT};
 use nsh_platform_ios::{
-    AppOptions, AppSource, AppView, AssetBase, ComponentContext, Components, NativeComponent,
-    SurfaceOptions, run_app, set_components, set_ui_sets,
+    AppOptions, AppSource, AppView, ComponentContext, Components, NativeComponent, SurfaceOptions,
+    run_app, set_components, set_ui_sets,
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_core_foundation::CGRect;
@@ -62,7 +62,7 @@ impl PluginSurface {
 
         let mut options = SurfaceOptions::default();
         options.host = prepared.host_channel;
-        options.asset_base = Some(AssetBase::Http(prepared.asset_base_url));
+        options.assets = Some(prepared.assets);
 
         let view = AppView::new(self.mtm, self.container.bounds(), options);
         view.set_appearance(prepared.appearance);

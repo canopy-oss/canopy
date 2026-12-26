@@ -12,8 +12,8 @@ use canopy_plugin::{
     },
     server::{
         AccessPolicyWire, AcpEventSubscriptionWire, ChildCursorWire, ChildPageWire,
-        ChildQueryRequest, CompositeKeyWire, NewAgentSessionRequest, NewPluginInstanceRequest,
-        ObjectCursorWire, ObjectPageWire, ObjectQueryRequest, PluginIdentityWire,
+        ChildQueryRequest, CompositeKeyWire, InstalledPluginWire, NewAgentSessionRequest,
+        NewPluginInstanceRequest, ObjectCursorWire, ObjectPageWire, ObjectQueryRequest,
         PluginInstanceRecord, PutObjectRequest, QueryDirection, RangeFilterWire, StoredObjectWire,
     },
     user::{
@@ -21,10 +21,9 @@ use canopy_plugin::{
         UserRoleWire, UserStatusWire,
     },
 };
-use canopy_plugin_cache::{PluginIdentity, PluginName, PluginVersion};
 use canopy_protocol::{
-    JsonObject, LiveObjectId, LiveObjectKind, LiveObjectName, PluginInstanceId, PluginPolicy,
-    UserId,
+    JsonObject, LiveObjectId, LiveObjectKind, LiveObjectName, PluginInstanceId, PluginName,
+    PluginPolicy, UserId,
 };
 use canopy_server_repositories::{
     live_object::{LiveObjectCursor, LiveObjectPage, LiveObjectQuery, LiveObjectRecord},
@@ -37,9 +36,9 @@ use canopy_server_repositories::{
 use canopy_services::{
     acp::{AcpEventSubscription, NewAgentSession},
     rpc::{
-        CanopyPluginRuntime, EmittedPluginEvent, InstanceUserCursor, InstanceUserProfilePage,
-        InstanceUserQuery, NewLiveObjectInput, NewNamedLiveObjectInput, PluginRuntimeError,
-        UserKind, UserProfile, UserRole, UserStatus,
+        CanopyPluginRuntime, EmittedPluginEvent, InstalledPluginSummary, InstanceUserCursor,
+        InstanceUserProfilePage, InstanceUserQuery, NewLiveObjectInput, NewNamedLiveObjectInput,
+        PluginRuntimeError, UserKind, UserProfile, UserRole, UserStatus,
     },
 };
 use rquickjs::{Ctx, Function, Object, Value, function::Async};
@@ -140,25 +139,11 @@ fn wire_object_page(page: ObjectPage) -> ObjectPageWire {
     }
 }
 
-fn parse_plugin_identity(identity: PluginIdentityWire) -> Result<PluginIdentity, String> {
-    Ok(PluginIdentity::new(
-        PluginName::new(identity.name).map_err(|error| error.to_string())?,
-        PluginVersion::new(identity.version).map_err(|error| error.to_string())?,
-    ))
-}
-
-fn wire_plugin_identity(identity: PluginIdentity) -> PluginIdentityWire {
-    PluginIdentityWire {
-        name: identity.name.to_string(),
-        version: identity.version.to_string(),
-    }
-}
-
 fn parse_new_plugin_instance(
     instance: NewPluginInstanceRequest,
 ) -> Result<NewPluginInstance, String> {
     Ok(NewPluginInstance {
-        plugin: parse_plugin_identity(instance.plugin)?,
+        plugin: PluginName::new(instance.plugin).map_err(|error| error.to_string())?,
         parent: None,
         config: instance.config.unwrap_or_default(),
         metadata: instance.metadata.unwrap_or_default(),
@@ -168,7 +153,7 @@ fn parse_new_plugin_instance(
 fn wire_plugin_instance(instance: PluginInstance) -> PluginInstanceRecord {
     PluginInstanceRecord {
         id: instance.id.to_string(),
-        plugin: wire_plugin_identity(instance.identity),
+        plugin: instance.plugin.to_string(),
         parent: instance.parent.map(|id| id.to_string()),
         config: instance.config,
         metadata: instance.metadata,
@@ -204,7 +189,11 @@ fn parse_child_query(query: ChildQueryRequest) -> Result<ChildQuery, String> {
         .ok_or_else(|| "child query limit must be positive".to_owned())?;
 
     Ok(ChildQuery {
-        plugin: query.plugin.map(parse_plugin_identity).transpose()?,
+        plugin: query
+            .plugin
+            .map(PluginName::new)
+            .transpose()
+            .map_err(|error| error.to_string())?,
         after: query.after.map(parse_child_cursor).transpose()?,
         limit,
     })
@@ -301,6 +290,16 @@ fn wire_user_status(status: UserStatus) -> UserStatusWire {
     match status {
         UserStatus::Active => UserStatusWire::Active,
         UserStatus::Inactive => UserStatusWire::Inactive,
+    }
+}
+
+fn wire_installed_plugin(plugin: InstalledPluginSummary) -> InstalledPluginWire {
+    InstalledPluginWire {
+        name: plugin.name.to_string(),
+        version: plugin.version.to_string(),
+        display_name: plugin.display_name,
+        description: plugin.description,
+        config_schema: plugin.config_schema,
     }
 }
 
@@ -929,24 +928,45 @@ pub(crate) fn build_runtime_object<'js>(
             "describePlugin",
             Function::new(
                 ctx.clone(),
-                Async(move |ctx: Ctx<'js>, name: String, version: String| {
+                Async(move |ctx: Ctx<'js>, name: String| {
                     let rt = rt.clone();
 
                     async move {
-                        let identity = PluginIdentity::new(
-                            name.try_into()
-                                .map_err(|err| runtime_err(&ctx, format!("{err}")))?,
-                            version
-                                .try_into()
-                                .map_err(|err| runtime_err(&ctx, format!("{err}")))?,
-                        );
+                        let name = PluginName::new(name)
+                            .map_err(|err| runtime_err(&ctx, format!("{err}")))?;
 
                         let manifest = rt
-                            .describe_plugin(identity)
+                            .describe_plugin(name)
                             .await
                             .map_err(|err| from_runtime_err(&ctx, err))?;
 
                         json_to_value(&ctx, &manifest)
+                    }
+                }),
+            )?,
+        )?;
+    }
+
+    {
+        let rt = runtime.clone();
+
+        obj.set(
+            "listInstalledPlugins",
+            Function::new(
+                ctx.clone(),
+                Async(move |ctx: Ctx<'js>| {
+                    let rt = rt.clone();
+
+                    async move {
+                        let plugins = rt
+                            .list_installed_plugins()
+                            .await
+                            .map_err(|err| from_runtime_err(&ctx, err))?;
+
+                        let wired: Vec<InstalledPluginWire> =
+                            plugins.into_iter().map(wire_installed_plugin).collect();
+
+                        json_to_value(&ctx, &wired)
                     }
                 }),
             )?,

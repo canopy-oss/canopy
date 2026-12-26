@@ -10,7 +10,7 @@ use canopy_client::{
 use canopy_host_nsh::{HostController, PLUGIN_SURFACE_COMPONENT};
 use nsh_engine::App;
 use nsh_platform_linux::{
-    AppOptions, AppSource, AppView, AssetBase, ComponentContext, NativeComponent,
+    AppOptions, AppSource, AppView, ComponentContext, NativeComponent,
     gtk4::{self as gtk, prelude::*},
     run_app, set_ui_sets,
 };
@@ -53,7 +53,7 @@ impl PluginSurface {
         let mut options = AppOptions::default();
         options.appearance = prepared.appearance;
         options.host = prepared.host_channel;
-        options.asset_base = Some(AssetBase::Http(prepared.asset_base_url));
+        options.assets = Some(prepared.assets);
 
         let view = AppView::new(options);
         let child_widget = view.widget();

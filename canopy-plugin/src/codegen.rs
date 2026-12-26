@@ -26,8 +26,8 @@ use crate::{
     },
     server::{
         AccessPolicyWire, AcpEventSubscriptionWire, ChildCursorWire, ChildPageWire,
-        ChildQueryRequest, CompositeKeyWire, NewAgentSessionRequest, NewPluginInstanceRequest,
-        ObjectCursorWire, ObjectPageWire, ObjectQueryRequest, PluginIdentityWire,
+        ChildQueryRequest, CompositeKeyWire, InstalledPluginWire, NewAgentSessionRequest,
+        NewPluginInstanceRequest, ObjectCursorWire, ObjectPageWire, ObjectQueryRequest,
         PluginInstanceRecord, PutObjectRequest, QueryDirection, RangeFilterWire, StoredObjectWire,
     },
     user::{
@@ -62,7 +62,7 @@ pub fn render_typescript() -> String {
         export_decl::<QueryDirection>(&cfg),
         export_decl::<ObjectQueryRequest>(&cfg),
         export_decl::<ObjectPageWire>(&cfg),
-        export_decl::<PluginIdentityWire>(&cfg),
+        export_decl::<InstalledPluginWire>(&cfg),
         export_decl::<NewPluginInstanceRequest>(&cfg),
         export_decl::<PluginInstanceRecord>(&cfg),
         export_decl::<ChildCursorWire>(&cfg),

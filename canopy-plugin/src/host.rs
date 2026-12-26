@@ -97,7 +97,6 @@ pub struct CanopyHostParams {
 pub struct MountSurfaceRequest {
     pub instance_id: String,
     pub name: String,
-    pub version: String,
 }
 
 /// Response payload resolved by `canopy.mountSurface`.

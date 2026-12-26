@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
-use canopy_protocol::{ApiScope, ApiTokenId, UserId};
+use canopy_protocol::{ApiScope, ApiTokenId, JsonObject, PluginName, UserId};
 use canopy_server_repositories::{
+    plugin::NewPluginInstance,
     tenant::{Tenant, TenantRepository, TenantRepositoryError},
     users::{
         NewUser, ServiceAccountDetails, User, UserDetails, UserDetailsPatch, UserKind, UserPatch,
@@ -10,9 +11,13 @@ use canopy_server_repositories::{
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 pub use canopy_server_repositories::{
-    tenant::{GroupId, NewUserGroup, TenantId, TenantSlug, UserGroup},
+    tenant::{
+        AuthConfig, GroupId, NewTenant, NewUserGroup, TenantCreationTransaction, TenantId,
+        TenantOidcConfig, TenantSlug, UserGroup,
+    },
     users::UserStatus,
 };
 
@@ -34,6 +39,18 @@ pub use service_account_description::{
 pub use service_account_name::{
     InvalidServiceAccountName, ServiceAccountName, ServiceAccountName as AccountName,
 };
+
+/// Specification for ensuring a tenant exists with its initial root plugin.
+#[derive(Debug, Clone)]
+pub struct EnsureTenant {
+    pub tenant: NewTenant,
+    pub root_plugin: PluginName,
+    pub root_config: JsonObject,
+}
+
+fn system_user_id() -> UserId {
+    UserId::from(Uuid::nil())
+}
 
 /// Roles assignable to a managed non-human account (service account or agent).
 pub type ManagedAccountRole = ServiceAccountRole;
@@ -136,6 +153,8 @@ pub enum TenantServiceError {
     InvalidExpiration,
     #[error("api token was not found")]
     TokenNotFound,
+    #[error("default root plugin '{0}' is not installed")]
+    RootPluginNotFound(PluginName),
     #[error("internal error: {0}")]
     Internal(#[source] anyhow::Error),
 }
@@ -144,7 +163,9 @@ impl From<TenantRepositoryError> for TenantServiceError {
     fn from(error: TenantRepositoryError) -> Self {
         match error {
             TenantRepositoryError::NotFound => Self::NotFound,
-            TenantRepositoryError::TransactionConflict => Self::Conflict,
+            TenantRepositoryError::SlugConflict | TenantRepositoryError::TransactionConflict => {
+                Self::Conflict
+            }
             other => Self::Internal(other.into()),
         }
     }
@@ -240,6 +261,67 @@ impl TenantService {
             .ok_or(TenantServiceError::NotFound)?;
 
         Ok(user)
+    }
+
+    /// Creates a new tenant and its required initial root plugin instance atomically.
+    pub async fn create_tenant(&self, spec: EnsureTenant) -> Result<Tenant, TenantServiceError> {
+        let mut tx = self.tenant_repository.begin_create(spec.tenant).await?;
+
+        let installed = tx
+            .get_default_plugin(&spec.root_plugin)
+            .await?
+            .ok_or_else(|| TenantServiceError::RootPluginNotFound(spec.root_plugin.clone()))?;
+
+        tx.set_root_plugin_instance(
+            system_user_id(),
+            NewPluginInstance {
+                plugin: installed.name,
+                parent: None,
+                config: spec.root_config,
+                metadata: JsonObject::new(),
+            },
+        )
+        .await?;
+
+        Ok(tx.commit().await?)
+    }
+
+    /// Ensures each configured tenant exists, creating missing entries with their initial root
+    /// plugin and returning all resolved tenants.
+    pub async fn ensure_tenants(
+        &self,
+        tenants: Vec<EnsureTenant>,
+    ) -> Result<Vec<Tenant>, TenantServiceError> {
+        let mut ensured = Vec::with_capacity(tenants.len());
+
+        for spec in tenants {
+            if let Some(existing) = self
+                .tenant_repository
+                .get_by_slug(&spec.tenant.slug)
+                .await?
+            {
+                ensured.push(existing);
+                continue;
+            }
+
+            let slug = spec.tenant.slug.clone();
+
+            match self.create_tenant(spec).await {
+                Ok(created) => ensured.push(created),
+                Err(TenantServiceError::Conflict) => {
+                    let existing = self
+                        .tenant_repository
+                        .get_by_slug(&slug)
+                        .await?
+                        .ok_or(TenantServiceError::NotFound)?;
+
+                    ensured.push(existing);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        Ok(ensured)
     }
 
     /// Reads the authenticated user's tenant public info.

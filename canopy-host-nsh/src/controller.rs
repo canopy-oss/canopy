@@ -11,10 +11,12 @@ use canopy_client::{
     SystemClock, TokenProvider, api_types,
 };
 use canopy_plugin::{host::HOST_EVENT_THEME, user::UserProfileWire};
+use canopy_protocol::{PluginFilePath, PluginName};
 use nsh_core::platform::Appearance;
 use nsh_engine::{Bundle, HostChannel};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
+use tokio::runtime::Handle;
 
 use crate::{
     HostCore, MountedPluginMeta, PluginEventHandle, ProfileSession, ProfileSessionState,
@@ -37,14 +39,63 @@ fn theme_appearance(settings: ThemeSettings) -> Appearance {
     }
 }
 
-/// Pre-fetched bundle and host channel ready to mount in a platform `AppView`.
+/// Pre-fetched bundle, host channel, and authenticated asset reader ready to mount in a platform `AppView`.
 #[derive(Clone)]
 pub struct PreparedSurface {
     pub meta: MountedPluginMeta,
     pub bundle: Bundle,
     pub host_channel: HostChannel,
-    pub asset_base_url: String,
+    pub assets: Arc<dyn nsh_engine::Assets>,
     pub appearance: Appearance,
+}
+
+struct AuthenticatedPluginAssets {
+    client: CanopyClient,
+    plugin: PluginName,
+    runtime: Handle,
+    controller: Weak<HostController>,
+    surface_id: String,
+}
+
+impl nsh_engine::Assets for AuthenticatedPluginAssets {
+    fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
+        let raw_path = uri
+            .strip_prefix("asset:/")
+            .ok_or_else(|| format!("not an asset URI: {uri}"))?
+            .trim_start_matches('/');
+
+        let file_path = PluginFilePath::new(raw_path)
+            .map_err(|err| format!("invalid asset path `{uri}`: {err}"))?;
+
+        let client = self.client.clone();
+        let plugin = self.plugin.clone();
+
+        let fetch = async move { client.get_plugin_asset(&plugin, &file_path).await };
+
+        let result = if Handle::try_current().is_ok() {
+            tokio::task::block_in_place(|| self.runtime.block_on(fetch))
+        } else {
+            self.runtime.block_on(fetch)
+        };
+
+        match result {
+            Ok(Some(bytes)) => Ok(bytes),
+            Ok(None) => Err(format!("plugin asset not found: {uri}")),
+            Err(err) => {
+                if err.is_auth_failure()
+                    && let Some(controller) = self.controller.upgrade()
+                {
+                    controller.handle_surface_unauthorized(&self.surface_id);
+                }
+
+                Err(err.to_string())
+            }
+        }
+    }
+
+    fn base(&self) -> Option<nsh_core::image::AssetBase> {
+        None
+    }
 }
 
 struct NativeSurface {
@@ -605,15 +656,16 @@ impl HostController {
                 }
             };
 
-            let identity = meta.identity();
-
-            let source = match fetch_plugin_source(&client, &identity).await {
+            let source = match fetch_plugin_source(&client, &meta.name).await {
                 Ok(source) => source,
                 Err(error) => {
-                    controller.mark_profile_signed_out(
-                        &name,
-                        Some(format!("Failed to load root plugin: {error}")),
-                    );
+                    let message = if error.unauthorized {
+                        SESSION_EXPIRED_MESSAGE.to_owned()
+                    } else {
+                        format!("Failed to load root plugin: {}", error.message)
+                    };
+
+                    controller.mark_profile_signed_out(&name, Some(message));
                     return;
                 }
             };
@@ -708,14 +760,20 @@ impl HostController {
             registrar,
         );
 
-        let asset_base_url = client.plugin_asset_base_url(&meta.identity());
+        let assets: Arc<dyn nsh_engine::Assets> = Arc::new(AuthenticatedPluginAssets {
+            client: client.clone(),
+            plugin: meta.name.clone(),
+            runtime: self.runtime.clone(),
+            controller: Arc::downgrade(self),
+            surface_id: surface_id.to_owned(),
+        });
 
         NativeSurface {
             prepared: PreparedSurface {
                 meta: meta.clone(),
                 bundle,
                 host_channel,
-                asset_base_url,
+                assets,
                 appearance: theme_appearance(theme),
             },
             _events: events,
@@ -786,9 +844,16 @@ impl HostController {
     ) -> Result<String, String> {
         let (profile, client) = self.core.lock().child_mount_client(parent_surface_id)?;
 
-        let source = fetch_plugin_source(&client, &meta.identity())
-            .await
-            .map_err(|err| format!("Failed to load {}: {err}", meta.name))?;
+        let source = match fetch_plugin_source(&client, &meta.name).await {
+            Ok(source) => source,
+            Err(err) => {
+                if err.unauthorized {
+                    self.handle_surface_unauthorized(parent_surface_id);
+                }
+
+                return Err(format!("Failed to load {}: {}", meta.name, err.message));
+            }
+        };
 
         let bundle = build_plugin_bundle(source)
             .map_err(|err| format!("Failed to load {}: {err}", meta.name))?;
@@ -864,7 +929,7 @@ mod tests {
     use std::sync::Arc;
 
     use canopy_client::Profile;
-    use canopy_protocol::{PluginInstanceId, PluginName, PluginVersion};
+    use canopy_protocol::{PluginInstanceId, PluginName};
     use nsh_core::platform::Appearance;
     use nsh_engine::Bundle;
 
@@ -967,13 +1032,15 @@ mod tests {
 
         let mut files = MockPluginFileClient::new();
 
-        files.expect_plugin_asset_base_url().returning(|_| {
-            "https://work.example.com/plugins/canopy/dashboard/1.0.0/files/".to_owned()
+        files.expect_get_plugin_asset().returning(|_, path| {
+            if path == &PluginFilePath::frontend_script() {
+                Ok(Some(b"export default () => null;".to_vec()))
+            } else if path == &PluginFilePath::new("assets/logo.svg").unwrap() {
+                Ok(Some(b"<svg/>".to_vec()))
+            } else {
+                Ok(None)
+            }
         });
-
-        files
-            .expect_get_plugin_asset()
-            .returning(|_, _| Ok(Some(b"export default () => null;".to_vec())));
 
         let mut events = MockEventConnector::new();
 
@@ -992,8 +1059,7 @@ mod tests {
 
         let root_meta = MountedPluginMeta {
             instance_id: root_id,
-            name: PluginName::try_from("canopy/dashboard".to_owned()).unwrap(),
-            version: PluginVersion::try_from("1.0.0".to_owned()).unwrap(),
+            name: PluginName::try_from("@canopy/dashboard".to_owned()).unwrap(),
         };
 
         let current_user = api_types::UserProfile {
@@ -1074,20 +1140,17 @@ mod tests {
         // Mount multiple sibling surfaces and a nested grandchild surface.
         let widget_a_meta = MountedPluginMeta {
             instance_id: widget_a_id,
-            name: PluginName::try_from("canopy/todo".to_owned()).unwrap(),
-            version: PluginVersion::try_from("1.0.0".to_owned()).unwrap(),
+            name: PluginName::try_from("@canopy/plugin-todo".to_owned()).unwrap(),
         };
 
         let widget_b_meta = MountedPluginMeta {
             instance_id: widget_b_id,
-            name: PluginName::try_from("canopy/todo".to_owned()).unwrap(),
-            version: PluginVersion::try_from("1.0.0".to_owned()).unwrap(),
+            name: PluginName::try_from("@canopy/plugin-todo".to_owned()).unwrap(),
         };
 
         let nested_meta = MountedPluginMeta {
             instance_id: nested_id,
-            name: PluginName::try_from("canopy/notes".to_owned()).unwrap(),
-            version: PluginVersion::try_from("1.0.0".to_owned()).unwrap(),
+            name: PluginName::try_from("@canopy/notes".to_owned()).unwrap(),
         };
 
         let widget_a_key = controller
@@ -1133,6 +1196,127 @@ mod tests {
         assert!(controller.surface(&widget_a_key).is_none());
         assert!(controller.surface(&nested_key).is_none());
         assert!(controller.surface(&widget_b_key).is_some());
+
+        let widget_b = controller.surface(&widget_b_key).unwrap();
+        let assets = Arc::clone(&widget_b.assets);
+
+        assert!(assets.base().is_none());
+
+        let logo = tokio::task::spawn_blocking({
+            let assets = Arc::clone(&assets);
+            move || assets.read("asset:/assets/logo.svg")
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(logo, b"<svg/>");
+        assert!(assets.read("https://example.com/x.png").is_err());
+        assert!(assets.read("asset:/../secret.txt").is_err());
+
+        let missing = tokio::task::spawn_blocking(move || assets.read("asset:/missing.svg"))
+            .await
+            .unwrap();
+
+        assert!(missing.is_err());
+    }
+
+    #[tokio::test]
+    async fn authenticated_plugin_assets_signs_profile_out_on_unauthorized_asset_fetch() {
+        let mut profiles = MockProfileStore::new();
+
+        let profile = Profile {
+            name: "work".parse().unwrap(),
+            server: "https://work.example.com".parse().unwrap(),
+            label: Some("Work".to_owned()),
+        };
+
+        profiles
+            .expect_list()
+            .returning(move || Ok(vec![profile.clone()]));
+
+        let mut credentials = MockCredentialStore::new();
+
+        credentials
+            .expect_load()
+            .returning(|_, _| Err(CredentialStoreError::Missing));
+
+        let controller = HostController::new(
+            tokio::runtime::Handle::current(),
+            Arc::new(profiles),
+            Arc::new(credentials),
+            Arc::new(MockOAuthClient::new()),
+        );
+
+        tokio::task::yield_now().await;
+
+        let mut files = MockPluginFileClient::new();
+
+        files.expect_get_plugin_asset().once().returning(|_, _| {
+            Err(
+                canopy_client::services::plugin_files::PluginFileError::Unauthorized(
+                    anyhow::anyhow!("expired"),
+                ),
+            )
+        });
+
+        let mut events = MockEventConnector::new();
+
+        events
+            .expect_connect()
+            .returning(|| Err(EventStreamError::Transport(anyhow::anyhow!("offline"))));
+
+        let client = CanopyClient::new(
+            Arc::new(MockCanopyApi::new()),
+            Arc::new(files),
+            Some(Arc::new(MockTokenProvider::new())),
+            Arc::new(events),
+            Arc::new(canopy_client::services::live::MockLiveConnector::new()),
+            Arc::new(canopy_client::services::users::MockUserProfileCache::new()),
+        );
+
+        let root_meta = MountedPluginMeta {
+            instance_id: PluginInstanceId::from(uuid::Uuid::new_v4()),
+            name: PluginName::try_from("@canopy/dashboard".to_owned()).unwrap(),
+        };
+
+        let current_user = api_types::UserProfile {
+            user_id: uuid::Uuid::new_v4(),
+            kind: api_types::UserKind::Human,
+            role: api_types::UserRole::Owner,
+            status: api_types::UserStatus::Active,
+            display_name: "Alice".to_owned(),
+            email: Some("alice@example.com".to_owned()),
+            description: None,
+        };
+
+        let root_key = controller
+            .mount_root(
+                &"work".parse().unwrap(),
+                client,
+                "work".to_owned(),
+                current_user,
+                None,
+                root_meta,
+                build_plugin_bundle("export default () => null;".to_owned()).unwrap(),
+            )
+            .unwrap();
+
+        let prepared = controller.surface(&root_key).unwrap();
+        let assets = Arc::clone(&prepared.assets);
+
+        let err = tokio::task::spawn_blocking(move || assets.read("asset:/assets/logo.svg"))
+            .await
+            .unwrap()
+            .unwrap_err();
+
+        assert!(err.contains("expired"));
+
+        let core = controller.core.lock();
+        let shell = controller.build_shell_state(&core);
+
+        assert_eq!(shell.profiles[0].status, ShellProfileStatus::SignedOut);
+        assert_eq!(shell.error.as_deref(), Some(SESSION_EXPIRED_MESSAGE));
     }
 
     #[test]

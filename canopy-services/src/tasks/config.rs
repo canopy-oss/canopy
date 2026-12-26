@@ -6,6 +6,7 @@ use crate::{
         SweepSessionsConfig,
     },
     idempotency::tasks::SweepIdempotencyKeysConfig,
+    plugins::SweepPluginBlobsConfig,
     tasks::SweepTerminalTasksConfig,
 };
 
@@ -19,4 +20,5 @@ pub struct WorkerSweeps {
     pub oauth_storage: SweepOAuthStorageConfig,
     pub pending_oauth: SweepPendingOAuthConfig,
     pub pending_logins: SweepPendingLoginsConfig,
+    pub plugin_blobs: SweepPluginBlobsConfig,
 }

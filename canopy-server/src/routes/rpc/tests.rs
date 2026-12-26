@@ -157,10 +157,7 @@ fn instances() -> MockPluginRepository {
             serde_json::from_value(json!({
                 "id": id,
                 "tenant_id": tenant_id,
-                "identity": {
-                    "name": "canopy/hello_world",
-                    "version": "1.0.0",
-                },
+                "plugin": "@canopy/hello-world",
                 "config": {},
                 "metadata": {},
                 "created_at": "2026-11-13T00:00:00Z",
@@ -170,6 +167,19 @@ fn instances() -> MockPluginRepository {
             }))
             .unwrap(),
         ))
+    });
+
+    plugins.expect_get_installed_plugin().returning(|_, name| {
+        Ok(Some(canopy_server_repositories::plugin::InstalledPlugin {
+            name: name.clone(),
+            version: "1.0.0".parse().unwrap(),
+            display_name: None,
+            description: None,
+            config_schema: None,
+            digest: canopy_protocol::PluginDigest::new("a".repeat(64)).unwrap(),
+            installed_at: chrono::Utc::now(),
+            installed_by: USER_ID.into(),
+        }))
     });
 
     plugins.expect_begin_transaction().returning(|_, _| {
@@ -438,10 +448,7 @@ async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
 
         Ok(Some(canopy_server_repositories::plugin::PluginInstance {
             id,
-            identity: canopy_protocol::PluginIdentity::new(
-                canopy_protocol::PluginName::new("example/plugin").unwrap(),
-                canopy_protocol::PluginVersion::new("1.0.0").unwrap(),
-            ),
+            plugin: canopy_protocol::PluginName::new("@example/plugin").unwrap(),
             parent: None,
             config: Default::default(),
             metadata: Default::default(),
@@ -449,6 +456,19 @@ async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
             updated_at: now,
             created_by: USER_ID.into(),
             updated_by: USER_ID.into(),
+        }))
+    });
+
+    plugins.expect_get_installed_plugin().returning(|_, name| {
+        Ok(Some(canopy_server_repositories::plugin::InstalledPlugin {
+            name: name.clone(),
+            version: "1.0.0".parse().unwrap(),
+            display_name: None,
+            description: None,
+            config_schema: None,
+            digest: canopy_protocol::PluginDigest::new("a".repeat(64)).unwrap(),
+            installed_at: chrono::Utc::now(),
+            installed_by: USER_ID.into(),
         }))
     });
 
@@ -512,7 +532,7 @@ async fn authenticated_describe_returns_manifest_and_rejects_unauthenticated() {
         serde_json::from_value(body.clone()).unwrap();
 
     assert_eq!(described.plugin.instance_id, instance_id);
-    assert_eq!(described.plugin.name, "example/plugin");
+    assert_eq!(described.plugin.name, "@example/plugin");
     assert_eq!(described.plugin.version, "1.0.0");
     assert!(body.get("instance_id").is_none());
 
@@ -768,10 +788,7 @@ async fn instance_user_batch_and_list_endpoints_return_sanitized_profiles() {
     plugins.expect_get_instance().returning(move |_, id| {
         Ok(Some(canopy_server_repositories::plugin::PluginInstance {
             id,
-            identity: canopy_protocol::PluginIdentity::new(
-                canopy_protocol::PluginName::new("canopy/chat").unwrap(),
-                canopy_protocol::PluginVersion::new("1.0.0").unwrap(),
-            ),
+            plugin: canopy_protocol::PluginName::new("@canopy/plugin-chat").unwrap(),
             parent: None,
             config: Default::default(),
             metadata: Default::default(),

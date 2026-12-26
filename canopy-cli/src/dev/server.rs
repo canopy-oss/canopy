@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     num::NonZeroU16,
     path::PathBuf,
     sync::Arc,
@@ -33,18 +32,14 @@ use canopy_plugin::{
     },
     user::{UserCursorWire, UserKindWire, UserPageWire, UserQueryRequest},
 };
-use canopy_plugin_cache::PluginFilePath;
 use canopy_plugin_executor_quickjs::QuickJsPluginExecutor;
-use canopy_plugin_registry::{PluginIdentity, PluginSource, oci::OciRegistryPluginSource};
-use canopy_protocol::{LiveObjectId, PluginInstanceId, UserId};
+use canopy_protocol::{LiveObjectId, PluginInstanceId, PluginName, UserId};
 use canopy_services::rpc::{
     CanopyPluginRuntime, InstanceUserCursor, InstanceUserQuery, PluginExecutor, PluginInvocation,
     UserKind,
 };
-use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
 use super::runtime::{
@@ -70,7 +65,6 @@ pub struct DevServerState {
     pub sandbox: Arc<SandboxState>,
     pub cache: Arc<SandboxPluginCache>,
     pub executor: Arc<QuickJsPluginExecutor>,
-    pub remote_source: Option<Arc<OciRegistryPluginSource>>,
     pub web_assets: WebRuntimeAssets,
 }
 
@@ -79,7 +73,11 @@ pub fn router(state: DevServerState) -> Router {
         .route("/", get(serve_workbench))
         .route("/nsh-web/{file}", get(serve_web_asset))
         .route(
-            "/plugin-scoped-assets/{namespace}/{plugin}/{version}/{*path}",
+            "/plugin-scoped-assets/{plugin}/files/{*path}",
+            get(serve_unscoped_plugin_asset),
+        )
+        .route(
+            "/plugin-scoped-assets/{scope}/{plugin}/files/{*path}",
             get(serve_scoped_plugin_asset),
         )
         .route("/plugin-assets/{*path}", get(serve_root_plugin_asset))
@@ -141,33 +139,34 @@ async fn serve_root_plugin_asset(
     State(state): State<DevServerState>,
     AxumPath(path): AxumPath<String>,
 ) -> Response {
-    let identity = state.sandbox.root_instance().identity;
+    let plugin = state.sandbox.root_instance().plugin;
 
-    serve_asset_for_identity(&state, &identity, &path)
+    serve_asset_for_plugin(&state, &plugin, &path)
+}
+
+async fn serve_unscoped_plugin_asset(
+    State(state): State<DevServerState>,
+    AxumPath((plugin, path)): AxumPath<(String, String)>,
+) -> Response {
+    let Ok(name) = PluginName::new(plugin) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+
+    serve_asset_for_plugin(&state, &name, &path)
 }
 
 async fn serve_scoped_plugin_asset(
     State(state): State<DevServerState>,
-    AxumPath((namespace, plugin, version, path)): AxumPath<(String, String, String, String)>,
+    AxumPath((scope, plugin, path)): AxumPath<(String, String, String)>,
 ) -> Response {
-    let Ok(name) = format!("{namespace}/{plugin}").try_into() else {
+    let Ok(name) = PluginName::new(format!("{scope}/{plugin}")) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
 
-    let Ok(version) = version.try_into() else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-
-    let identity = PluginIdentity::new(name, version);
-
-    serve_asset_for_identity(&state, &identity, &path)
+    serve_asset_for_plugin(&state, &name, &path)
 }
 
-fn serve_asset_for_identity(
-    state: &DevServerState,
-    identity: &PluginIdentity,
-    path: &str,
-) -> Response {
+fn serve_asset_for_plugin(state: &DevServerState, name: &PluginName, path: &str) -> Response {
     let clean = path.trim_start_matches('/');
 
     let bytes = state
@@ -175,7 +174,7 @@ fn serve_asset_for_identity(
         .assets
         .read()
         .expect("assets lock")
-        .get(identity)
+        .get(name)
         .and_then(|bucket| bucket.get(clean))
         .cloned();
 
@@ -323,9 +322,11 @@ async fn get_bundle(
         .read()
         .expect("scenario lock")
         .clone();
-    let frontend_code = state
+    let frontend_code = state.sandbox.frontend_for(&root.plugin).unwrap_or_default();
+    let root_version = state
         .sandbox
-        .frontend_for(&root.identity)
+        .version_for(&root.plugin)
+        .map(|v| v.to_string())
         .unwrap_or_default();
     let build_error = state
         .sandbox
@@ -346,14 +347,14 @@ async fn get_bundle(
         .read()
         .expect("frontends lock")
         .keys()
-        .map(|id| format!("{}@{}", id.name, id.version))
+        .map(|name| name.to_string())
         .collect();
 
     Json(json!({
         "rootInstanceId": root.id.to_string(),
-        "identity": {
-            "name": root.identity.name.as_str(),
-            "version": root.identity.version.as_str(),
+        "plugin": {
+            "name": root.plugin.as_str(),
+            "version": root_version,
         },
         "frontendCode": frontend_code,
         "capabilities": capabilities_json(DEFAULT_PLUGIN_CAPABILITIES),
@@ -387,35 +388,25 @@ async fn get_surface(
         );
     };
 
-    let Some(frontend_code) = state.sandbox.frontend_for(&surface.identity) else {
+    let Some(frontend_code) = state.sandbox.frontend_for(&surface.name) else {
         return (
             StatusCode::OK,
             Json(json!({
                 "found": false,
                 "instanceId": surface.instance_id.to_string(),
-                "identity": {
-                    "name": surface.identity.name.as_str(),
-                    "version": surface.identity.version.as_str(),
-                },
+                "name": surface.name.as_str(),
             })),
         );
     };
 
-    let asset_base = format!(
-        "/plugin-scoped-assets/{}/{}",
-        surface.identity.name.as_str(),
-        surface.identity.version.as_str()
-    );
+    let asset_base = format!("/plugin-scoped-assets/{}/files", surface.name.as_str());
 
     (
         StatusCode::OK,
         Json(json!({
             "found": true,
             "instanceId": surface.instance_id.to_string(),
-            "identity": {
-                "name": surface.identity.name.as_str(),
-                "version": surface.identity.version.as_str(),
-            },
+            "name": surface.name.as_str(),
             "frontendCode": frontend_code,
             "capabilities": capabilities_json(DEFAULT_PLUGIN_CAPABILITIES),
             "params": build_host_params(&state.sandbox, query.user.as_deref()),
@@ -614,28 +605,8 @@ async fn handle_mount_surface(state: &DevServerState, args: &Value) -> Result<Va
         .parse()
         .map_err(|err| format!("INVALID_ARGUMENT: invalid instanceId: {err}"))?;
 
-    let name = req
-        .name
-        .try_into()
+    let name = PluginName::new(req.name)
         .map_err(|err| format!("INVALID_ARGUMENT: invalid plugin name: {err}"))?;
-
-    let version = req
-        .version
-        .try_into()
-        .map_err(|err| format!("INVALID_ARGUMENT: invalid plugin version: {err}"))?;
-
-    let identity = PluginIdentity::new(name, version);
-
-    if state.sandbox.frontend_for(&identity).is_none()
-        && let Some(remote) = &state.remote_source
-    {
-        if let Err(err) = fetch_remote_plugin(state, remote, &identity).await {
-            state.sandbox.record_error(
-                "remote-plugin",
-                format!("{}@{}: {err}", identity.name, identity.version),
-            );
-        }
-    }
 
     let surface_id = format!("sandbox-surface-{}", Uuid::new_v4());
 
@@ -644,66 +615,9 @@ async fn handle_mount_surface(state: &DevServerState, args: &Value) -> Result<Va
         .surfaces
         .write()
         .expect("surfaces lock")
-        .insert(
-            surface_id.clone(),
-            MountedSurface {
-                instance_id,
-                identity,
-            },
-        );
+        .insert(surface_id.clone(), MountedSurface { instance_id, name });
 
     serde_json::to_value(MountSurfaceResponse { surface_id }).map_err(|err| err.to_string())
-}
-
-async fn fetch_remote_plugin(
-    state: &DevServerState,
-    source: &OciRegistryPluginSource,
-    identity: &PluginIdentity,
-) -> Result<(), String> {
-    let mut data = source
-        .fetch(identity)
-        .await
-        .map_err(|err| err.to_string())?;
-
-    let frontend_path = PluginFilePath::frontend_script();
-    let server_path = PluginFilePath::server_module();
-    let mut frontend_code: Option<String> = None;
-    let mut assets = HashMap::new();
-
-    while let Some(entry) = data.files.next().await {
-        let mut file = entry.map_err(|err| err.to_string())?;
-        let mut bytes = Vec::with_capacity(file.size as usize);
-
-        file.reader
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|err| err.to_string())?;
-
-        if file.path == frontend_path {
-            frontend_code = Some(
-                String::from_utf8(bytes).map_err(|err| format!("invalid UTF-8 frontend: {err}"))?,
-            );
-        } else if file.path == server_path {
-            state
-                .cache
-                .put_file(identity.clone(), server_path.clone(), bytes);
-        } else {
-            assets.insert(file.path.as_path().to_string_lossy().into_owned(), bytes);
-        }
-    }
-
-    let frontend = frontend_code.ok_or_else(|| "remote plugin missing frontend.js".to_owned())?;
-
-    state
-        .sandbox
-        .register_plugin_assets(identity.clone(), frontend, assets);
-
-    println!(
-        "[remote-plugin] Loaded {}@{} from --plugin-source",
-        identity.name, identity.version
-    );
-
-    Ok(())
 }
 
 fn handle_get_users(state: &DevServerState, args: &Value) -> Result<Value, String> {
@@ -765,6 +679,7 @@ async fn handle_list_users(
     let actor = state.sandbox.active_persona().profile.user_id;
     let runtime = SandboxPluginRuntime::new(
         state.sandbox.clone(),
+        state.cache.clone(),
         instance_id,
         actor,
         state.executor.clone(),
@@ -827,15 +742,19 @@ async fn invoke_sandbox_rpc(
 
     let runtime: Arc<dyn CanopyPluginRuntime> = Arc::new(SandboxPluginRuntime::new(
         state.sandbox.clone(),
+        state.cache.clone(),
         instance_id,
         persona.profile.user_id,
         state.executor.clone(),
     ));
 
+    let digest = state.cache.digest_for(&instance.plugin);
+
     let invocation = PluginInvocation {
         tenant_id: state.sandbox.tenant_id,
         user_id: persona.profile.user_id,
         instance,
+        digest,
         function: function.clone(),
         args: serialized_args,
     };
@@ -950,7 +869,13 @@ fn spawn_mock_agent_auto_reply(state: DevServerState, session: CapturedAgentSess
             instance_id,
             Some(&session.agent_id),
             "reply".to_owned(),
-            json!([thread_id, summary]),
+            json!([
+                thread_id,
+                {
+                    "type": "text",
+                    "body": summary,
+                },
+            ]),
         )
         .await;
     });
@@ -990,20 +915,26 @@ async fn get_status(State(state): State<DevServerState>) -> Json<Value> {
         .expect("agent sessions lock")
         .len();
 
+    let root_version = state
+        .sandbox
+        .version_for(&root.plugin)
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+
     let loaded_plugins: Vec<String> = state
         .sandbox
         .frontends
         .read()
         .expect("frontends lock")
         .keys()
-        .map(|id| format!("{}@{}", id.name, id.version))
+        .map(|name| name.to_string())
         .collect();
 
     Json(json!({
         "ok": build_error.is_none(),
-        "identity": {
-            "name": root.identity.name.as_str(),
-            "version": root.identity.version.as_str(),
+        "plugin": {
+            "name": root.plugin.as_str(),
+            "version": root_version,
         },
         "rootInstanceId": root.id.to_string(),
         "loadedPlugins": loaded_plugins,

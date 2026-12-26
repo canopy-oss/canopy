@@ -21,6 +21,7 @@ use canopy_services::{
     authz::AuthorizationService,
     live::{LiveObjectService, LiveObjectServiceConfig},
     object_storage::{ObjectStorage, ObjectStorageConfig},
+    plugins::PluginStorageConfig,
     tasks::{CanopyTasks, WorkerSweeps, register_canopy_tasks},
     token::{TokenFactory, TokenGenerator},
     user::{UserProfileStorage, UserProfileStorageConfig, UserService},
@@ -48,6 +49,7 @@ struct StandaloneConfig {
     live: LiveObjectServiceConfig,
     event_bus: EventBusConfig,
     object_storage: ObjectStorageConfig,
+    plugin_storage: PluginStorageConfig,
     user_profile_storage: UserProfileStorageConfig,
     worker: WorkerSection,
 }
@@ -63,6 +65,7 @@ impl Default for StandaloneConfig {
             live: LiveObjectServiceConfig::default(),
             event_bus: EventBusConfig::default(),
             object_storage: ObjectStorageConfig::default(),
+            plugin_storage: PluginStorageConfig::default(),
             user_profile_storage: UserProfileStorageConfig::default(),
             worker: WorkerSection::default(),
         }
@@ -251,7 +254,7 @@ async fn main() -> Result<()> {
         .context("initialize object storage")?;
 
     let profile_storage: Arc<dyn ObjectStorage> = Arc::new(UserProfileStorage::new(
-        object_storage,
+        object_storage.clone(),
         config.user_profile_storage.clone(),
     ));
 
@@ -265,7 +268,7 @@ async fn main() -> Result<()> {
     let authorization = Arc::new(AuthorizationService::new(
         user_repository.clone(),
         tenant_repository,
-        plugin_repository,
+        plugin_repository.clone(),
     ));
 
     let acp_config = AcpServiceConfig::builder(config.public_origin)
@@ -309,6 +312,9 @@ async fn main() -> Result<()> {
             oauth_store,
             pending_oauth,
             pending_logins,
+            plugins: plugin_repository,
+            object_storage,
+            plugin_storage_prefix: config.plugin_storage.prefix,
             wakeup: None,
             sweep_expired: config.database.sweep_expired,
             sweeps: config.worker.sweeps,
@@ -371,7 +377,7 @@ mod tests {
             data_dir.path().join(CONFIG_FILE_NAME),
             r#"
 listen = "0.0.0.0:3000"
-registries = ["ghcr.io"]
+allow_insecure_loopback = false
 
 [worker.queue]
 concurrency = 6

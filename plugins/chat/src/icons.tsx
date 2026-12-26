@@ -43,6 +43,14 @@ export const CHAT_ICONS = {
   ),
   chevronRight: lucideSvg(`<path d="m9 18 6-6-6-6"/>`),
   plus: lucideSvg(`<path d="M5 12h14"/><path d="M12 5v14"/>`),
+  blocks: lucideSvg(
+    `<rect width="7" height="7" x="14" y="3" rx="1"/>` +
+      `<path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"/>`,
+  ),
+  maximize2: lucideSvg(
+    `<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/>` +
+      `<line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/>`,
+  ),
 } as const;
 
 export type ChatIconName = keyof typeof CHAT_ICONS;

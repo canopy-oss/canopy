@@ -14,11 +14,12 @@ use canopy_server_repositories::{
     tenant::TenantId,
     users::{User, UserId, UserPage, UserQuery, UserRepositoryError},
 };
+use chrono::{DateTime, Utc};
 use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
 use crate::{connection::begin_transaction, error::plugin_error};
 
-mod queries;
+pub(crate) mod queries;
 
 const DEFAULT_MAX_PAGE_SIZE: NonZeroU16 = NonZeroU16::new(100).unwrap();
 
@@ -163,6 +164,109 @@ impl PluginRepository for SeaOrmPluginRepository {
         id: PluginInstanceId,
     ) -> Result<PluginPolicy, PluginRepositoryError> {
         queries::effective_policy(&self.db, tenant_id, id).await
+    }
+
+    async fn upsert_installed_plugin(
+        &self,
+        tenant_id: TenantId,
+        actor_id: UserId,
+        plugin: NewInstalledPlugin,
+    ) -> Result<InstalledPlugin, PluginRepositoryError> {
+        queries::upsert_installed_plugin(&self.db, tenant_id, actor_id, plugin).await
+    }
+
+    async fn get_installed_plugin(
+        &self,
+        tenant_id: TenantId,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError> {
+        queries::get_installed_plugin(&self.db, tenant_id, name).await
+    }
+
+    async fn list_installed_plugins(
+        &self,
+        tenant_id: TenantId,
+    ) -> Result<Vec<InstalledPlugin>, PluginRepositoryError> {
+        queries::list_installed_plugins(&self.db, tenant_id).await
+    }
+
+    async fn delete_installed_plugin(
+        &self,
+        tenant_id: TenantId,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError> {
+        queries::delete_installed_plugin(&self.db, tenant_id, name).await
+    }
+
+    async fn count_instances_for_plugin(
+        &self,
+        tenant_id: TenantId,
+        name: &PluginName,
+    ) -> Result<u64, PluginRepositoryError> {
+        queries::count_instances_for_plugin(&self.db, tenant_id, name).await
+    }
+
+    async fn count_installed_plugin_digest(
+        &self,
+        digest: &PluginDigest,
+    ) -> Result<u64, PluginRepositoryError> {
+        queries::count_installed_plugin_digest(&self.db, digest).await
+    }
+
+    async fn upsert_default_plugin(
+        &self,
+        plugin: NewInstalledPlugin,
+    ) -> Result<InstalledPlugin, PluginRepositoryError> {
+        queries::upsert_default_plugin(&self.db, plugin).await
+    }
+
+    async fn get_default_plugin(
+        &self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError> {
+        queries::get_default_plugin(&self.db, name).await
+    }
+
+    async fn list_default_plugins(&self) -> Result<Vec<InstalledPlugin>, PluginRepositoryError> {
+        queries::list_default_plugins(&self.db).await
+    }
+
+    async fn delete_default_plugin(
+        &self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError> {
+        queries::delete_default_plugin(&self.db, name).await
+    }
+
+    async fn count_unoverridden_instances_for_default_plugin(
+        &self,
+        name: &PluginName,
+    ) -> Result<u64, PluginRepositoryError> {
+        queries::count_unoverridden_instances_for_default_plugin(&self.db, name).await
+    }
+
+    async fn touch_plugin_blob(
+        &self,
+        digest: &PluginDigest,
+        now: DateTime<Utc>,
+    ) -> Result<(), PluginRepositoryError> {
+        queries::touch_plugin_blob(&self.db, digest, now).await
+    }
+
+    async fn list_expired_unreferenced_plugin_blobs(
+        &self,
+        cutoff: DateTime<Utc>,
+        limit: u64,
+    ) -> Result<Vec<PluginDigest>, PluginRepositoryError> {
+        queries::list_expired_unreferenced_plugin_blobs(&self.db, cutoff, limit).await
+    }
+
+    async fn begin_blob_sweep_transaction(
+        &self,
+    ) -> Result<Box<dyn PluginBlobSweepTransaction>, PluginRepositoryError> {
+        let tx = begin_transaction(&self.db).await.map_err(plugin_error)?;
+
+        Ok(Box::new(SeaOrmPluginBlobSweepTransaction { tx }))
     }
 
     async fn begin_transaction(
@@ -465,6 +569,116 @@ impl PluginRepositoryTransaction for SeaOrmPluginTransaction {
         crate::task::queries::enqueue(&self.tx, tasks)
             .await
             .map_err(crate::task::queries::map_to_plugin_error)
+    }
+
+    async fn upsert_installed_plugin(
+        &mut self,
+        plugin: NewInstalledPlugin,
+    ) -> Result<InstalledPlugin, PluginRepositoryError> {
+        queries::upsert_installed_plugin(&self.tx, self.tenant_id, self.actor_id, plugin).await
+    }
+
+    async fn get_installed_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError> {
+        queries::get_installed_plugin(&self.tx, self.tenant_id, name).await
+    }
+
+    async fn list_installed_plugins(
+        &mut self,
+    ) -> Result<Vec<InstalledPlugin>, PluginRepositoryError> {
+        queries::list_installed_plugins(&self.tx, self.tenant_id).await
+    }
+
+    async fn delete_installed_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError> {
+        queries::delete_installed_plugin(&self.tx, self.tenant_id, name).await
+    }
+
+    async fn get_default_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError> {
+        queries::get_default_plugin(&self.tx, name).await
+    }
+
+    async fn disable_default_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<(), PluginRepositoryError> {
+        queries::disable_default_plugin(&self.tx, self.tenant_id, self.actor_id, name).await
+    }
+
+    async fn enable_default_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<(), PluginRepositoryError> {
+        queries::enable_default_plugin(&self.tx, self.tenant_id, name).await
+    }
+
+    async fn count_instances_for_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<u64, PluginRepositoryError> {
+        queries::count_instances_for_plugin(&self.tx, self.tenant_id, name).await
+    }
+
+    async fn touch_plugin_blob(
+        &mut self,
+        digest: &PluginDigest,
+        now: DateTime<Utc>,
+    ) -> Result<(), PluginRepositoryError> {
+        queries::touch_plugin_blob(&self.tx, digest, now).await
+    }
+
+    async fn get_root_plugin_instance(
+        &mut self,
+    ) -> Result<PluginInstanceId, PluginRepositoryError> {
+        queries::get_root_plugin_instance(&self.tx, self.tenant_id).await
+    }
+
+    async fn set_root_plugin_instance(
+        &mut self,
+        root_plugin_instance: PluginInstanceId,
+    ) -> Result<(), PluginRepositoryError> {
+        queries::set_root_plugin_instance(&self.tx, self.tenant_id, root_plugin_instance).await
+    }
+
+    async fn commit(self: Box<Self>) -> Result<(), PluginRepositoryError> {
+        self.tx.commit().await.map_err(plugin_error)?;
+
+        Ok(())
+    }
+
+    async fn rollback(self: Box<Self>) -> Result<(), PluginRepositoryError> {
+        self.tx.rollback().await.map_err(plugin_error)?;
+
+        Ok(())
+    }
+}
+
+struct SeaOrmPluginBlobSweepTransaction {
+    tx: DatabaseTransaction,
+}
+
+#[async_trait]
+impl PluginBlobSweepTransaction for SeaOrmPluginBlobSweepTransaction {
+    async fn lock_expired_unreferenced(
+        &mut self,
+        digest: &PluginDigest,
+        cutoff: DateTime<Utc>,
+    ) -> Result<bool, PluginRepositoryError> {
+        queries::lock_expired_unreferenced_plugin_blob(&self.tx, digest, cutoff).await
+    }
+
+    async fn delete_blob_record(
+        &mut self,
+        digest: &PluginDigest,
+    ) -> Result<(), PluginRepositoryError> {
+        queries::delete_plugin_blob_record(&self.tx, digest).await
     }
 
     async fn commit(self: Box<Self>) -> Result<(), PluginRepositoryError> {

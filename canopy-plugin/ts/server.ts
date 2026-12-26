@@ -15,6 +15,7 @@ import {
   type CompositeKeyWire,
   type CreateLiveObjectRequest,
   type GetOrCreateLiveObjectRequest,
+  type InstalledPluginWire,
   type LiveObjectCursorWire,
   type LiveObjectPageWire,
   type LiveObjectQueryRequest,
@@ -28,7 +29,6 @@ import {
   type ObjectCursorWire,
   type ObjectPageWire,
   type ObjectQueryRequest,
-  type PluginIdentityWire,
   type PluginInstanceRecord,
   type PutObjectRequest,
   type QueryDirection,
@@ -54,6 +54,7 @@ export {
   type CompositeKeyWire as CompositeKey,
   type CreateLiveObjectRequest,
   type GetOrCreateLiveObjectRequest,
+  type InstalledPluginWire as InstalledPlugin,
   type LiveObjectCursorWire as LiveObjectCursor,
   type LiveObjectPageWire as LiveObjectPage,
   type LiveObjectQueryRequest as LiveObjectQuery,
@@ -67,7 +68,6 @@ export {
   type ObjectCursorWire as ObjectCursor,
   type ObjectPageWire,
   type ObjectQueryRequest as ObjectQuery,
-  type PluginIdentityWire as PluginIdentity,
   type PluginInstanceRecord,
   type PutObjectRequest,
   type QueryDirection,
@@ -485,7 +485,8 @@ export interface CanopyRuntime {
   getUser(id: string): Promise<UserProfileWire | null>;
   getUsers(ids: string[]): Promise<UserProfileWire[]>;
   listUsers(query?: UserQueryRequest): Promise<UserPageWire>;
-  describePlugin(name: string, version: string): Promise<PluginManifestWire | null>;
+  describePlugin(name: string): Promise<PluginManifestWire | null>;
+  listInstalledPlugins(): Promise<InstalledPluginWire[]>;
   createLiveObject(input: CreateLiveObjectRequest): Promise<LiveObjectRecordWire>;
   getOrCreateLiveObject(input: GetOrCreateLiveObjectRequest): Promise<LiveObjectRecordWire>;
   getLiveObject(ref: LiveObjectRefWire): Promise<LiveObjectRecordWire | null>;

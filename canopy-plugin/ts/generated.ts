@@ -51,15 +51,15 @@ export type ObjectQueryRequest = { collectionKey: string, range?: RangeFilterWir
 
 export type ObjectPageWire = { objects: Array<StoredObjectWire>, next: ObjectCursorWire | null, };
 
-export type PluginIdentityWire = { name: string, version: string, };
+export type InstalledPluginWire = { name: string, version: string, displayName?: string, description?: string, configSchema?: Record<string, unknown> | null, };
 
-export type NewPluginInstanceRequest = { plugin: PluginIdentityWire, config?: Record<string, unknown> | null, metadata?: Record<string, unknown> | null, };
+export type NewPluginInstanceRequest = { plugin: string, config?: Record<string, unknown> | null, metadata?: Record<string, unknown> | null, };
 
-export type PluginInstanceRecord = { id: string, plugin: PluginIdentityWire, parent: string | null, config: Record<string, unknown>, metadata: Record<string, unknown>, createdAt: string, updatedAt: string, createdBy: string, updatedBy: string, };
+export type PluginInstanceRecord = { id: string, plugin: string, parent: string | null, config: Record<string, unknown>, metadata: Record<string, unknown>, createdAt: string, updatedAt: string, createdBy: string, updatedBy: string, };
 
 export type ChildCursorWire = { createdAt: string, id: string, };
 
-export type ChildQueryRequest = { plugin?: PluginIdentityWire, after?: ChildCursorWire, limit: number, };
+export type ChildQueryRequest = { plugin?: string, after?: ChildCursorWire, limit: number, };
 
 export type ChildPageWire = { children: Array<PluginInstanceRecord>, next: ChildCursorWire | null, };
 
@@ -95,7 +95,7 @@ export type CanopyTheme = { name: string, appearance: ThemeAppearance, cssVars: 
 
 export type CanopyHostParams = { theme?: CanopyTheme, linkState?: HostLinkStateWire, currentUser?: UserProfileWire, };
 
-export type MountSurfaceRequest = { instanceId: string, name: string, version: string, };
+export type MountSurfaceRequest = { instanceId: string, name: string, };
 
 export type MountSurfaceResponse = { surfaceId: string, };
 

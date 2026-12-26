@@ -4,8 +4,9 @@ use std::{num::NonZeroU16, sync::Arc};
 
 use async_trait::async_trait;
 use canopy_live_crdt::{LiveDoc, LiveOp};
-use canopy_plugin_cache::PluginIdentity;
-use canopy_protocol::{AcpSessionId, JsonObject, LiveObjectId, LiveObjectName, PluginApiManifest};
+use canopy_protocol::{
+    AcpSessionId, JsonObject, LiveObjectId, LiveObjectName, PluginApiManifest, PluginName,
+};
 use canopy_server_event_bus::LiveObjectControlEvent;
 use canopy_server_repositories::{
     acp_session::{NewAcpSession, NewAcpSessionSubscription},
@@ -25,9 +26,10 @@ use uuid::Uuid;
 use crate::{acp::NewAgentSession, authz::AuthorizationService, live::hydrate_live_doc};
 
 use super::{
-    CanopyPluginRuntime, InstanceUserProfilePage, InstanceUserQuery, LiveObjectMutateResult,
-    LiveObjectReadResult, NewLiveObjectInput, NewNamedLiveObjectInput, PluginDescriber,
-    PluginRuntimeError, UserProfile, membership_filter_for_policy, validation::ValidatePayload,
+    CanopyPluginRuntime, InstalledPluginSummary, InstanceUserProfilePage, InstanceUserQuery,
+    LiveObjectMutateResult, LiveObjectReadResult, NewLiveObjectInput, NewNamedLiveObjectInput,
+    PluginDescriber, PluginRuntimeError, UserProfile, membership_filter_for_policy,
+    validation::ValidatePayload,
 };
 
 /// Initial ACP prompt buffered during a plugin transaction until commit succeeds.
@@ -249,12 +251,20 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
     ) -> Result<PluginInstance, PluginRuntimeError> {
         instance.parent = Some(self.instance_id);
 
-        Ok(self
-            .transaction
-            .lock()
-            .await
-            .create_instance(instance)
-            .await?)
+        let mut transaction = self.transaction.lock().await;
+
+        if transaction
+            .get_installed_plugin(&instance.plugin)
+            .await?
+            .is_none()
+        {
+            return Err(PluginRuntimeError::InvalidArgument(format!(
+                "plugin {} is not installed",
+                instance.plugin
+            )));
+        }
+
+        Ok(transaction.create_instance(instance).await?)
     }
 
     async fn list_children(&self, query: ChildQuery) -> Result<ChildPage, PluginRuntimeError> {
@@ -515,9 +525,19 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
 
     async fn describe_plugin(
         &self,
-        identity: PluginIdentity,
+        name: PluginName,
     ) -> Result<Option<PluginApiManifest>, PluginRuntimeError> {
-        let Ok(data) = self.describer.describe(&identity).await else {
+        let Some(installed) = self
+            .transaction
+            .lock()
+            .await
+            .get_installed_plugin(&name)
+            .await?
+        else {
+            return Ok(None);
+        };
+
+        let Ok(data) = self.describer.describe(&installed.digest).await else {
             return Ok(None);
         };
 
@@ -526,6 +546,37 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
         }
 
         Ok(Some((*data.value).clone()))
+    }
+
+    async fn list_installed_plugins(
+        &self,
+    ) -> Result<Vec<InstalledPluginSummary>, PluginRuntimeError> {
+        let installed = self
+            .transaction
+            .lock()
+            .await
+            .list_installed_plugins()
+            .await?;
+
+        let mut summaries: Vec<InstalledPluginSummary> =
+            installed.into_iter().map(Into::into).collect();
+
+        summaries.sort_by(|a, b| {
+            let label_a = a
+                .display_name
+                .as_deref()
+                .unwrap_or(a.name.as_str())
+                .to_ascii_lowercase();
+            let label_b = b
+                .display_name
+                .as_deref()
+                .unwrap_or(b.name.as_str())
+                .to_ascii_lowercase();
+
+            label_a.cmp(&label_b).then_with(|| a.name.cmp(&b.name))
+        });
+
+        Ok(summaries)
     }
 
     async fn create_live_object(
@@ -729,7 +780,7 @@ impl CanopyPluginRuntime for TransactionalPluginRuntime {
 
 #[cfg(test)]
 mod tests {
-    use canopy_plugin_cache::{PluginIdentity, PluginName, PluginVersion};
+    use canopy_protocol::PluginName;
     use canopy_server_repositories::plugin::{
         AccessMode, InstanceAccess, MockPluginRepositoryTransaction,
     };
@@ -743,10 +794,7 @@ mod tests {
 
         PluginInstance {
             id,
-            identity: PluginIdentity::new(
-                PluginName::new("example/plugin").unwrap(),
-                PluginVersion::new("1.0.0").unwrap(),
-            ),
+            plugin: PluginName::new("@example/plugin").unwrap(),
             parent,
             config: JsonObject::new(),
             metadata: JsonObject::new(),
@@ -1064,5 +1112,94 @@ mod tests {
                 event: LiveObjectControlEvent::Deleted,
             } if object_id == live_id
         ));
+    }
+
+    #[tokio::test]
+    async fn list_installed_plugins_sorts_by_display_name_then_package_name() {
+        use canopy_protocol::PluginDigest;
+        use canopy_server_repositories::plugin::InstalledPlugin;
+
+        let caller: PluginInstanceId = Uuid::from_u128(10).into();
+        let actor = UserId::from(Uuid::from_u128(5));
+        let now = Utc::now();
+
+        let installed = vec![
+            InstalledPlugin {
+                name: "@canopy/plugin-todo".parse().unwrap(),
+                version: "1.10.0".parse().unwrap(),
+                display_name: Some("Todo List".into()),
+                description: Some("Tasks".into()),
+                config_schema: None,
+                digest: PluginDigest::new("2".repeat(64)).unwrap(),
+                installed_at: now,
+                installed_by: actor,
+            },
+            InstalledPlugin {
+                name: "@canopy/plugin-chat".parse().unwrap(),
+                version: "1.2.0".parse().unwrap(),
+                display_name: Some("Channel".into()),
+                description: Some("Chat".into()),
+                config_schema: None,
+                digest: PluginDigest::new("3".repeat(64)).unwrap(),
+                installed_at: now,
+                installed_by: actor,
+            },
+        ];
+
+        let mut tx = MockPluginRepositoryTransaction::new();
+
+        tx.expect_list_installed_plugins()
+            .once()
+            .returning(move || Ok(installed.clone()));
+
+        let runtime = TransactionalPluginRuntime::new(
+            caller,
+            Box::new(tx),
+            Arc::new(crate::rpc::MockPluginDescriber::new()),
+            64 * 1024,
+            crate::live::DEFAULT_MAX_UPDATE_BYTES,
+            crate::live::DEFAULT_MAX_DOCUMENT_BYTES,
+        );
+
+        let list = runtime.list_installed_plugins().await.unwrap();
+
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name.as_str(), "@canopy/plugin-chat");
+        assert_eq!(list[1].name.as_str(), "@canopy/plugin-todo");
+        assert_eq!(list[1].version.as_str(), "1.10.0");
+        assert_eq!(list[1].description.as_deref(), Some("Tasks"));
+    }
+
+    #[tokio::test]
+    async fn create_instance_rejects_uninstalled_plugin() {
+        let caller: PluginInstanceId = Uuid::from_u128(10).into();
+        let mut tx = MockPluginRepositoryTransaction::new();
+
+        tx.expect_get_installed_plugin()
+            .once()
+            .returning(|_| Ok(None));
+
+        tx.expect_create_instance().never();
+
+        let runtime = TransactionalPluginRuntime::new(
+            caller,
+            Box::new(tx),
+            Arc::new(crate::rpc::MockPluginDescriber::new()),
+            64 * 1024,
+            crate::live::DEFAULT_MAX_UPDATE_BYTES,
+            crate::live::DEFAULT_MAX_DOCUMENT_BYTES,
+        );
+
+        let err = runtime
+            .create_instance(NewPluginInstance {
+                plugin: "@canopy/plugin-missing".parse().unwrap(),
+                parent: None,
+                config: JsonObject::new(),
+                metadata: JsonObject::new(),
+            })
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, PluginRuntimeError::InvalidArgument(_)));
     }
 }

@@ -1,19 +1,23 @@
-use std::num::NonZeroU16;
+use std::{
+    collections::{BTreeMap, HashSet},
+    num::NonZeroU16,
+};
 
 use canopy_server_repositories::{
     plugin::{
         AccessMode, AccessScope, ChildPage, ChildQuery, CollectionKey, CompositeKey, Direction,
-        InstanceAccess, JsonObject, NewPluginInstance, Object, ObjectPage, PluginIdentity,
-        PluginInstance, PluginInstanceId, PluginPolicy, PluginRepositoryError as Error, Put, Query,
-        RangeKey, merge_patch,
+        InstalledPlugin, InstanceAccess, JsonObject, NewInstalledPlugin, NewPluginInstance, Object,
+        ObjectPage, PluginDigest, PluginInstance, PluginInstanceId, PluginName, PluginPolicy,
+        PluginRepositoryError as Error, Put, Query, RangeKey, merge_patch,
     },
     tenant::TenantId,
     users::UserId,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, EntityTrait, FromQueryResult,
-    QueryFilter, QueryOrder, QuerySelect, QueryTrait, Select, Set, Statement,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait,
+    FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait, Select, Set,
+    Statement,
     sea_query::{Expr, ExprTrait, OnConflict, Order, Query as SqlQuery},
 };
 use serde_json::Value;
@@ -21,9 +25,9 @@ use uuid::Uuid;
 
 use crate::{
     entities::{
-        plugin_group,
+        default_plugin, disabled_default_plugin, installed_plugin, plugin_blob, plugin_group,
         plugin_instance::{self as instance, AccessMode as Mode},
-        plugin_object as object, plugin_user, user, user_group_member,
+        plugin_object as object, plugin_user, tenant, tenant_root_plugin, user, user_group_member,
     },
     error::plugin_error,
 };
@@ -54,10 +58,7 @@ impl TryFrom<instance::Model> for PluginInstance {
     fn try_from(row: instance::Model) -> anyhow::Result<Self> {
         Ok(Self {
             id: row.id.into(),
-            identity: PluginIdentity {
-                name: row.name.parse()?,
-                version: row.version.parse()?,
-            },
+            plugin: row.name.parse()?,
             parent: row.parent_id.map(Into::into),
             config: into_object(row.config, "config")?,
             metadata: into_object(row.metadata, "metadata")?,
@@ -91,7 +92,7 @@ impl TryFrom<object::Model> for Object {
     }
 }
 
-pub(super) async fn create_instance(
+pub(crate) async fn create_instance(
     db: &impl ConnectionTrait,
     tenant_id: TenantId,
     actor_id: UserId,
@@ -102,8 +103,7 @@ pub(super) async fn create_instance(
     let model = instance::Model {
         tenant_id: tenant_id.into(),
         id: Uuid::new_v4(),
-        name: new.plugin.name.to_string(),
-        version: new.plugin.version.to_string(),
+        name: new.plugin.to_string(),
         parent_id: new.parent.map(Into::into),
         access_mode: if new.parent.is_some() {
             instance::AccessMode::Inherited
@@ -576,9 +576,7 @@ pub(super) async fn list_children(
         .filter(visible_child(tenant, actor));
 
     if let Some(plugin) = request.plugin {
-        query = query
-            .filter(Column::Name.eq(plugin.name.to_string()))
-            .filter(Column::Version.eq(plugin.version.to_string()));
+        query = query.filter(Column::Name.eq(plugin.to_string()));
     }
 
     if let Some(cursor) = request.after {
@@ -709,4 +707,512 @@ pub(super) async fn update_access_policy(
     .await?;
 
     get_instance(db, tenant, id).await?.ok_or(Error::NotFound)
+}
+
+impl TryFrom<installed_plugin::Model> for InstalledPlugin {
+    type Error = anyhow::Error;
+
+    fn try_from(row: installed_plugin::Model) -> anyhow::Result<Self> {
+        Ok(Self {
+            name: row.name.parse()?,
+            version: row.version.parse()?,
+            display_name: row.display_name,
+            description: row.description,
+            config_schema: row.config_schema,
+            digest: row.digest.parse()?,
+            installed_at: row.installed_at,
+            installed_by: row.installed_by.into(),
+        })
+    }
+}
+
+impl TryFrom<default_plugin::Model> for InstalledPlugin {
+    type Error = anyhow::Error;
+
+    fn try_from(row: default_plugin::Model) -> anyhow::Result<Self> {
+        Ok(Self {
+            name: row.name.parse()?,
+            version: row.version.parse()?,
+            display_name: row.display_name,
+            description: row.description,
+            config_schema: row.config_schema,
+            digest: row.digest.parse()?,
+            installed_at: row.synced_at,
+            installed_by: Uuid::nil().into(),
+        })
+    }
+}
+
+pub(super) async fn upsert_installed_plugin(
+    db: &impl ConnectionTrait,
+    tenant_id: TenantId,
+    actor_id: UserId,
+    plugin: NewInstalledPlugin,
+) -> Result<InstalledPlugin, Error> {
+    use installed_plugin::Column;
+
+    let now = Utc::now();
+
+    let model = installed_plugin::Model {
+        tenant_id: tenant_id.into(),
+        name: plugin.name.to_string(),
+        version: plugin.version.to_string(),
+        display_name: plugin.display_name,
+        description: plugin.description,
+        config_schema: plugin.config_schema,
+        digest: plugin.digest.to_string(),
+        installed_at: now,
+        installed_by: actor_id.into(),
+    };
+
+    let saved = installed_plugin::Entity::insert(installed_plugin::ActiveModel::from(model))
+        .on_conflict(
+            OnConflict::columns([Column::TenantId, Column::Name])
+                .update_columns([
+                    Column::Version,
+                    Column::DisplayName,
+                    Column::Description,
+                    Column::ConfigSchema,
+                    Column::Digest,
+                    Column::InstalledAt,
+                    Column::InstalledBy,
+                ])
+                .to_owned(),
+        )
+        .exec_with_returning(db)
+        .await
+        .map_err(plugin_error)?;
+
+    saved.try_into().map_err(Error::EngineError)
+}
+
+pub(super) async fn get_installed_plugin(
+    db: &impl ConnectionTrait,
+    tenant_id: TenantId,
+    name: &PluginName,
+) -> Result<Option<InstalledPlugin>, Error> {
+    let tenant_uuid = Uuid::from(tenant_id);
+    let key = name.to_string();
+
+    if let Some(row) = installed_plugin::Entity::find_by_id((tenant_uuid, key.clone()))
+        .one(db)
+        .await
+        .map_err(plugin_error)?
+    {
+        return row.try_into().map(Some).map_err(Error::EngineError);
+    }
+
+    if disabled_default_plugin::Entity::find_by_id((tenant_uuid, key.clone()))
+        .one(db)
+        .await
+        .map_err(plugin_error)?
+        .is_some()
+    {
+        return Ok(None);
+    }
+
+    let default = default_plugin::Entity::find_by_id(key)
+        .one(db)
+        .await
+        .map_err(plugin_error)?;
+
+    default
+        .map(TryInto::try_into)
+        .transpose()
+        .map_err(Error::EngineError)
+}
+
+pub(super) async fn list_installed_plugins(
+    db: &impl ConnectionTrait,
+    tenant_id: TenantId,
+) -> Result<Vec<InstalledPlugin>, Error> {
+    let tenant_uuid = Uuid::from(tenant_id);
+
+    let default_rows = default_plugin::Entity::find()
+        .order_by_asc(default_plugin::Column::Name)
+        .all(db)
+        .await
+        .map_err(plugin_error)?;
+
+    let disabled_rows = disabled_default_plugin::Entity::find()
+        .filter(disabled_default_plugin::Column::TenantId.eq(tenant_uuid))
+        .all(db)
+        .await
+        .map_err(plugin_error)?;
+
+    let tenant_rows = installed_plugin::Entity::find()
+        .filter(installed_plugin::Column::TenantId.eq(tenant_uuid))
+        .order_by_asc(installed_plugin::Column::Name)
+        .all(db)
+        .await
+        .map_err(plugin_error)?;
+
+    let disabled: HashSet<String> = disabled_rows.into_iter().map(|row| row.name).collect();
+    let mut merged: BTreeMap<PluginName, InstalledPlugin> = BTreeMap::new();
+
+    for row in default_rows {
+        if disabled.contains(&row.name) {
+            continue;
+        }
+
+        let plugin: InstalledPlugin = row.try_into().map_err(Error::EngineError)?;
+        merged.insert(plugin.name.clone(), plugin);
+    }
+
+    for row in tenant_rows {
+        let plugin: InstalledPlugin = row.try_into().map_err(Error::EngineError)?;
+        merged.insert(plugin.name.clone(), plugin);
+    }
+
+    Ok(merged.into_values().collect())
+}
+
+pub(super) async fn delete_installed_plugin(
+    db: &impl ConnectionTrait,
+    tenant_id: TenantId,
+    name: &PluginName,
+) -> Result<Option<InstalledPlugin>, Error> {
+    use installed_plugin::Column;
+
+    let deleted = installed_plugin::Entity::delete_many()
+        .filter(Column::TenantId.eq(Uuid::from(tenant_id)))
+        .filter(Column::Name.eq(name.as_str()))
+        .exec_with_returning(db)
+        .await
+        .map_err(plugin_error)?;
+
+    deleted
+        .into_iter()
+        .next()
+        .map(TryInto::try_into)
+        .transpose()
+        .map_err(Error::EngineError)
+}
+
+pub(super) async fn count_instances_for_plugin(
+    db: &impl ConnectionTrait,
+    tenant_id: TenantId,
+    name: &PluginName,
+) -> Result<u64, Error> {
+    use instance::Column;
+
+    instance::Entity::find()
+        .filter(Column::TenantId.eq(Uuid::from(tenant_id)))
+        .filter(Column::Name.eq(name.as_str()))
+        .count(db)
+        .await
+        .map_err(plugin_error)
+}
+
+pub(super) async fn count_installed_plugin_digest(
+    db: &impl ConnectionTrait,
+    digest: &PluginDigest,
+) -> Result<u64, Error> {
+    let tenant_count = installed_plugin::Entity::find()
+        .filter(installed_plugin::Column::Digest.eq(digest.as_str()))
+        .count(db)
+        .await
+        .map_err(plugin_error)?;
+
+    let default_count = default_plugin::Entity::find()
+        .filter(default_plugin::Column::Digest.eq(digest.as_str()))
+        .count(db)
+        .await
+        .map_err(plugin_error)?;
+
+    Ok(tenant_count + default_count)
+}
+
+pub(super) async fn upsert_default_plugin(
+    db: &impl ConnectionTrait,
+    plugin: NewInstalledPlugin,
+) -> Result<InstalledPlugin, Error> {
+    use default_plugin::Column;
+
+    let now = Utc::now();
+
+    let model = default_plugin::Model {
+        name: plugin.name.to_string(),
+        version: plugin.version.to_string(),
+        display_name: plugin.display_name,
+        description: plugin.description,
+        config_schema: plugin.config_schema,
+        digest: plugin.digest.to_string(),
+        synced_at: now,
+    };
+
+    let saved = default_plugin::Entity::insert(default_plugin::ActiveModel::from(model))
+        .on_conflict(
+            OnConflict::column(Column::Name)
+                .update_columns([
+                    Column::Version,
+                    Column::DisplayName,
+                    Column::Description,
+                    Column::ConfigSchema,
+                    Column::Digest,
+                    Column::SyncedAt,
+                ])
+                .to_owned(),
+        )
+        .exec_with_returning(db)
+        .await
+        .map_err(plugin_error)?;
+
+    saved.try_into().map_err(Error::EngineError)
+}
+
+pub(crate) async fn get_default_plugin(
+    db: &impl ConnectionTrait,
+    name: &PluginName,
+) -> Result<Option<InstalledPlugin>, Error> {
+    let row = default_plugin::Entity::find_by_id(name.to_string())
+        .one(db)
+        .await
+        .map_err(plugin_error)?;
+
+    row.map(TryInto::try_into)
+        .transpose()
+        .map_err(Error::EngineError)
+}
+
+pub(super) async fn list_default_plugins(
+    db: &impl ConnectionTrait,
+) -> Result<Vec<InstalledPlugin>, Error> {
+    let rows = default_plugin::Entity::find()
+        .order_by_asc(default_plugin::Column::Name)
+        .all(db)
+        .await
+        .map_err(plugin_error)?;
+
+    rows.into_iter()
+        .map(TryInto::try_into)
+        .collect::<anyhow::Result<Vec<_>>>()
+        .map_err(Error::EngineError)
+}
+
+pub(super) async fn delete_default_plugin(
+    db: &impl ConnectionTrait,
+    name: &PluginName,
+) -> Result<Option<InstalledPlugin>, Error> {
+    let deleted = default_plugin::Entity::delete_many()
+        .filter(default_plugin::Column::Name.eq(name.as_str()))
+        .exec_with_returning(db)
+        .await
+        .map_err(plugin_error)?;
+
+    deleted
+        .into_iter()
+        .next()
+        .map(TryInto::try_into)
+        .transpose()
+        .map_err(Error::EngineError)
+}
+
+pub(super) async fn disable_default_plugin(
+    db: &impl ConnectionTrait,
+    tenant_id: TenantId,
+    actor_id: UserId,
+    name: &PluginName,
+) -> Result<(), Error> {
+    let model = disabled_default_plugin::Model {
+        tenant_id: tenant_id.into(),
+        name: name.to_string(),
+        disabled_at: Utc::now(),
+        disabled_by: actor_id.into(),
+    };
+
+    disabled_default_plugin::Entity::insert(disabled_default_plugin::ActiveModel::from(model))
+        .on_conflict_do_nothing()
+        .exec(db)
+        .await
+        .map_err(plugin_error)?;
+
+    Ok(())
+}
+
+pub(super) async fn enable_default_plugin(
+    db: &impl ConnectionTrait,
+    tenant_id: TenantId,
+    name: &PluginName,
+) -> Result<(), Error> {
+    disabled_default_plugin::Entity::delete_by_id((Uuid::from(tenant_id), name.to_string()))
+        .exec(db)
+        .await
+        .map_err(plugin_error)?;
+
+    Ok(())
+}
+
+pub(super) async fn count_unoverridden_instances_for_default_plugin(
+    db: &impl ConnectionTrait,
+    name: &PluginName,
+) -> Result<u64, Error> {
+    let has_tenant_override = installed_plugin::Entity::find()
+        .select_only()
+        .column(installed_plugin::Column::Name)
+        .filter(
+            Expr::col((installed_plugin::Entity, installed_plugin::Column::TenantId))
+                .equals((instance::Entity, instance::Column::TenantId)),
+        )
+        .filter(
+            Expr::col((installed_plugin::Entity, installed_plugin::Column::Name))
+                .equals((instance::Entity, instance::Column::Name)),
+        )
+        .into_query();
+
+    instance::Entity::find()
+        .filter(instance::Column::Name.eq(name.as_str()))
+        .filter(Expr::exists(has_tenant_override).not())
+        .count(db)
+        .await
+        .map_err(plugin_error)
+}
+
+pub(super) async fn touch_plugin_blob(
+    db: &impl ConnectionTrait,
+    digest: &PluginDigest,
+    now: DateTime<Utc>,
+) -> Result<(), Error> {
+    use plugin_blob::Column;
+
+    let model = plugin_blob::Model {
+        digest: digest.to_string(),
+        last_referenced_at: now,
+    };
+
+    plugin_blob::Entity::insert(plugin_blob::ActiveModel::from(model))
+        .on_conflict(
+            OnConflict::column(Column::Digest)
+                .update_column(Column::LastReferencedAt)
+                .to_owned(),
+        )
+        .exec_without_returning(db)
+        .await
+        .map_err(plugin_error)?;
+
+    Ok(())
+}
+
+pub(super) async fn list_expired_unreferenced_plugin_blobs(
+    db: &impl ConnectionTrait,
+    cutoff: DateTime<Utc>,
+    limit: u64,
+) -> Result<Vec<PluginDigest>, Error> {
+    let referenced_in_tenants = installed_plugin::Entity::find()
+        .select_only()
+        .column(installed_plugin::Column::Digest)
+        .filter(
+            Expr::col((installed_plugin::Entity, installed_plugin::Column::Digest))
+                .equals((plugin_blob::Entity, plugin_blob::Column::Digest)),
+        )
+        .into_query();
+
+    let referenced_in_defaults = default_plugin::Entity::find()
+        .select_only()
+        .column(default_plugin::Column::Digest)
+        .filter(
+            Expr::col((default_plugin::Entity, default_plugin::Column::Digest))
+                .equals((plugin_blob::Entity, plugin_blob::Column::Digest)),
+        )
+        .into_query();
+
+    let rows = plugin_blob::Entity::find()
+        .filter(plugin_blob::Column::LastReferencedAt.lt(cutoff))
+        .filter(Expr::exists(referenced_in_tenants).not())
+        .filter(Expr::exists(referenced_in_defaults).not())
+        .order_by_asc(plugin_blob::Column::LastReferencedAt)
+        .order_by_asc(plugin_blob::Column::Digest)
+        .limit(limit)
+        .all(db)
+        .await
+        .map_err(plugin_error)?;
+
+    rows.into_iter()
+        .map(|row| PluginDigest::new(row.digest).map_err(anyhow::Error::from))
+        .collect::<anyhow::Result<Vec<_>>>()
+        .map_err(Error::EngineError)
+}
+
+pub(super) async fn lock_expired_unreferenced_plugin_blob(
+    tx: &DatabaseTransaction,
+    digest: &PluginDigest,
+    cutoff: DateTime<Utc>,
+) -> Result<bool, Error> {
+    let mut query = plugin_blob::Entity::find_by_id(digest.as_str());
+
+    if tx.get_database_backend() == DbBackend::Postgres {
+        query = query.lock_exclusive();
+    }
+
+    let Some(row) = query.one(tx).await.map_err(plugin_error)? else {
+        return Ok(false);
+    };
+
+    if row.last_referenced_at >= cutoff {
+        return Ok(false);
+    }
+
+    let references = count_installed_plugin_digest(tx, digest).await?;
+
+    Ok(references == 0)
+}
+
+pub(super) async fn delete_plugin_blob_record(
+    db: &impl ConnectionTrait,
+    digest: &PluginDigest,
+) -> Result<(), Error> {
+    plugin_blob::Entity::delete_by_id(digest.as_str())
+        .exec(db)
+        .await
+        .map_err(plugin_error)?;
+
+    Ok(())
+}
+
+pub(super) async fn get_root_plugin_instance(
+    tx: &DatabaseTransaction,
+    tenant_id: TenantId,
+) -> Result<PluginInstanceId, Error> {
+    let mut tenant_query = tenant::Entity::find_by_id(Uuid::from(tenant_id));
+
+    if tx.get_database_backend() == DbBackend::Postgres {
+        tenant_query = tenant_query.lock_exclusive();
+    }
+
+    if tenant_query.one(tx).await.map_err(plugin_error)?.is_none() {
+        return Err(Error::NotFound);
+    }
+
+    let root = tenant_root_plugin::Entity::find_by_id(Uuid::from(tenant_id))
+        .one(tx)
+        .await
+        .map_err(plugin_error)?
+        .ok_or_else(|| {
+            Error::EngineError(anyhow::anyhow!("tenant missing root plugin instance"))
+        })?;
+
+    Ok(root.plugin_instance_id.into())
+}
+
+pub(crate) async fn set_root_plugin_instance(
+    db: &impl ConnectionTrait,
+    tenant_id: TenantId,
+    root_plugin_instance: PluginInstanceId,
+) -> Result<(), Error> {
+    let link = tenant_root_plugin::Model {
+        tenant_id: tenant_id.into(),
+        plugin_instance_id: root_plugin_instance.into(),
+    };
+
+    tenant_root_plugin::Entity::insert(tenant_root_plugin::ActiveModel::from(link))
+        .on_conflict(
+            OnConflict::column(tenant_root_plugin::Column::TenantId)
+                .update_column(tenant_root_plugin::Column::PluginInstanceId)
+                .to_owned(),
+        )
+        .exec_without_returning(db)
+        .await
+        .map_err(plugin_error)?;
+
+    Ok(())
 }

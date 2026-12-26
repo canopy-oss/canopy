@@ -10,8 +10,8 @@ use canopy_client::{
 use canopy_host_nsh::{HostController, PLUGIN_SURFACE_COMPONENT};
 use nsh_engine::App;
 use nsh_platform_windows::{
-    AppOptions, AppSource, AppView, AssetBase, ComponentContext, NativeComponent, run_app,
-    set_ui_sets, windows::Win32::Foundation::HWND,
+    AppOptions, AppSource, AppView, ComponentContext, NativeComponent, run_app, set_ui_sets,
+    windows::Win32::Foundation::HWND,
 };
 use serde_json::Value;
 
@@ -46,7 +46,7 @@ impl PluginSurface {
         let mut options = AppOptions::default();
         options.appearance = prepared.appearance;
         options.host = prepared.host_channel;
-        options.asset_base = Some(AssetBase::Http(prepared.asset_base_url));
+        options.assets = Some(prepared.assets);
 
         let Ok(view) = AppView::new(None, options) else {
             return;

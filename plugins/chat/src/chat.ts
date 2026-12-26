@@ -232,9 +232,11 @@ export function buildTimelineRows(messages: readonly ChatMessage[]): TimelineRow
       const currTime = date.getTime();
       const prevHasThreadBar =
         prevMessage.reply_count > 0 || prevMessage.subscribed_agent_ids.length > 0;
+      const prevIsPlugin = prevMessage.content.type !== "text";
 
       if (
         !prevHasThreadBar &&
+        !prevIsPlugin &&
         Number.isFinite(prevTime) &&
         Number.isFinite(currTime) &&
         currTime - prevTime <= GROUP_WINDOW_MS

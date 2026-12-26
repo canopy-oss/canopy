@@ -1,9 +1,12 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use canopy_protocol::{ApiScope, McpScope, Scope, TenantId, UserId};
+use canopy_protocol::{ApiScope, McpScope, PluginDigest, PluginName, Scope, TenantId, UserId};
 use canopy_server_repositories::{
-    plugin::MockPluginRepository,
-    tenant::{AuthConfig, MockTenantRepository, Tenant, TenantOidcConfig},
+    plugin::{InstalledPlugin, MockPluginRepository, PluginInstance},
+    tenant::{
+        AuthConfig, MockTenantCreationTransaction, MockTenantRepository, Tenant,
+        TenantCreationTransaction, TenantOidcConfig,
+    },
     users::{
         AgentDetails, AgentTransportConfig, HumanDetails, MockUserRepository,
         ServiceAccountDetails, User, UserDetails, UserKind, UserRole, UserStatus,
@@ -72,7 +75,7 @@ fn enabled_tenants() -> Arc<MockTenantRepository> {
         Ok(Some(Tenant {
             id,
             slug: "acme".parse().unwrap(),
-            root_plugin_instance: None,
+            root_plugin_instance: Uuid::nil().into(),
             auth: AuthConfig::Oidc(TenantOidcConfig {
                 issuer_url: "https://idp.example".into(),
                 client_id: "canopy".into(),
@@ -288,5 +291,223 @@ async fn service_account_operations_enforce_roles_scopes_and_active_status() {
     assert!(matches!(
         err,
         Err(TenantServiceError::InactiveServiceAccount)
+    ));
+}
+
+#[tokio::test]
+async fn ensure_tenants_creates_missing_and_ignores_existing_or_concurrent_conflicts() {
+    let root_plugin: PluginName = "@canopy/plugin-workspace".parse().unwrap();
+    let root_instance_id = Uuid::from_u128(42).into();
+    let mut tenants = MockTenantRepository::new();
+
+    tenants
+        .expect_get_by_slug()
+        .withf(|slug| slug.as_ref() == "existing")
+        .times(1)
+        .returning(|slug| {
+            Ok(Some(Tenant {
+                id: tenant_id(),
+                slug: slug.clone(),
+                root_plugin_instance: Uuid::from_u128(10).into(),
+                auth: AuthConfig::Disabled,
+            }))
+        });
+
+    tenants
+        .expect_get_by_slug()
+        .withf(|slug| slug.as_ref() == "missing")
+        .times(1)
+        .returning(|_| Ok(None));
+
+    let raced_calls = std::sync::atomic::AtomicUsize::new(0);
+
+    tenants
+        .expect_get_by_slug()
+        .withf(|slug| slug.as_ref() == "raced")
+        .times(2)
+        .returning(move |slug| {
+            if raced_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Ok(None)
+            } else {
+                Ok(Some(Tenant {
+                    id: TenantId::from(Uuid::from_u128(3)),
+                    slug: slug.clone(),
+                    root_plugin_instance: Uuid::from_u128(30).into(),
+                    auth: AuthConfig::Disabled,
+                }))
+            }
+        });
+
+    let expected_plugin = root_plugin.clone();
+
+    tenants
+        .expect_begin_create()
+        .withf(|tenant| tenant.slug.as_ref() == "missing")
+        .times(1)
+        .returning(move |new_tenant| {
+            let mut tx = MockTenantCreationTransaction::new();
+            let plugin_name = expected_plugin.clone();
+            let slug = new_tenant.slug;
+            let auth = new_tenant.auth;
+
+            tx.expect_get_default_plugin()
+                .once()
+                .withf(move |name| *name == plugin_name)
+                .returning(|name| {
+                    Ok(Some(InstalledPlugin {
+                        name: name.clone(),
+                        version: "1.0.0".parse().unwrap(),
+                        display_name: Some("Workspace".into()),
+                        description: None,
+                        config_schema: None,
+                        digest: PluginDigest::new("a".repeat(64)).unwrap(),
+                        installed_at: Utc::now(),
+                        installed_by: Uuid::nil().into(),
+                    }))
+                });
+
+            tx.expect_set_root_plugin_instance()
+                .once()
+                .returning(move |actor, new_instance| {
+                    assert_eq!(actor, UserId::from(Uuid::nil()));
+                    assert!(new_instance.parent.is_none());
+
+                    Ok(PluginInstance {
+                        id: root_instance_id,
+                        plugin: new_instance.plugin,
+                        parent: None,
+                        config: new_instance.config,
+                        metadata: new_instance.metadata,
+                        created_at: Utc::now(),
+                        updated_at: Utc::now(),
+                        created_by: actor,
+                        updated_by: actor,
+                    })
+                });
+
+            tx.expect_commit().once().return_once(move || {
+                Ok(Tenant {
+                    id: TenantId::from(Uuid::from_u128(2)),
+                    slug,
+                    root_plugin_instance: root_instance_id,
+                    auth,
+                })
+            });
+
+            Ok(Box::new(tx) as Box<dyn TenantCreationTransaction>)
+        });
+
+    tenants
+        .expect_begin_create()
+        .withf(|tenant| tenant.slug.as_ref() == "raced")
+        .times(1)
+        .returning(|_| Err(TenantRepositoryError::SlugConflict));
+
+    let tenants = Arc::new(tenants);
+    let users = Arc::new(MockUserRepository::new());
+    let accounts = AccountVerifier::new(users.clone(), tenants.clone());
+
+    let user_service = Arc::new(UserService::new(
+        users.clone(),
+        accounts,
+        Arc::new(crate::token::TokenGenerator),
+        Arc::new(crate::object_storage::MockObjectStorage::new()),
+    ));
+
+    let authz = Arc::new(AuthorizationService::new(
+        users.clone(),
+        tenants.clone(),
+        Arc::new(MockPluginRepository::new()),
+    ));
+
+    let service = TenantService::new(tenants, users, authz, user_service);
+
+    let ensured = service
+        .ensure_tenants(vec![
+            EnsureTenant {
+                tenant: NewTenant {
+                    slug: "existing".parse().unwrap(),
+                    auth: AuthConfig::Disabled,
+                },
+                root_plugin: root_plugin.clone(),
+                root_config: JsonObject::new(),
+            },
+            EnsureTenant {
+                tenant: NewTenant {
+                    slug: "missing".parse().unwrap(),
+                    auth: AuthConfig::Disabled,
+                },
+                root_plugin: root_plugin.clone(),
+                root_config: JsonObject::new(),
+            },
+            EnsureTenant {
+                tenant: NewTenant {
+                    slug: "raced".parse().unwrap(),
+                    auth: AuthConfig::Disabled,
+                },
+                root_plugin,
+                root_config: JsonObject::new(),
+            },
+        ])
+        .await
+        .unwrap();
+
+    let slugs: Vec<&str> = ensured.iter().map(|tenant| tenant.slug.as_ref()).collect();
+
+    assert_eq!(slugs, vec!["existing", "missing", "raced"]);
+    assert_eq!(ensured[1].root_plugin_instance, root_instance_id);
+}
+
+#[tokio::test]
+async fn create_tenant_fails_without_committing_when_root_plugin_is_missing() {
+    let root_plugin: PluginName = "@canopy/plugin-workspace".parse().unwrap();
+    let mut tenants = MockTenantRepository::new();
+
+    tenants.expect_begin_create().once().returning(|_| {
+        let mut tx = MockTenantCreationTransaction::new();
+
+        tx.expect_get_default_plugin()
+            .once()
+            .returning(|_| Ok(None));
+
+        tx.expect_commit().times(0);
+
+        Ok(Box::new(tx) as Box<dyn TenantCreationTransaction>)
+    });
+
+    let tenants = Arc::new(tenants);
+    let users = Arc::new(MockUserRepository::new());
+    let accounts = AccountVerifier::new(users.clone(), tenants.clone());
+
+    let user_service = Arc::new(UserService::new(
+        users.clone(),
+        accounts,
+        Arc::new(crate::token::TokenGenerator),
+        Arc::new(crate::object_storage::MockObjectStorage::new()),
+    ));
+
+    let authz = Arc::new(AuthorizationService::new(
+        users.clone(),
+        tenants.clone(),
+        Arc::new(MockPluginRepository::new()),
+    ));
+
+    let service = TenantService::new(tenants, users, authz, user_service);
+
+    let err = service
+        .create_tenant(EnsureTenant {
+            tenant: NewTenant {
+                slug: "acme".parse().unwrap(),
+                auth: AuthConfig::Disabled,
+            },
+            root_plugin: root_plugin.clone(),
+            root_config: JsonObject::new(),
+        })
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        err,
+        TenantServiceError::RootPluginNotFound(name) if name == root_plugin
     ));
 }

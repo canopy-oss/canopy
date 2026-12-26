@@ -11,10 +11,9 @@ use canopy_plugin::{
     live::{LiveDiffEventPayload, LivePresenceEventPayload, LiveStateEventPayload},
     user::{UserKindWire, UserProfileWire, UserRoleWire, UserStatusWire},
 };
-use canopy_plugin_cache::{PluginCache, PluginCacheError, PluginFilePath, PluginIdentity};
 use canopy_protocol::{
-    AcpSessionId, JsonObject, LiveObjectId, LiveObjectName, PluginInstanceId, PluginPolicy,
-    TenantId, UserId,
+    AcpSessionId, JsonObject, LiveObjectId, LiveObjectName, PluginDigest, PluginFilePath,
+    PluginInstanceId, PluginName, PluginPolicy, PluginVersion, TenantId, UserId,
 };
 use canopy_server_repositories::{
     live_object::{LiveObjectPage, LiveObjectQuery, LiveObjectRecord},
@@ -25,10 +24,11 @@ use canopy_server_repositories::{
 };
 use canopy_services::{
     acp::NewAgentSession,
+    plugins::{PluginDataCache, PluginDataCacheError, archive::sha256_digest},
     rpc::{
-        CanopyPluginRuntime, InstanceUserCursor, InstanceUserProfilePage, InstanceUserQuery,
-        LiveObjectMutateResult, LiveObjectReadResult, NewLiveObjectInput, NewNamedLiveObjectInput,
-        PluginRuntimeError, UserKind, UserProfile, UserRole, UserStatus,
+        CanopyPluginRuntime, InstalledPluginSummary, InstanceUserCursor, InstanceUserProfilePage,
+        InstanceUserQuery, LiveObjectMutateResult, LiveObjectReadResult, NewLiveObjectInput,
+        NewNamedLiveObjectInput, PluginRuntimeError, UserKind, UserProfile, UserRole, UserStatus,
     },
 };
 use chrono::{DateTime, Utc};
@@ -41,10 +41,11 @@ use super::live::SandboxLiveStore;
 
 const MAX_LOG_ENTRIES: usize = 200;
 
-/// In-memory [`PluginCache`] backing `QuickJsPluginExecutor` during `canopy plugin dev`.
+/// In-memory [`PluginDataCache`] backing `QuickJsPluginExecutor` during `canopy plugin dev`.
 #[derive(Default)]
 pub struct SandboxPluginCache {
-    files: RwLock<HashMap<(PluginIdentity, PluginFilePath), Vec<u8>>>,
+    files: RwLock<HashMap<(PluginDigest, PluginFilePath), Vec<u8>>>,
+    digests: RwLock<HashMap<PluginName, PluginDigest>>,
 }
 
 impl SandboxPluginCache {
@@ -52,26 +53,63 @@ impl SandboxPluginCache {
         Self::default()
     }
 
-    pub fn put_file(&self, identity: PluginIdentity, path: PluginFilePath, bytes: Vec<u8>) {
-        self.files
+    pub fn put_file(&self, name: PluginName, path: PluginFilePath, bytes: Vec<u8>) -> PluginDigest {
+        let digest = sha256_digest(
+            format!("{name}:")
+                .as_bytes()
+                .iter()
+                .chain(bytes.iter())
+                .copied()
+                .collect::<Vec<_>>()
+                .as_slice(),
+        );
+
+        let previous = self
+            .digests
             .write()
-            .expect("sandbox cache lock")
-            .insert((identity, path), bytes);
+            .expect("sandbox digest lock")
+            .insert(name, digest.clone());
+
+        let mut files = self.files.write().expect("sandbox cache lock");
+
+        if let Some(old_digest) = previous
+            && old_digest != digest
+        {
+            files.retain(|(stored_digest, _), _| stored_digest != &old_digest);
+        }
+
+        files.insert((digest.clone(), path), bytes);
+
+        digest
+    }
+
+    pub fn digest_for(&self, name: &PluginName) -> PluginDigest {
+        if let Some(digest) = self
+            .digests
+            .read()
+            .expect("sandbox digest lock")
+            .get(name)
+            .cloned()
+        {
+            return digest;
+        }
+
+        sha256_digest(name.as_str().as_bytes())
     }
 }
 
 #[async_trait]
-impl PluginCache for SandboxPluginCache {
+impl PluginDataCache for SandboxPluginCache {
     async fn open(
         &self,
-        plugin: &PluginIdentity,
+        digest: &PluginDigest,
         path: &PluginFilePath,
-    ) -> Result<Option<Box<dyn AsyncRead + Send + Unpin>>, PluginCacheError> {
+    ) -> Result<Option<Box<dyn AsyncRead + Send + Unpin>>, PluginDataCacheError> {
         let bytes = self
             .files
             .read()
             .expect("sandbox cache lock")
-            .get(&(plugin.clone(), path.clone()))
+            .get(&(digest.clone(), path.clone()))
             .cloned();
 
         Ok(bytes.map(|data| Box::new(Cursor::new(data)) as Box<dyn AsyncRead + Send + Unpin>))
@@ -162,7 +200,6 @@ pub struct SeedChild {
     #[serde(default)]
     pub id: Option<Uuid>,
     pub name: String,
-    pub version: String,
     #[serde(default)]
     pub config: JsonObject,
     #[serde(default)]
@@ -175,7 +212,7 @@ pub struct SeedChild {
 #[derive(Debug, Clone)]
 pub struct MountedSurface {
     pub instance_id: PluginInstanceId,
-    pub identity: PluginIdentity,
+    pub name: PluginName,
 }
 
 /// Recorded RPC invocation for the workbench inspector and `/__dev/logs`.
@@ -279,8 +316,9 @@ pub struct SandboxState {
     pub instances: RwLock<HashMap<PluginInstanceId, PluginInstance>>,
     pub objects: RwLock<HashMap<PluginInstanceId, BTreeMap<(String, Option<String>), Object>>>,
     pub live: Mutex<SandboxLiveStore>,
-    pub frontends: RwLock<HashMap<PluginIdentity, String>>,
-    pub assets: RwLock<HashMap<PluginIdentity, HashMap<String, Vec<u8>>>>,
+    pub frontends: RwLock<HashMap<PluginName, String>>,
+    pub assets: RwLock<HashMap<PluginName, HashMap<String, Vec<u8>>>>,
+    pub installed: RwLock<HashMap<PluginName, InstalledPluginSummary>>,
     pub surfaces: RwLock<HashMap<String, MountedSurface>>,
     pub build_error: RwLock<Option<String>>,
     pub generation: RwLock<u64>,
@@ -297,7 +335,7 @@ pub struct SandboxState {
 
 impl SandboxState {
     pub fn new(
-        identity: PluginIdentity,
+        plugin: PluginName,
         initial_config: JsonObject,
         frontend_code: String,
         assets: HashMap<String, Vec<u8>>,
@@ -322,7 +360,7 @@ impl SandboxState {
 
         let root_instance = PluginInstance {
             id: root_instance_id,
-            identity: identity.clone(),
+            plugin: plugin.clone(),
             parent: None,
             config: merged_config.clone(),
             metadata: JsonObject::new(),
@@ -336,10 +374,10 @@ impl SandboxState {
         instances.insert(root_instance_id, root_instance);
 
         let mut frontends = HashMap::new();
-        frontends.insert(identity.clone(), frontend_code);
+        frontends.insert(plugin.clone(), frontend_code);
 
         let mut all_assets = HashMap::new();
-        all_assets.insert(identity, assets);
+        all_assets.insert(plugin, assets);
 
         let (ws_tx, _) = broadcast::channel(256);
 
@@ -353,6 +391,7 @@ impl SandboxState {
             live: Mutex::new(SandboxLiveStore::default()),
             frontends: RwLock::new(frontends),
             assets: RwLock::new(all_assets),
+            installed: RwLock::new(HashMap::new()),
             surfaces: RwLock::new(HashMap::new()),
             build_error: RwLock::new(None),
             generation: RwLock::new(1),
@@ -374,27 +413,55 @@ impl SandboxState {
 
     pub fn register_plugin_assets(
         &self,
-        identity: PluginIdentity,
+        name: PluginName,
         frontend_code: String,
         assets: HashMap<String, Vec<u8>>,
     ) {
         self.frontends
             .write()
             .expect("frontends lock")
-            .insert(identity.clone(), frontend_code);
+            .insert(name.clone(), frontend_code);
 
         self.assets
             .write()
             .expect("assets lock")
-            .insert(identity, assets);
+            .insert(name, assets);
     }
 
-    pub fn frontend_for(&self, identity: &PluginIdentity) -> Option<String> {
+    pub fn register_installed_plugin(
+        &self,
+        name: PluginName,
+        version: PluginVersion,
+        display_name: Option<String>,
+        description: Option<String>,
+        config_schema: Option<Value>,
+    ) {
+        self.installed.write().expect("installed lock").insert(
+            name.clone(),
+            InstalledPluginSummary {
+                name,
+                version,
+                display_name,
+                description,
+                config_schema,
+            },
+        );
+    }
+
+    pub fn frontend_for(&self, name: &PluginName) -> Option<String> {
         self.frontends
             .read()
             .expect("frontends lock")
-            .get(identity)
+            .get(name)
             .cloned()
+    }
+
+    pub fn version_for(&self, name: &PluginName) -> Option<PluginVersion> {
+        self.installed
+            .read()
+            .expect("installed lock")
+            .get(name)
+            .map(|plugin| plugin.version.clone())
     }
 
     pub fn resolve_persona(&self, handle_or_id: &str) -> Option<&SandboxPersona> {
@@ -430,14 +497,14 @@ impl SandboxState {
             .expect("root instance exists")
     }
 
-    pub fn update_root_identity(&self, identity: PluginIdentity) {
+    pub fn update_root_plugin(&self, plugin: PluginName) {
         if let Some(root) = self
             .instances
             .write()
             .expect("instances lock")
             .get_mut(&self.root_instance_id)
         {
-            root.identity = identity;
+            root.plugin = plugin;
             root.updated_at = Utc::now();
         }
     }
@@ -482,15 +549,11 @@ impl SandboxState {
                 continue;
             };
 
-            let Ok(version) = child.version.clone().try_into() else {
-                continue;
-            };
-
             let child_id = PluginInstanceId::from(child.id.unwrap_or_else(Uuid::new_v4));
 
             let instance = PluginInstance {
                 id: child_id,
-                identity: PluginIdentity::new(name, version),
+                plugin: name,
                 parent: Some(self.root_instance_id),
                 config: child.config.clone(),
                 metadata: child.metadata.clone(),
@@ -560,13 +623,13 @@ impl SandboxState {
     }
 
     pub fn reset(&self) {
-        let identity = self.root_instance().identity;
+        let plugin = self.root_instance().plugin;
         let owner_id = self.personas[0].profile.user_id;
         let now = Utc::now();
 
         let root_instance = PluginInstance {
             id: self.root_instance_id,
-            identity,
+            plugin,
             parent: None,
             config: self.initial_config.clone(),
             metadata: JsonObject::new(),
@@ -612,6 +675,7 @@ impl SandboxState {
 /// Scoped [`CanopyPluginRuntime`] implementation backed by [`SandboxState`].
 pub struct SandboxPluginRuntime {
     state: Arc<SandboxState>,
+    cache: Arc<SandboxPluginCache>,
     instance_id: PluginInstanceId,
     actor_id: UserId,
     describer: Arc<dyn canopy_services::rpc::PluginDescriber>,
@@ -620,12 +684,14 @@ pub struct SandboxPluginRuntime {
 impl SandboxPluginRuntime {
     pub fn new(
         state: Arc<SandboxState>,
+        cache: Arc<SandboxPluginCache>,
         instance_id: PluginInstanceId,
         actor_id: UserId,
         describer: Arc<dyn canopy_services::rpc::PluginDescriber>,
     ) -> Self {
         Self {
             state,
+            cache,
             instance_id,
             actor_id,
             describer,
@@ -775,7 +841,7 @@ impl CanopyPluginRuntime for SandboxPluginRuntime {
 
         let created = PluginInstance {
             id,
-            identity: instance.plugin,
+            plugin: instance.plugin,
             parent: Some(self.instance_id),
             config: instance.config,
             metadata: instance.metadata,
@@ -804,7 +870,7 @@ impl CanopyPluginRuntime for SandboxPluginRuntime {
                 query
                     .plugin
                     .as_ref()
-                    .is_none_or(|identity| inst.identity == *identity)
+                    .is_none_or(|name| inst.plugin == *name)
             })
             .cloned()
             .collect();
@@ -1053,12 +1119,38 @@ impl CanopyPluginRuntime for SandboxPluginRuntime {
 
     async fn describe_plugin(
         &self,
-        identity: PluginIdentity,
+        name: PluginName,
     ) -> Result<Option<canopy_protocol::PluginApiManifest>, PluginRuntimeError> {
-        match self.describer.describe(&identity).await {
+        let digest = self.cache.digest_for(&name);
+
+        match self.describer.describe(&digest).await {
             Ok(data) => Ok(Some((*data.value).clone())),
             Err(_) => Ok(None),
         }
+    }
+
+    async fn list_installed_plugins(
+        &self,
+    ) -> Result<Vec<InstalledPluginSummary>, PluginRuntimeError> {
+        let installed = self.state.installed.read().expect("installed lock");
+        let mut list: Vec<InstalledPluginSummary> = installed.values().cloned().collect();
+
+        list.sort_by(|a, b| {
+            let label_a = a
+                .display_name
+                .as_deref()
+                .unwrap_or(a.name.as_str())
+                .to_ascii_lowercase();
+            let label_b = b
+                .display_name
+                .as_deref()
+                .unwrap_or(b.name.as_str())
+                .to_ascii_lowercase();
+
+            label_a.cmp(&label_b).then_with(|| a.name.cmp(&b.name))
+        });
+
+        Ok(list)
     }
 
     async fn create_live_object(
@@ -1269,13 +1361,10 @@ mod tests {
 
     #[tokio::test]
     async fn sandbox_runtime_supports_object_crud_queries_and_users() {
-        let identity = PluginIdentity::new(
-            "acme/test".to_owned().try_into().unwrap(),
-            "0.1.0".to_owned().try_into().unwrap(),
-        );
+        let plugin: PluginName = "@acme/test".parse().unwrap();
 
         let state = SandboxState::new(
-            identity,
+            plugin,
             JsonObject::new(),
             String::new(),
             HashMap::new(),
@@ -1285,11 +1374,16 @@ mod tests {
         let alice = state.active_persona().profile.user_id;
         let cache = Arc::new(SandboxPluginCache::new());
         let describer = Arc::new(canopy_plugin_executor_quickjs::QuickJsPluginExecutor::new(
-            cache,
+            cache.clone(),
             canopy_plugin_executor_quickjs::QuickJsExecutorConfig::default(),
         ));
-        let runtime =
-            SandboxPluginRuntime::new(state.clone(), state.root_instance_id, alice, describer);
+        let runtime = SandboxPluginRuntime::new(
+            state.clone(),
+            cache,
+            state.root_instance_id,
+            alice,
+            describer,
+        );
 
         for (rk, label) in [("001", "first"), ("002", "second"), ("003", "third")] {
             runtime
@@ -1352,23 +1446,20 @@ mod tests {
 
     #[tokio::test]
     async fn sandbox_seed_prepopulates_and_reapplies_on_reset() {
-        let identity = PluginIdentity::new(
-            "acme/test".to_owned().try_into().unwrap(),
-            "0.1.0".to_owned().try_into().unwrap(),
-        );
+        let plugin: PluginName = "@acme/test".parse().unwrap();
 
         let seed: SandboxSeed = serde_json::from_value(json!({
             "objects": [
                 { "collectionKey": "notes", "rangeKey": "n1", "value": { "text": "seeded" } }
             ],
             "children": [
-                { "name": "canopy/todo", "version": "1.0.0", "metadata": { "name": "Tasks" } }
+                { "name": "@canopy/plugin-todo", "metadata": { "name": "Tasks" } }
             ]
         }))
         .unwrap();
 
         let state = SandboxState::new(
-            identity,
+            plugin,
             JsonObject::new(),
             String::new(),
             HashMap::new(),

@@ -479,12 +479,8 @@ function createPluginSurfaceComponent() {
     wrap.className = "mock-child";
     const card = document.createElement("div");
     card.className = "mock-child-card";
-    const title = meta?.identity
-      ? `${meta.identity.name}@${meta.identity.version}`
-      : meta?.name
-        ? `${meta.name}@${meta.version}`
-        : surfaceId;
-    card.innerHTML = `<h4>Mock Child Surface: ${title}</h4><div>Pass <code>--child &lt;dir&gt;</code> or <code>--plugin-source &lt;registry&gt;</code> to mount the real plugin.</div><pre>${JSON.stringify(meta || { surfaceId }, null, 2)}</pre>`;
+    const title = meta?.name || surfaceId;
+    card.innerHTML = `<h4>Mock Child Surface: ${title}</h4><div>Pass <code>--child &lt;dir&gt;</code> to mount the real plugin.</div><pre>${JSON.stringify(meta || { surfaceId }, null, 2)}</pre>`;
     wrap.appendChild(card);
     el.appendChild(wrap);
   }
@@ -598,8 +594,8 @@ async function mountPlugin() {
   const bundle = await res.json();
 
   rootInstanceId = bundle.rootInstanceId;
-  pluginNameEl.textContent = bundle.identity.name;
-  pluginVersionEl.textContent = `v${bundle.identity.version}`;
+  pluginNameEl.textContent = bundle.plugin.name;
+  pluginVersionEl.textContent = bundle.plugin.version ? `v${bundle.plugin.version}` : "";
   syncControls(bundle.scenario, bundle.personas, bundle.agentAutoReply);
 
   if (bundle.buildError) {

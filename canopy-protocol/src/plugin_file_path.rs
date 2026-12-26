@@ -7,7 +7,7 @@ use std::str::FromStr;
 /// Rejects empty, `.` and `..` components, backslashes, colons, and NUL bytes.
 /// Input is preserved without normalization. This validates the path syntax;
 /// archive entry types and duplicate paths are checked separately.
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PluginFilePath(PathBuf);
 
 impl PluginFilePath {

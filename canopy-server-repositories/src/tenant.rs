@@ -1,9 +1,13 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use canopy_protocol::PluginName;
 pub use canopy_protocol::{GroupId, TenantId};
 
-use crate::{plugin::PluginInstanceId, users::UserId};
+use crate::{
+    plugin::{InstalledPlugin, NewPluginInstance, PluginInstance, PluginInstanceId},
+    users::UserId,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantOidcConfig {
@@ -28,7 +32,7 @@ pub struct Tenant {
     pub id: TenantId,
     pub slug: TenantSlug,
     pub auth: AuthConfig,
-    pub root_plugin_instance: Option<PluginInstanceId>,
+    pub root_plugin_instance: PluginInstanceId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,10 +122,41 @@ impl From<TenantSlug> for String {
     }
 }
 
+/// Interactive transaction for creating a tenant with a required initial root plugin instance.
+#[cfg_attr(feature = "mock", mockall::automock)]
+#[async_trait]
+pub trait TenantCreationTransaction: Send {
+    /// Returns the newly inserted tenant's identifier within this transaction.
+    fn tenant_id(&self) -> TenantId;
+
+    /// Returns a server-wide default plugin package by name if present.
+    async fn get_default_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, TenantRepositoryError>;
+
+    /// Creates a root plugin instance for the new tenant and links it as the tenant's root.
+    async fn set_root_plugin_instance(
+        &mut self,
+        actor_id: UserId,
+        instance: NewPluginInstance,
+    ) -> Result<PluginInstance, TenantRepositoryError>;
+
+    /// Commits the transaction, failing if no root plugin instance was attached.
+    async fn commit(self: Box<Self>) -> Result<Tenant, TenantRepositoryError>;
+
+    /// Rolls back the tenant creation transaction.
+    async fn rollback(self: Box<Self>) -> Result<(), TenantRepositoryError>;
+}
+
 #[cfg_attr(feature = "mock", mockall::automock)]
 #[async_trait]
 pub trait TenantRepository: Send + Sync {
-    async fn create(&self, new_tenant: NewTenant) -> Result<Tenant, TenantRepositoryError>;
+    /// Begins a transaction and inserts `new_tenant`, requiring a root plugin instance before commit.
+    async fn begin_create(
+        &self,
+        new_tenant: NewTenant,
+    ) -> Result<Box<dyn TenantCreationTransaction>, TenantRepositoryError>;
 
     async fn get(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError>;
 
@@ -134,11 +169,11 @@ pub trait TenantRepository: Send + Sync {
         auth: AuthConfig,
     ) -> Result<Tenant, TenantRepositoryError>;
 
-    /// Sets the tenant's root plugin instance. Pass `None` to clear it.
+    /// Updates the tenant's root plugin instance.
     async fn set_root_plugin_instance(
         &self,
         id: TenantId,
-        root_plugin_instance: Option<PluginInstanceId>,
+        root_plugin_instance: PluginInstanceId,
     ) -> Result<Tenant, TenantRepositoryError>;
 
     async fn delete(&self, id: TenantId) -> Result<Option<Tenant>, TenantRepositoryError>;

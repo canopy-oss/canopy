@@ -111,7 +111,7 @@ async fn rejects_inactive_users_and_disabled_tenants() {
         Ok(Some(Tenant {
             id,
             slug: "acme".parse().unwrap(),
-            root_plugin_instance: None,
+            root_plugin_instance: Uuid::nil().into(),
             auth: AuthConfig::Disabled,
         }))
     });

@@ -9,8 +9,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use canopy_protocol::{
-    MethodDescriptor, ParameterSchema, PluginApiManifest, PluginIdentity, PluginInstanceId,
-    PluginName, PluginVersion,
+    MethodDescriptor, ParameterSchema, PluginApiManifest, PluginInstanceId, PluginName,
 };
 use canopy_server_repositories::{
     idempotency::{ClaimOutcome, MockIdempotencyRepository},
@@ -94,10 +93,7 @@ fn sample_root_instance() -> PluginInstance {
 
     PluginInstance {
         id: root_instance_id(),
-        identity: PluginIdentity::new(
-            PluginName::new("canopy/workspace").unwrap(),
-            PluginVersion::new("0.1.0").unwrap(),
-        ),
+        plugin: PluginName::new("@canopy/plugin-workspace").unwrap(),
         parent: None,
         config: Default::default(),
         metadata: Default::default(),
@@ -157,6 +153,19 @@ fn build_app() -> Router {
         .expect_get_instance()
         .returning(|_, _| Ok(Some(sample_root_instance())));
 
+    plugins.expect_get_installed_plugin().returning(|_, name| {
+        Ok(Some(canopy_server_repositories::plugin::InstalledPlugin {
+            name: name.clone(),
+            version: "1.0.0".parse().unwrap(),
+            display_name: None,
+            description: None,
+            config_schema: None,
+            digest: canopy_protocol::PluginDigest::new("a".repeat(64)).unwrap(),
+            installed_at: chrono::Utc::now(),
+            installed_by: user_id(),
+        }))
+    });
+
     plugins.expect_access_path().returning(|_, _, id| {
         Ok(vec![InstanceAccess {
             id,
@@ -183,11 +192,11 @@ fn build_app() -> Router {
         Ok(Box::new(tx) as Box<dyn PluginRepositoryTransaction>)
     });
 
-    let mut executor = MockPluginExecutor::new();
+    let mut describer = canopy_services::rpc::MockPluginDescriber::new();
 
-    executor.expect_describe().returning(|_| {
+    describer.expect_describe().returning(|_| {
         Ok(PluginData::new(
-            PluginApiManifest {
+            Arc::new(PluginApiManifest {
                 description: Some("Workspace plugin".into()),
                 config_schema: None,
                 methods: vec![MethodDescriptor {
@@ -196,10 +205,12 @@ fn build_app() -> Router {
                     input_schema: ParameterSchema::object(),
                 }],
                 events: vec![],
-            },
+            }),
             64,
         ))
     });
+
+    let mut executor = MockPluginExecutor::new();
 
     executor.expect_invoke().returning(|invocation, _| {
         let value: serde_json::Value = serde_json::from_str(&invocation.args).unwrap();
@@ -286,6 +297,7 @@ fn build_app() -> Router {
         users.clone(),
         authorization,
         Arc::new(executor),
+        Arc::new(describer),
         None,
         PluginServiceConfig::default(),
     ));
@@ -526,7 +538,10 @@ async fn protected_resource_metadata_and_authenticated_tools_work_with_mocks() {
     )
     .unwrap();
 
-    assert_eq!(discover_payload["root_plugin"]["name"], "canopy/workspace");
+    assert_eq!(
+        discover_payload["root_plugin"]["name"],
+        "@canopy/plugin-workspace"
+    );
     assert!(discover_payload.get("client_id").is_none());
     assert!(discover_payload.get("scopes").is_none());
 
@@ -738,6 +753,19 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
         .expect_get_instance()
         .returning(|_, _| Ok(Some(sample_root_instance())));
 
+    plugins.expect_get_installed_plugin().returning(|_, name| {
+        Ok(Some(canopy_server_repositories::plugin::InstalledPlugin {
+            name: name.clone(),
+            version: "1.0.0".parse().unwrap(),
+            display_name: None,
+            description: None,
+            config_schema: None,
+            digest: canopy_protocol::PluginDigest::new("a".repeat(64)).unwrap(),
+            installed_at: chrono::Utc::now(),
+            installed_by: user_id(),
+        }))
+    });
+
     let users = Arc::new(users);
     let tenants = Arc::new(tenants);
     let plugins = Arc::new(plugins);
@@ -803,6 +831,7 @@ async fn api_token_authenticates_mcp_and_enforces_mcp_access_scope() {
         Arc::new(MockUserRepository::new()),
         authorization,
         Arc::new(MockPluginExecutor::new()),
+        Arc::new(canopy_services::rpc::MockPluginDescriber::new()),
         None,
         PluginServiceConfig::default(),
     ));
@@ -1011,6 +1040,7 @@ async fn subscription_tools_are_only_exposed_to_active_acp_agent_sessions() {
         Arc::new(MockUserRepository::new()),
         authorization,
         Arc::new(MockPluginExecutor::new()),
+        Arc::new(canopy_services::rpc::MockPluginDescriber::new()),
         None,
         PluginServiceConfig::default(),
     ));

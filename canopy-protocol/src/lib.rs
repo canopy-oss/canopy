@@ -20,7 +20,7 @@ pub use live::{
     LiveServerMessage,
 };
 pub use plugin::{
-    InvalidName, InvalidVersion, JsonObject, PluginIdentity, PluginName, PluginPolicy,
+    InvalidDigest, InvalidName, InvalidVersion, JsonObject, PluginDigest, PluginName, PluginPolicy,
     PluginVersion,
 };
 pub use plugin_file_path::{InvalidFilePath, PluginFilePath};

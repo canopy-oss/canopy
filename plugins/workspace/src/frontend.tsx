@@ -40,7 +40,6 @@ import {
   FieldGroup,
   FieldLabel,
   Icon,
-  type IconName,
   Input,
   InputGroup,
   InputGroupAddon,
@@ -56,56 +55,11 @@ import {
 import { LucideIcon } from "./icons";
 import { formatError, WorkspaceList } from "./workspace";
 
-const VALID_ICON_NAMES: ReadonlySet<string> = new Set<IconName>([
-  "loader-circle",
-  "plus",
-  "arrow-right",
-  "trash-2",
-  "chevron-down",
-  "check",
-  "minus",
-  "x",
-  "circle-check",
-  "info",
-  "triangle-alert",
-  "octagon-x",
-  "chevron-right",
-  "chevron-left",
-  "ellipsis",
-  "settings",
-  "log-out",
-  "layout-dashboard",
-  "activity",
-  "calendar",
-  "eye",
-  "eye-off",
-  "search",
-  "copy",
-  "archive",
-  "download",
-  "tag",
-  "user",
-  "chevron-up",
-  "folder",
-  "file",
-  "chevrons-up-down",
-  "upload",
-]);
-
-function resolveIconName(icon?: string): IconName {
-  if (icon && VALID_ICON_NAMES.has(icon)) {
-    return icon as IconName;
-  }
-
-  return "folder";
-}
-
 function SidebarSkeleton() {
   return (
     <View class="gap-2 px-3 py-2">
       {[0, 1, 2, 3].map(() => (
         <View class="flex-row items-center gap-3 px-3 py-2">
-          <Skeleton class="size-4 rounded" />
           <Skeleton class="h-3.5 flex-1 rounded" />
         </View>
       ))}
@@ -205,8 +159,6 @@ function App() {
       const created = await rpc.create(
         submission.name,
         submission.plugin.name,
-        submission.plugin.version,
-        submission.plugin.label,
         submission.folderId ?? undefined,
         Object.keys(submission.userConfig).length > 0 ? submission.userConfig : undefined,
         submission.access,
@@ -377,14 +329,8 @@ function App() {
             accessibilityLabel={entry.name}
             accessibilityState={{ selected: isSelected }}
             onPress={() => openEntry(entry)}
-            class="flex-1 min-w-0 h-full flex-row items-center gap-3"
+            class="flex-1 min-w-0 h-full flex-row items-center"
           >
-            <Icon
-              name={resolveIconName(entry.icon)}
-              size="sm"
-              class={isSelected ? "text-foreground" : "text-foreground/70"}
-            />
-
             <Text
               class={`flex-1 min-w-0 truncate text-sm ${
                 isSelected
@@ -646,12 +592,7 @@ function App() {
                   )}
 
                   {!isIos && !compact() && activeEntry() && (
-                    <View class="h-12 flex-row items-center gap-2 px-4 bg-card">
-                      <Icon
-                        name={resolveIconName(activeEntry()!.icon)}
-                        size="md"
-                        class="text-foreground/80"
-                      />
+                    <View class="h-12 flex-row items-center px-4 bg-card">
                       <Text class="text-base font-semibold text-foreground truncate">
                         {activeEntry()!.name}
                       </Text>
@@ -662,7 +603,6 @@ function App() {
                     <PluginSurface
                       instanceId={activeEntry()!.plugin.instance_id}
                       name={activeEntry()!.plugin.name}
-                      version={activeEntry()!.plugin.version}
                       class="flex-1"
                     />
                   ) : (

@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use canopy_plugin_registry::{PluginName, PluginVersion};
+use canopy_protocol::{PluginName, PluginVersion};
 use serde_json::json;
 
 /// Input parameters for [`PluginScaffoldService::create`].
@@ -57,14 +57,6 @@ impl PluginScaffoldService {
 
         fs::create_dir_all(&src_dir).map_err(|err| PluginScaffoldError::Io(err.into()))?;
 
-        let manifest = format!(
-            "name = \"{}\"\nversion = \"{}\"\nfrontend = \"src/frontend.tsx\"\nserver = \"src/service.ts\"\n",
-            request.name.as_str(),
-            request.version.as_str(),
-        );
-
-        write_project_file(&target_dir.join("canopy-plugin.toml"), &manifest)?;
-
         let sdk_dir = request.plugin_sdk.as_ref().map(|path| {
             let abs = if path.is_absolute() {
                 path.clone()
@@ -85,17 +77,25 @@ impl PluginScaffoldService {
             None => "canopy plugin dev".to_owned(),
         };
 
-        let package_name = format!("@canopy/plugin-{slug}");
+        let title = title_case(&slug);
 
         let package_json = serde_json::to_string_pretty(&json!({
-            "name": package_name,
+            "name": request.name.as_str(),
             "version": request.version.as_str(),
+            "description": format!("{title} plugin for Canopy"),
             "private": true,
             "type": "module",
+            "files": ["dist"],
             "scripts": {
                 "dev": dev_script,
                 "build": "canopy plugin build",
+                "prepack": "canopy plugin build",
                 "typecheck": "tsc --noEmit"
+            },
+            "canopy": {
+                "displayName": title,
+                "frontend": "src/frontend.tsx",
+                "server": "src/service.ts"
             },
             "dependencies": {
                 "@canopy/plugin-sdk": sdk_dep
@@ -146,8 +146,6 @@ impl PluginScaffoldService {
 
             write_project_file(&target_dir.join("nsh.json"), &format!("{nsh_json}\n"))?;
         }
-
-        let title = title_case(&slug);
 
         write_project_file(&src_dir.join("service.ts"), &starter_service(&title))?;
         write_project_file(&src_dir.join("frontend.tsx"), &starter_frontend(&title))?;
@@ -477,7 +475,7 @@ mod tests {
         let target = temp.path().join("notes");
 
         let request = ScaffoldRequest {
-            name: "acme/notes".parse().unwrap(),
+            name: "@acme/notes".parse().unwrap(),
             version: "0.1.0".parse().unwrap(),
             dir: Some(target.clone()),
             plugin_sdk: Some(temp.path().join("sdk")),
@@ -486,15 +484,16 @@ mod tests {
         let output = PluginScaffoldService::new().create(&request).unwrap();
 
         assert_eq!(output.dir, target);
-        assert!(target.join("canopy-plugin.toml").is_file());
+        assert!(!target.join("canopy-plugin.toml").exists());
         assert!(target.join("package.json").is_file());
         assert!(target.join("tsconfig.json").is_file());
         assert!(target.join("nsh.json").is_file());
         assert!(target.join("src/service.ts").is_file());
         assert!(target.join("src/frontend.tsx").is_file());
 
-        let manifest = fs::read_to_string(target.join("canopy-plugin.toml")).unwrap();
-        assert!(manifest.contains("name = \"acme/notes\""));
+        let manifest = fs::read_to_string(target.join("package.json")).unwrap();
+        assert!(manifest.contains("\"@acme/notes\""));
+        assert!(manifest.contains("\"displayName\": \"Notes\""));
 
         let err = PluginScaffoldService::new().create(&request).unwrap_err();
         assert!(matches!(err, PluginScaffoldError::DirectoryNotEmpty(_)));

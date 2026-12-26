@@ -10,14 +10,16 @@ use std::{
 };
 
 use async_trait::async_trait;
-use canopy_plugin_cache::{PluginCache, PluginFilePath, PluginIdentity};
 use canopy_protocol::{
-    PluginApiManifest,
+    PluginApiManifest, PluginDigest, PluginFilePath,
     rpc::{PluginStatus, RpcCode},
 };
-use canopy_services::rpc::{
-    CanopyPluginRuntime, EmittedPluginEvent, InvocationOutput, PluginData, PluginDescriber,
-    PluginExecutor, PluginExecutorError, PluginInvocation,
+use canopy_services::{
+    plugins::PluginDataCache,
+    rpc::{
+        CanopyPluginRuntime, EmittedPluginEvent, InvocationOutput, PluginData, PluginDescriber,
+        PluginExecutor, PluginExecutorError, PluginInvocation,
+    },
 };
 use moka::future::Cache as MokaCache;
 use rquickjs::{
@@ -63,13 +65,13 @@ impl Default for QuickJsExecutorConfig {
 
 /// QuickJS-backed [`PluginExecutor`] and [`PluginDescriber`] for JavaScript server plugin modules.
 pub struct QuickJsPluginExecutor {
-    data: Arc<dyn PluginCache>,
-    manifests: Option<MokaCache<PluginIdentity, PluginData<Arc<PluginApiManifest>>>>,
+    data: Arc<dyn PluginDataCache>,
+    manifests: Option<MokaCache<PluginDigest, PluginData<Arc<PluginApiManifest>>>>,
     config: QuickJsExecutorConfig,
 }
 
 impl QuickJsPluginExecutor {
-    pub fn new(data: Arc<dyn PluginCache>, config: QuickJsExecutorConfig) -> Self {
+    pub fn new(data: Arc<dyn PluginDataCache>, config: QuickJsExecutorConfig) -> Self {
         let manifests = config
             .manifest_cache_capacity
             .map(|capacity| MokaCache::new(capacity.get() as u64));
@@ -81,10 +83,10 @@ impl QuickJsPluginExecutor {
         }
     }
 
-    async fn load_module(&self, identity: &PluginIdentity) -> Result<String, QuickJsExecutorError> {
+    async fn load_module(&self, digest: &PluginDigest) -> Result<String, QuickJsExecutorError> {
         let data = self
             .data
-            .open(identity, &PluginFilePath::server_module())
+            .open(digest, &PluginFilePath::server_module())
             .await?
             .ok_or(QuickJsExecutorError::MissingServerModule)?;
 
@@ -102,11 +104,10 @@ impl QuickJsPluginExecutor {
         String::from_utf8(buffer).map_err(QuickJsExecutorError::plugin)
     }
 
-    async fn describe_module(
+    async fn describe_source_string(
         &self,
-        identity: &PluginIdentity,
+        source: String,
     ) -> Result<PluginData<PluginApiManifest>, QuickJsExecutorError> {
-        let source = self.load_module(identity).await?;
         let config = self.config.clone();
         let timed_out = Arc::new(AtomicBool::new(false));
         let flag = timed_out.clone();
@@ -131,12 +132,21 @@ impl QuickJsPluginExecutor {
         }
     }
 
+    async fn describe_module(
+        &self,
+        digest: &PluginDigest,
+    ) -> Result<PluginData<PluginApiManifest>, QuickJsExecutorError> {
+        let source = self.load_module(digest).await?;
+
+        self.describe_source_string(source).await
+    }
+
     async fn invoke_module(
         &self,
         invocation: PluginInvocation,
         plugin_runtime: Arc<dyn CanopyPluginRuntime>,
     ) -> Result<InvocationOutput, QuickJsExecutorError> {
-        let source = self.load_module(&invocation.instance.identity).await?;
+        let source = self.load_module(&invocation.digest).await?;
         let config = self.config.clone();
         let timed_out = Arc::new(AtomicBool::new(false));
         let flag = timed_out.clone();
@@ -491,22 +501,19 @@ fn extract_plugin_status<'js>(
 impl PluginDescriber for QuickJsPluginExecutor {
     async fn describe(
         &self,
-        identity: &PluginIdentity,
+        digest: &PluginDigest,
     ) -> Result<PluginData<Arc<PluginApiManifest>>, PluginExecutorError> {
         let Some(manifests) = &self.manifests else {
-            let data = self.describe_module(identity).await?;
+            let data = self.describe_module(digest).await?;
 
             return Ok(PluginData::new(Arc::new(data.value), data.raw_bytes));
         };
 
         manifests
-            .try_get_with(identity.clone(), async {
-                let data = self.describe_module(identity).await?;
+            .try_get_with(digest.clone(), async {
+                let data = self.describe_module(digest).await?;
 
-                Ok::<_, QuickJsExecutorError>(PluginData::new(
-                    Arc::new(data.value),
-                    data.raw_bytes,
-                ))
+                Ok::<_, QuickJsExecutorError>(PluginData::new(Arc::new(data.value), data.raw_bytes))
             })
             .await
             .map_err(|error| {
@@ -514,6 +521,28 @@ impl PluginDescriber for QuickJsPluginExecutor {
                     .unwrap_or_else(|shared| QuickJsExecutorError::clone_shared(&shared))
                     .into()
             })
+    }
+
+    async fn describe_source(
+        &self,
+        script: &[u8],
+    ) -> Result<PluginData<Arc<PluginApiManifest>>, PluginExecutorError> {
+        let max_bytes = self.config.max_module_bytes;
+
+        if script.len() as u64 > max_bytes {
+            return Err(QuickJsExecutorError::PluginFault(anyhow::anyhow!(
+                "server module exceeds {max_bytes} bytes"
+            ))
+            .into());
+        }
+
+        let source = std::str::from_utf8(script)
+            .map(str::to_owned)
+            .map_err(QuickJsExecutorError::plugin)?;
+
+        let data = self.describe_source_string(source).await?;
+
+        Ok(PluginData::new(Arc::new(data.value), data.raw_bytes))
     }
 }
 
@@ -534,18 +563,21 @@ impl PluginExecutor for QuickJsPluginExecutor {
 mod tests {
     use std::{io::Cursor, sync::Arc, time::Duration};
 
-    use canopy_plugin_cache::{
-        MockPluginCache, PluginFilePath, PluginIdentity, PluginName, PluginVersion,
+    use canopy_protocol::{
+        PluginDigest, PluginFilePath, PluginInstanceId, PluginName, PluginPolicy, PluginVersion,
+        rpc::RpcCode,
     };
-    use canopy_protocol::{PluginInstanceId, PluginPolicy, rpc::RpcCode};
     use canopy_server_repositories::{
         plugin::{CompositeKey, Object as StoredObject, PluginInstance},
         tenant::TenantId,
         users::UserId,
     };
-    use canopy_services::rpc::{
-        MockCanopyPluginRuntime, PluginDescriber, PluginExecutor, PluginExecutorError,
-        PluginInvocation,
+    use canopy_services::{
+        plugins::MockPluginDataCache,
+        rpc::{
+            MockCanopyPluginRuntime, PluginDescriber, PluginExecutor, PluginExecutorError,
+            PluginInvocation,
+        },
     };
     use chrono::Utc;
     use serde_json::json;
@@ -553,15 +585,16 @@ mod tests {
 
     use crate::{QuickJsExecutorConfig, QuickJsPluginExecutor};
 
-    fn test_identity() -> PluginIdentity {
-        PluginIdentity::new(
-            PluginName::new("canopy/test").unwrap(),
-            PluginVersion::new("0.1.0").unwrap(),
-        )
+    fn test_plugin_name() -> PluginName {
+        PluginName::new("@canopy/test").unwrap()
     }
 
-    fn cache_with_script(script: &'static str) -> Arc<MockPluginCache> {
-        let mut cache = MockPluginCache::new();
+    fn test_digest() -> PluginDigest {
+        PluginDigest::new("a".repeat(64)).unwrap()
+    }
+
+    fn cache_with_script(script: &'static str) -> Arc<MockPluginDataCache> {
+        let mut cache = MockPluginDataCache::new();
 
         cache.expect_open().returning(move |_, path| {
             if *path == PluginFilePath::server_module() {
@@ -583,7 +616,7 @@ mod tests {
             user_id,
             instance: PluginInstance {
                 id: PluginInstanceId::from(Uuid::new_v4()),
-                identity: test_identity(),
+                plugin: test_plugin_name(),
                 parent: None,
                 config: serde_json::Map::new(),
                 metadata: serde_json::Map::new(),
@@ -592,6 +625,7 @@ mod tests {
                 created_by: user_id,
                 updated_by: user_id,
             },
+            digest: test_digest(),
             function: function.to_owned(),
             args: args.to_string(),
         }
@@ -617,7 +651,7 @@ mod tests {
         let executor =
             QuickJsPluginExecutor::new(cache_with_script(script), QuickJsExecutorConfig::default());
 
-        let described = executor.describe(&test_identity()).await.unwrap();
+        let described = executor.describe(&test_digest()).await.unwrap();
 
         assert_eq!(described.value.methods.len(), 1);
         assert_eq!(described.value.methods[0].name, "ping");
@@ -635,29 +669,29 @@ mod tests {
             }
         "#;
 
-        let mut cached_store = MockPluginCache::new();
+        let mut cached_store = MockPluginDataCache::new();
         let cached_bytes = script.as_bytes().to_vec();
 
-        cached_store.expect_open().once().returning(move |_, _| {
-            Ok(Some(Box::new(Cursor::new(cached_bytes.clone()))))
-        });
+        cached_store
+            .expect_open()
+            .once()
+            .returning(move |_, _| Ok(Some(Box::new(Cursor::new(cached_bytes.clone())))));
 
-        let cached_executor = QuickJsPluginExecutor::new(
-            Arc::new(cached_store),
-            QuickJsExecutorConfig::default(),
-        );
+        let cached_executor =
+            QuickJsPluginExecutor::new(Arc::new(cached_store), QuickJsExecutorConfig::default());
 
-        let first = cached_executor.describe(&test_identity()).await.unwrap();
-        let second = cached_executor.describe(&test_identity()).await.unwrap();
+        let first = cached_executor.describe(&test_digest()).await.unwrap();
+        let second = cached_executor.describe(&test_digest()).await.unwrap();
 
         assert!(Arc::ptr_eq(&first.value, &second.value));
 
-        let mut uncached_store = MockPluginCache::new();
+        let mut uncached_store = MockPluginDataCache::new();
         let uncached_bytes = script.as_bytes().to_vec();
 
-        uncached_store.expect_open().times(2).returning(move |_, _| {
-            Ok(Some(Box::new(Cursor::new(uncached_bytes.clone()))))
-        });
+        uncached_store
+            .expect_open()
+            .times(2)
+            .returning(move |_, _| Ok(Some(Box::new(Cursor::new(uncached_bytes.clone())))));
 
         let uncached_executor = QuickJsPluginExecutor::new(
             Arc::new(uncached_store),
@@ -667,8 +701,8 @@ mod tests {
             },
         );
 
-        let first_uncached = uncached_executor.describe(&test_identity()).await.unwrap();
-        let second_uncached = uncached_executor.describe(&test_identity()).await.unwrap();
+        let first_uncached = uncached_executor.describe(&test_digest()).await.unwrap();
+        let second_uncached = uncached_executor.describe(&test_digest()).await.unwrap();
 
         assert!(!Arc::ptr_eq(&first_uncached.value, &second_uncached.value));
     }
@@ -864,13 +898,13 @@ mod tests {
                 const deleted = await ctx.runtime.deleteObject(stored.key);
 
                 const child = await ctx.runtime.createInstance({
-                    plugin: { name: "canopy/todo", version: "1.0.0" },
+                    plugin: "@canopy/plugin-todo",
                     config: { title: "Sprint" },
                     metadata: { icon: "check" },
                 });
 
                 const childrenPage = await ctx.runtime.listChildren({
-                    plugin: { name: "canopy/todo", version: "1.0.0" },
+                    plugin: "@canopy/plugin-todo",
                     limit: 5,
                 });
 
@@ -922,10 +956,7 @@ mod tests {
 
         let child_instance = PluginInstance {
             id: child_id,
-            identity: PluginIdentity::new(
-                PluginName::new("canopy/todo").unwrap(),
-                PluginVersion::new("1.0.0").unwrap(),
-            ),
+            plugin: PluginName::new("@canopy/plugin-todo").unwrap(),
             parent: None,
             config: serde_json::Map::new(),
             metadata: serde_json::Map::new(),
@@ -1151,7 +1182,7 @@ mod tests {
         let executor =
             QuickJsPluginExecutor::new(cache_with_script(script), QuickJsExecutorConfig::default());
 
-        let described = executor.describe(&test_identity()).await.unwrap();
+        let described = executor.describe(&test_digest()).await.unwrap();
 
         assert_eq!(
             described.value.description.as_deref(),
@@ -1358,5 +1389,75 @@ mod tests {
         assert_eq!(value["batch"][1]["kind"], json!("agent"));
         assert_eq!(value["batch"][1]["description"], json!("Triage assistant"));
         assert_eq!(value["page"]["users"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn invoke_exposes_list_installed_plugins_binding() {
+        let script = r#"
+            export async function invoke(ctx, name) {
+                if (name !== "installed") {
+                    throw new Error("unexpected");
+                }
+
+                return await ctx.runtime.listInstalledPlugins();
+            }
+        "#;
+
+        let mut runtime = MockCanopyPluginRuntime::new();
+
+        runtime
+            .expect_list_installed_plugins()
+            .once()
+            .returning(|| {
+                Ok(vec![canopy_services::rpc::InstalledPluginSummary {
+                    name: PluginName::new("@canopy/plugin-chat").unwrap(),
+                    version: PluginVersion::new("1.0.0").unwrap(),
+                    display_name: Some("Channel".into()),
+                    description: Some("Team chat".into()),
+                    config_schema: Some(json!({ "type": "object", "properties": {} })),
+                }])
+            });
+
+        let executor =
+            QuickJsPluginExecutor::new(cache_with_script(script), QuickJsExecutorConfig::default());
+
+        let output = executor
+            .invoke(test_invocation("installed", json!({})), Arc::new(runtime))
+            .await
+            .unwrap();
+
+        let list = output.data.value.as_array().unwrap();
+
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["name"], json!("@canopy/plugin-chat"));
+        assert_eq!(list[0]["version"], json!("1.0.0"));
+        assert_eq!(list[0]["displayName"], json!("Channel"));
+        assert_eq!(list[0]["description"], json!("Team chat"));
+    }
+
+    #[tokio::test]
+    async fn describe_source_inspects_in_memory_module_without_reading_cache() {
+        let script = br#"
+            export function describe() {
+                return {
+                    description: "In-memory inspected plugin",
+                    methods: [],
+                    events: [],
+                };
+            }
+        "#;
+
+        let mut cache = MockPluginDataCache::new();
+        cache.expect_open().times(0);
+
+        let executor =
+            QuickJsPluginExecutor::new(Arc::new(cache), QuickJsExecutorConfig::default());
+
+        let described = executor.describe_source(script).await.unwrap();
+
+        assert_eq!(
+            described.value.description.as_deref(),
+            Some("In-memory inspected plugin"),
+        );
     }
 }

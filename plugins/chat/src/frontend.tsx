@@ -18,8 +18,6 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-  Icon,
-  type IconName,
   ResizablePanel,
   ResizablePanelGroup,
   Separator,
@@ -38,60 +36,16 @@ import {
   MessageStore,
   type TimelineRow,
 } from "./chat";
-import { AddTabDialog, type AddTabSubmission } from "./components/AddTabDialog";
 import { Composer } from "./components/Composer";
 import { MessageRow } from "./components/MessageRow";
+import { PluginPickerDialog, type PluginPickerSubmission } from "./components/PluginPickerDialog";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { ChatIcon } from "./icons";
 import type ChatService from "./service";
-import type { ChatMessage, ChatTab } from "./service";
+import type { ChatMessage, ChatMessageInput, ChatTab } from "./service";
 
 const PAGE_SIZE = 50;
 const MESSAGES_TAB_ID = "__messages__";
-
-const VALID_ICON_NAMES: ReadonlySet<string> = new Set<IconName>([
-  "loader-circle",
-  "plus",
-  "arrow-right",
-  "trash-2",
-  "chevron-down",
-  "check",
-  "minus",
-  "x",
-  "circle-check",
-  "info",
-  "triangle-alert",
-  "octagon-x",
-  "chevron-right",
-  "chevron-left",
-  "ellipsis",
-  "settings",
-  "log-out",
-  "layout-dashboard",
-  "activity",
-  "calendar",
-  "eye",
-  "eye-off",
-  "search",
-  "copy",
-  "archive",
-  "download",
-  "tag",
-  "user",
-  "chevron-up",
-  "folder",
-  "file",
-  "chevrons-up-down",
-  "upload",
-]);
-
-function resolveTabIcon(icon?: string): IconName {
-  if (icon && VALID_ICON_NAMES.has(icon)) {
-    return icon as IconName;
-  }
-
-  return "folder";
-}
 
 function ChatSkeleton() {
   return (
@@ -300,7 +254,7 @@ function App() {
     addTabOpen.set(true);
   };
 
-  const createTab = async (submission: AddTabSubmission) => {
+  const createTab = async (submission: PluginPickerSubmission) => {
     if (tabBusy() || isDisconnected()) {
       return;
     }
@@ -312,8 +266,6 @@ function App() {
       const created = await rpc.create_tab(
         submission.name,
         submission.plugin.name,
-        submission.plugin.version,
-        submission.plugin.label,
         Object.keys(submission.userConfig).length > 0 ? submission.userConfig : undefined,
       );
       const existing = tabs().filter(
@@ -401,11 +353,11 @@ function App() {
     }
   };
 
-  const sendMessage = async (body: string, mentionIds: string[]) => {
+  const sendMessage = async (message: ChatMessageInput, mentionIds: string[]) => {
     error.set(null);
 
     try {
-      const created = await rpc.send_message(body, mentionIds);
+      const created = await rpc.send_message(message, mentionIds);
       const store = mainMessages();
 
       if (store) {
@@ -423,7 +375,7 @@ function App() {
     }
   };
 
-  const sendReply = async (body: string, mentionIds: string[]) => {
+  const sendReply = async (message: ChatMessageInput, mentionIds: string[]) => {
     const threadId = activeThreadId();
 
     if (!threadId) {
@@ -433,7 +385,7 @@ function App() {
     error.set(null);
 
     try {
-      const created = await rpc.reply(threadId, body, mentionIds);
+      const created = await rpc.reply(threadId, message, mentionIds);
       const store = threadReplies();
 
       if (store && activeThreadId() === threadId) {
@@ -637,6 +589,7 @@ function App() {
         placeholder="Message channel"
         disabled={isDisconnected()}
         currentUserId={currentUserId()}
+        allowedPlugins={allowedTabPlugins()}
         listUsers={listUsers}
         onSend={sendMessage}
       />
@@ -654,6 +607,7 @@ function App() {
       currentUserId={currentUserId()}
       disabled={isDisconnected()}
       compact={compact()}
+      allowedPlugins={allowedTabPlugins()}
       listUsers={listUsers}
       onClose={() => activeThreadId.set(null)}
       onLoadOlder={loadOlderThread}
@@ -709,11 +663,6 @@ function App() {
                     class="group h-full pl-3 pr-2 gap-2"
                     onClose={() => void deleteTab(tab)}
                   >
-                    <Icon
-                      name={resolveTabIcon(tab.icon)}
-                      size="sm"
-                      class={selected ? "text-foreground" : "text-foreground/65"}
-                    />
                     <Text
                       class={`text-sm ${
                         selected
@@ -753,7 +702,6 @@ function App() {
         <PluginSurface
           instanceId={activeTab()!.plugin.instance_id}
           name={activeTab()!.plugin.name}
-          version={activeTab()!.plugin.version}
           class="flex-1"
         />
       ) : !hasActiveThread() ? (
@@ -775,14 +723,15 @@ function App() {
         </ResizablePanelGroup>
       )}
 
-      <AddTabDialog
+      <PluginPickerDialog
+        mode="tab"
         open={addTabOpen}
         onOpenChange={(open) => addTabOpen.set(open)}
         allowed={allowedTabPlugins}
         busy={tabBusy}
         disabled={isDisconnected}
         error={error}
-        onAdd={createTab}
+        onSubmit={createTab}
       />
     </View>
   );

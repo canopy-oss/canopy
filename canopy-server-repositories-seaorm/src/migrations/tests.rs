@@ -1,6 +1,10 @@
-use canopy_server_repositories::tenant::{AuthConfig, NewTenant, TenantRepository};
+use canopy_server_repositories::{
+    plugin::{JsonObject, NewPluginInstance},
+    tenant::{AuthConfig, NewTenant, TenantRepository},
+};
 use sea_orm::ConnectionTrait;
 use sea_orm_migration::{MigratorTrait, SchemaManager};
+use uuid::Uuid;
 
 use super::{Migrator, migrate, validate};
 use crate::{SeaOrmTenantRepository, connect};
@@ -26,13 +30,27 @@ async fn migrations_preserve_data_across_reopens() {
 
     migrate(&db).await.unwrap();
 
-    let tenant = SeaOrmTenantRepository::new(db.clone())
-        .create(NewTenant {
+    let mut tx = SeaOrmTenantRepository::new(db.clone())
+        .begin_create(NewTenant {
             slug: "acme".parse().unwrap(),
             auth: AuthConfig::Disabled,
         })
         .await
         .unwrap();
+
+    tx.set_root_plugin_instance(
+        Uuid::nil().into(),
+        NewPluginInstance {
+            plugin: "@canopy/plugin-workspace".parse().unwrap(),
+            parent: None,
+            config: JsonObject::new(),
+            metadata: JsonObject::new(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let tenant = tx.commit().await.unwrap();
 
     db.close().await.unwrap();
 

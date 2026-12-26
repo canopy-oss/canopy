@@ -1,9 +1,8 @@
+pub mod add;
 pub mod build;
 pub mod cli;
 pub mod client;
 pub mod dev;
-pub mod package;
-pub mod publish;
 pub mod scaffold;
 pub mod tui;
 

@@ -8,7 +8,6 @@ anyhow = "1"
 async-trait = "0.1.92"
 canopy-live-crdt = { path = "../canopy-live-crdt" }
 canopy-plugin = { path = "../canopy-plugin" }
-canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-protocol = { path = "../canopy-protocol" }
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 canopy-services = { path = "../canopy-services" }
@@ -24,7 +23,6 @@ tokio = { version = "1", features = ["io-util", "rt", "sync", "time"] }
 uuid = { version = "1.29.0", features = ["serde", "v4"] }
 
 [dev-dependencies]
-canopy-plugin-cache = { path = "../canopy-plugin-cache", features = ["mock"] }
 canopy-services = { path = "../canopy-services", features = ["mock"] }
 mockall = "0.15"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use axum::{
     Json,
@@ -10,8 +10,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use canopy_services::{
-    acp::AcpService, health::HealthCheckService, live::LiveObjectService, rpc::PluginService,
-    tenant::TenantService, user::UserService, webhook::WebhookService,
+    acp::AcpService, health::HealthCheckService, live::LiveObjectService,
+    plugins::PluginDataService, rpc::PluginService, tenant::TenantService, user::UserService,
+    webhook::WebhookService,
 };
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa_axum::router::OpenApiRouter;
@@ -40,6 +41,7 @@ pub(crate) struct ApiState {
     pub webhooks: Arc<WebhookService>,
     pub acp: Arc<AcpService>,
     pub live: Arc<LiveObjectService>,
+    pub plugins: Arc<PluginDataService>,
 }
 
 pub(crate) fn api() -> OpenApiRouter<ApiState> {
@@ -53,6 +55,7 @@ pub(crate) fn api() -> OpenApiRouter<ApiState> {
         .merge(auth::router())
         .merge(oauth::consent_router())
         .merge(rpc::router())
+        .merge(plugin::api_router())
         .merge(live::api_router())
 }
 
@@ -65,15 +68,15 @@ struct ErrorResponse {
 #[derive(Debug)]
 pub(crate) struct ApiError {
     status: StatusCode,
-    message: &'static str,
+    message: Cow<'static, str>,
     www_authenticate: Option<String>,
 }
 
 impl ApiError {
-    fn new(status: StatusCode, message: &'static str) -> Self {
+    fn new(status: StatusCode, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             status,
-            message,
+            message: message.into(),
             www_authenticate: None,
         }
     }
@@ -113,7 +116,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = ErrorResponse {
             code: self.status.as_u16(),
-            message: self.message.to_owned(),
+            message: self.message.into_owned(),
         };
 
         let mut response = (self.status, Json(body)).into_response();

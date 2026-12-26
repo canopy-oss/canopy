@@ -1,25 +1,24 @@
-use crate::PluginIdentity;
 use async_trait::async_trait;
+use canopy_protocol::{PluginDigest, PluginFilePath};
 use tokio::io::AsyncRead;
 
-pub use canopy_plugin_registry::PluginFilePath;
-
 pub mod disk_lru;
+
+pub use disk_lru::{DEFAULT_MAX_CACHE_BYTES, DiskBackedPluginStorage};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PluginCacheStorageError {
     #[error("plugin cache storage engine error: {0}")]
-    EngineError(anyhow::Error),
+    EngineError(#[source] anyhow::Error),
     #[error("write conflict, delete before retrying")]
     WriteConflict,
 }
 
-#[cfg_attr(feature = "mock", mockall::automock)]
+/// Stages uncompressed plugin files until commit. Implementations clean up uncommitted state on drop.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 #[async_trait]
-/// Stages files until commit. Implementations must clean up uncommitted state on
-/// drop (including cancellation) and on a failed commit.
 pub trait WriteTransaction: Send + Sync {
-    #[cfg_attr(feature = "mock", mockall::concretize)]
+    #[cfg_attr(any(test, feature = "mock"), mockall::concretize)]
     async fn write<R: tokio::io::AsyncRead + Send + Unpin>(
         &self,
         data: R,
@@ -31,27 +30,28 @@ pub trait WriteTransaction: Send + Sync {
     async fn commit(self) -> Result<(), PluginCacheStorageError>;
 }
 
+/// Local storage port for unpacked plugin bundle directories indexed by digest.
 #[cfg_attr(
-    feature = "mock",
+    any(test, feature = "mock"),
     mockall::automock(type Writer = MockWriteTransaction;)
 )]
 #[async_trait]
-pub trait PluginStorage: Send + Sync {
+pub trait PluginCacheStorage: Send + Sync {
     type Writer: WriteTransaction;
 
     async fn start_write(
         &self,
-        plugin: &PluginIdentity,
+        digest: &PluginDigest,
     ) -> Result<Self::Writer, PluginCacheStorageError>;
 
-    /// Returns true only for a fully committed plugin.
-    async fn has(&self, plugin: &PluginIdentity) -> Result<bool, PluginCacheStorageError>;
+    /// Returns true only for a fully committed plugin directory.
+    async fn has(&self, digest: &PluginDigest) -> Result<bool, PluginCacheStorageError>;
 
     async fn open(
         &self,
-        plugin: &PluginIdentity,
+        digest: &PluginDigest,
         path: &PluginFilePath,
     ) -> Result<Option<Box<dyn AsyncRead + Send + Unpin>>, PluginCacheStorageError>;
 
-    async fn delete(&self, plugin: &PluginIdentity) -> Result<(), PluginCacheStorageError>;
+    async fn delete(&self, digest: &PluginDigest) -> Result<(), PluginCacheStorageError>;
 }

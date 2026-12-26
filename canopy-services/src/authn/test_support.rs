@@ -39,7 +39,7 @@ pub(super) fn enabled_tenants() -> Arc<MockTenantRepository> {
         Ok(Some(Tenant {
             id,
             slug: "acme".parse().unwrap(),
-            root_plugin_instance: None,
+            root_plugin_instance: uuid::Uuid::nil().into(),
             auth: AuthConfig::Oidc(TenantOidcConfig {
                 issuer_url: "https://idp.example".into(),
                 client_id: "canopy".into(),

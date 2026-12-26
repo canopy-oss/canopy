@@ -4,20 +4,44 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use canopy_plugin_registry::{PluginFilePath, PluginIdentity, PluginName, PluginVersion};
+use canopy_protocol::{PluginFilePath, PluginName, PluginVersion};
 use serde::Deserialize;
 
-use crate::package::{BuildManifest, NormalizedPath, NormalizedPathError};
+pub mod normalized_path;
 
-/// Manifest file (`canopy-plugin.toml`) describing a TypeScript/NSH Canopy plugin project.
+pub use normalized_path::{NormalizedPath, NormalizedPathError};
+
+/// Canopy plugin metadata embedded in `package.json`.
 #[derive(Debug, Clone, Deserialize)]
-pub struct PluginProjectManifest {
+pub struct PluginPackageManifest {
     pub name: PluginName,
     pub version: PluginVersion,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub canopy: CanopyManifestConfig,
+}
+
+/// Optional `"canopy"` configuration section inside `package.json`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CanopyManifestConfig {
+    #[serde(default)]
+    pub display_name: Option<String>,
     #[serde(default = "default_frontend_path")]
     pub frontend: PathBuf,
     #[serde(default)]
     pub server: Option<PathBuf>,
+}
+
+impl Default for CanopyManifestConfig {
+    fn default() -> Self {
+        Self {
+            display_name: None,
+            frontend: default_frontend_path(),
+            server: None,
+        }
+    }
 }
 
 fn default_frontend_path() -> PathBuf {
@@ -28,7 +52,6 @@ fn default_frontend_path() -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildRequest {
     pub manifest_path: Option<PathBuf>,
-    pub name: Option<PluginName>,
     pub output: Option<PathBuf>,
 }
 
@@ -36,23 +59,26 @@ pub struct BuildRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildOutput {
     pub path: NormalizedPath,
-    pub identity: PluginIdentity,
+    pub name: PluginName,
+    pub version: PluginVersion,
 }
 
 /// In-memory compiled plugin bundle produced for local hot-reload development.
 #[derive(Debug, Clone)]
 pub struct InMemoryPluginBundle {
-    pub identity: PluginIdentity,
+    pub name: PluginName,
+    pub version: PluginVersion,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
     pub frontend_code: String,
     pub server_code: Option<String>,
     pub assets: HashMap<String, Vec<u8>>,
 }
 
-/// Compiles a plugin project's frontend TSX, optional QuickJS server module, and static assets into memory.
-pub(crate) async fn bundle_project_in_memory(
+/// Reads and parses a plugin's `package.json` manifest.
+pub(crate) fn read_package_manifest(
     manifest_path: &Path,
-    sdk_override: Option<&Path>,
-) -> Result<InMemoryPluginBundle, PluginBuildError> {
+) -> Result<PluginPackageManifest, PluginBuildError> {
     let raw_manifest = fs::read_to_string(manifest_path).map_err(|error| {
         PluginBuildError::Manifest(anyhow::anyhow!(
             "could not read {}: {error}",
@@ -60,24 +86,34 @@ pub(crate) async fn bundle_project_in_memory(
         ))
     })?;
 
-    let project: PluginProjectManifest = toml::from_str(&raw_manifest).map_err(|error| {
+    serde_json::from_str(&raw_manifest).map_err(|error| {
         PluginBuildError::Manifest(anyhow::anyhow!(
             "invalid {}: {error}",
             manifest_path.display()
         ))
-    })?;
+    })
+}
+
+/// Compiles a plugin project's frontend TSX, optional QuickJS server module, and static assets into memory.
+pub(crate) async fn bundle_project_in_memory(
+    manifest_path: &Path,
+    sdk_override: Option<&Path>,
+) -> Result<InMemoryPluginBundle, PluginBuildError> {
+    let project = read_package_manifest(manifest_path)?;
 
     let project_dir = manifest_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
 
-    let identity = PluginIdentity::new(project.name, project.version);
-    let frontend_path = project_dir.join(&project.frontend);
+    let frontend_path = project_dir.join(&project.canopy.frontend);
 
     let frontend_bundle = nsh_bundler::bundle_async(&nsh_bundler::BundleOptions {
         entry: frontend_path,
-        ui_sets: vec![nsh_base::registry().into(), nsh_longbridge::registry().into()],
+        ui_sets: vec![
+            nsh_base::registry().into(),
+            nsh_longbridge::registry().into(),
+        ],
         asset_root_from: Some(manifest_path.to_path_buf()),
         ..Default::default()
     })
@@ -85,6 +121,7 @@ pub(crate) async fn bundle_project_in_memory(
     .map_err(|error| PluginBuildError::FrontendCompile(anyhow::anyhow!("{}", error.plain)))?;
 
     let server_path = project
+        .canopy
         .server
         .as_ref()
         .map(|path| project_dir.join(path))
@@ -102,7 +139,10 @@ pub(crate) async fn bundle_project_in_memory(
     let assets = collect_bundled_assets(&frontend_bundle.asset_root, &frontend_bundle.assets)?;
 
     Ok(InMemoryPluginBundle {
-        identity,
+        name: project.name,
+        version: project.version,
+        display_name: project.canopy.display_name,
+        description: project.description,
         frontend_code: frontend_bundle.code,
         server_code,
         assets,
@@ -112,8 +152,6 @@ pub(crate) async fn bundle_project_in_memory(
 /// Errors returned by [`PluginBuildService`].
 #[derive(Debug, thiserror::Error)]
 pub enum PluginBuildError {
-    #[error("output directory already exists: {0}")]
-    OutputAlreadyExists(NormalizedPath),
     #[error("failed to read plugin manifest: {0}")]
     Manifest(#[source] anyhow::Error),
     #[error("failed to compile frontend TSX: {0}")]
@@ -126,7 +164,7 @@ pub enum PluginBuildError {
     Path(#[from] NormalizedPathError),
 }
 
-/// Compiles NSH frontend TSX and optional QuickJS server TypeScript into a publishable plugin directory.
+/// Compiles NSH frontend TSX and optional QuickJS server TypeScript into `dist/files/`.
 #[derive(Default)]
 pub struct PluginBuildService;
 
@@ -143,12 +181,12 @@ impl PluginBuildService {
             .as_ref()
             .map(|path| {
                 if path.is_dir() {
-                    path.join("canopy-plugin.toml")
+                    path.join("package.json")
                 } else {
                     path.clone()
                 }
             })
-            .unwrap_or_else(|| cwd.join("canopy-plugin.toml"));
+            .unwrap_or_else(|| cwd.join("package.json"));
 
         let manifest_path = if manifest_path.is_absolute() {
             manifest_path
@@ -156,50 +194,33 @@ impl PluginBuildService {
             cwd.join(manifest_path)
         };
 
-        let raw_manifest = fs::read_to_string(&manifest_path).map_err(|error| {
-            PluginBuildError::Manifest(anyhow::anyhow!(
-                "could not read {}: {error}",
-                manifest_path.display()
-            ))
-        })?;
-
-        let project: PluginProjectManifest = toml::from_str(&raw_manifest).map_err(|error| {
-            PluginBuildError::Manifest(anyhow::anyhow!(
-                "invalid {}: {error}",
-                manifest_path.display()
-            ))
-        })?;
+        let project = read_package_manifest(&manifest_path)?;
 
         let project_dir = manifest_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
 
-        let name = request.name.clone().unwrap_or(project.name);
-        let identity = PluginIdentity::new(name, project.version);
-
         let raw_output = request.output.as_ref().map_or_else(
-            || {
-                let slug = identity.name.as_str().replace('/', "-");
-
-                project_dir
-                    .join("dist")
-                    .join(format!("{slug}-{}.plugin", identity.version))
+            || project_dir.join("dist"),
+            |path| {
+                if path.is_absolute() {
+                    path.clone()
+                } else {
+                    cwd.join(path)
+                }
             },
-            |path| cwd.join(path),
         );
 
         let output = NormalizedPath::try_from(raw_output)?;
-
-        if output.as_path().exists() {
-            return Err(PluginBuildError::OutputAlreadyExists(output));
-        }
-
-        let frontend_path = project_dir.join(&project.frontend);
+        let frontend_path = project_dir.join(&project.canopy.frontend);
 
         let frontend_bundle = nsh_bundler::bundle_async(&nsh_bundler::BundleOptions {
             entry: frontend_path,
-            ui_sets: vec![nsh_base::registry().into(), nsh_longbridge::registry().into()],
+            ui_sets: vec![
+                nsh_base::registry().into(),
+                nsh_longbridge::registry().into(),
+            ],
             asset_root_from: Some(manifest_path.clone()),
             ..Default::default()
         })
@@ -207,6 +228,7 @@ impl PluginBuildService {
         .map_err(|error| PluginBuildError::FrontendCompile(anyhow::anyhow!("{}", error.plain)))?;
 
         let server_path = project
+            .canopy
             .server
             .as_ref()
             .map(|path| project_dir.join(path))
@@ -223,15 +245,11 @@ impl PluginBuildService {
 
         let files_dir = output.as_path().join("files");
 
+        if files_dir.exists() {
+            fs::remove_dir_all(&files_dir).map_err(|err| PluginBuildError::Io(err.into()))?;
+        }
+
         fs::create_dir_all(&files_dir).map_err(|err| PluginBuildError::Io(err.into()))?;
-
-        let build_manifest = BuildManifest::from(identity.clone());
-
-        let manifest_json = serde_json::to_vec_pretty(&build_manifest)
-            .map_err(|error| PluginBuildError::Manifest(error.into()))?;
-
-        fs::write(output.as_path().join("plugin.json"), manifest_json)
-            .map_err(|err| PluginBuildError::Io(err.into()))?;
 
         fs::write(
             files_dir.join(PluginFilePath::frontend_script().as_path()),
@@ -240,8 +258,11 @@ impl PluginBuildService {
         .map_err(|err| PluginBuildError::Io(err.into()))?;
 
         if let Some(code) = server_code {
-            fs::write(files_dir.join(PluginFilePath::server_module().as_path()), code)
-                .map_err(|err| PluginBuildError::Io(err.into()))?;
+            fs::write(
+                files_dir.join(PluginFilePath::server_module().as_path()),
+                code,
+            )
+            .map_err(|err| PluginBuildError::Io(err.into()))?;
         }
 
         copy_bundled_assets(
@@ -250,7 +271,11 @@ impl PluginBuildService {
             &files_dir,
         )?;
 
-        Ok(BuildOutput { path: output, identity })
+        Ok(BuildOutput {
+            path: output,
+            name: project.name,
+            version: project.version,
+        })
     }
 }
 
@@ -350,8 +375,9 @@ fn read_project_aliases(
 
     let raw = fs::read_to_string(&config_path).map_err(|err| PluginBuildError::Io(err.into()))?;
 
-    let value: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|err| PluginBuildError::ServerCompile(anyhow::anyhow!("invalid nsh.json: {err}")))?;
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|err| {
+        PluginBuildError::ServerCompile(anyhow::anyhow!("invalid nsh.json: {err}"))
+    })?;
 
     let Some(alias_map) = value
         .get("resolve")
@@ -498,8 +524,8 @@ mod tests {
         fs::create_dir_all(&assets_dir).unwrap();
 
         fs::write(
-            project_dir.join("canopy-plugin.toml"),
-            "name = \"acme/demo\"\nversion = \"1.0.0\"\n",
+            project_dir.join("package.json"),
+            r#"{"name":"@acme/demo","version":"1.0.0"}"#,
         )
         .unwrap();
 
@@ -517,18 +543,20 @@ mount(() => <Image source={logo} />);
         )
         .unwrap();
 
-        let output_dir = temp.path().join("demo.plugin");
+        let output_dir = temp.path().join("dist");
 
         let built = PluginBuildService::new()
             .build(&BuildRequest {
-                manifest_path: Some(project_dir.join("canopy-plugin.toml")),
-                name: None,
+                manifest_path: Some(project_dir.join("package.json")),
                 output: Some(output_dir.clone()),
             })
             .await
             .unwrap();
 
-        assert_eq!(built.path, NormalizedPath::try_from(output_dir.clone()).unwrap());
+        assert_eq!(
+            built.path,
+            NormalizedPath::try_from(output_dir.clone()).unwrap()
+        );
 
         let copied_svg = fs::read_to_string(output_dir.join("files/assets/logo.svg")).unwrap();
         assert_eq!(copied_svg, svg);
@@ -541,12 +569,11 @@ mount(() => <Image source={logo} />);
     async fn build_bundles_todo_server_with_decorator_metadata() {
         let temp = tempfile::tempdir().unwrap();
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let output_dir = temp.path().join("todo.plugin");
+        let output_dir = temp.path().join("todo-dist");
 
         PluginBuildService::new()
             .build(&BuildRequest {
-                manifest_path: Some(repo_root.join("plugins/todo/canopy-plugin.toml")),
-                name: None,
+                manifest_path: Some(repo_root.join("plugins/todo/package.json")),
                 output: Some(output_dir.clone()),
             })
             .await
@@ -568,8 +595,8 @@ mount(() => <Image source={logo} />);
         fs::create_dir_all(&src_dir).unwrap();
 
         fs::write(
-            project_dir.join("canopy-plugin.toml"),
-            "name = \"acme/dto_demo\"\nversion = \"1.0.0\"\n",
+            project_dir.join("package.json"),
+            r#"{"name":"@acme/dto-demo","version":"1.0.0"}"#,
         )
         .unwrap();
 
@@ -581,7 +608,7 @@ mount(() => <Image source={logo} />);
         fs::write(
             project_dir.join("nsh.json"),
             format!(
-                r#"{{ "alias": {{ "@canopy/plugin-sdk/server": "{sdk_server}" }} }}"#
+                r#"{{ "resolve": {{ "alias": {{ "@canopy/plugin-sdk/server": "{sdk_server}" }} }} }}"#
             ),
         )
         .unwrap();
@@ -613,12 +640,11 @@ export default class DemoService extends CanopyPlugin {
         )
         .unwrap();
 
-        let output_dir = temp.path().join("dto-demo.plugin");
+        let output_dir = temp.path().join("dto-dist");
 
         PluginBuildService::new()
             .build(&BuildRequest {
-                manifest_path: Some(project_dir.join("canopy-plugin.toml")),
-                name: None,
+                manifest_path: Some(project_dir.join("package.json")),
                 output: Some(output_dir.clone()),
             })
             .await

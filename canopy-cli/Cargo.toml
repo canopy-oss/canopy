@@ -21,9 +21,7 @@ canopy-client = { path = "../canopy-client", features = ["keyring", "oauth-deskt
 canopy-host-nsh = { path = "../canopy-host-nsh" }
 canopy-live-crdt = { path = "../canopy-live-crdt" }
 canopy-plugin = { path = "../canopy-plugin" }
-canopy-plugin-cache = { path = "../canopy-plugin-cache" }
 canopy-plugin-executor-quickjs = { path = "../canopy-plugin-executor-quickjs" }
-canopy-plugin-registry = { path = "../canopy-plugin-registry", features = ["oci"] }
 canopy-protocol = { path = "../canopy-protocol" }
 canopy-server-repositories = { path = "../canopy-server-repositories" }
 canopy-services = { path = "../canopy-services" }
@@ -39,7 +37,6 @@ nsh-core.workspace = true
 nsh-engine.workspace = true
 nsh-longbridge.workspace = true
 nsh-platform-tui.workspace = true
-oci-client = "0.18"
 ratatui-core = { version = "0.1.2", features = ["std", "layout-cache", "underline-color"] }
 ratatui-crossterm = "0.1.2"
 rolldown = "1.2.13"
@@ -48,8 +45,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "net", "sync", "time"] }
-toml = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "net", "process", "sync", "time"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
@@ -60,5 +56,4 @@ serde_json = "1"
 zstd = { version = "0.14", optional = true }
 
 [dev-dependencies]
-canopy-plugin-registry = { path = "../canopy-plugin-registry", features = ["mock"] }
 mockall = "0.15"

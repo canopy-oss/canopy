@@ -6,18 +6,18 @@ use canopy_client::{
     api_types::{
         AgentTransportKeyValueWire, AgentTransportRequest, CreateAgentRequest,
         CreateApiTokenRequest, CreateServiceAccountRequest, CreateWebhookRequest,
-        ServiceAccountRoleWire, ServiceAccountStatusWire, UpdateAgentRequest,
-        UpdateServiceAccountRequest,
+        EnableDefaultPluginRequest, ServiceAccountRoleWire, ServiceAccountStatusWire,
+        SetRootPluginRequest, UpdateAgentRequest, UpdateServiceAccountRequest,
     },
 };
-use canopy_plugin_registry::{PluginName, PluginVersion};
+use canopy_protocol::{PluginName, PluginVersion};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
+    add::{PluginAddError, PluginAddService},
     build::{BuildRequest, PluginBuildError, PluginBuildService},
     client::{CliClientError, CliContext},
-    dev::{DevRequest, PluginDevError, PluginSourceArg, run_dev_sandbox},
-    publish::{PluginPublishError, PluginPublishService, PublishReference, PublishRequest},
+    dev::{DevRequest, PluginDevError, run_dev_sandbox},
     scaffold::{PluginScaffoldError, PluginScaffoldService, ScaffoldRequest},
     tui::TuiError,
 };
@@ -360,19 +360,35 @@ pub enum PluginCommand {
         #[arg(long, default_value = "{}", value_parser = parse_json)]
         data: serde_json::Value,
     },
+    /// Install a plugin from an npm package spec or local directory into the current tenant.
+    Add {
+        /// npm package spec (e.g. `@canopy/plugin-chat@1.0.0`) or local plugin directory.
+        target: String,
+    },
+    /// List plugins installed in the current tenant.
+    List,
+    /// Remove an installed plugin from the current tenant.
+    Remove { name: PluginName },
+    /// Re-enable a server default plugin for the current tenant, removing any tenant override.
+    Enable { name: PluginName },
+    /// Instantiate an installed plugin as the current tenant's root plugin.
+    SetRoot {
+        name: PluginName,
+        /// Optional JSON object configuration for the root plugin instance.
+        #[arg(long, value_parser = parse_json_object)]
+        config: Option<serde_json::Map<String, serde_json::Value>>,
+    },
     /// Scaffold a new TypeScript/NSH Canopy plugin project.
     New(NewPluginArgs),
     /// Run a local hot-reloading plugin dev workbench without login or external services.
     Dev(DevArgs),
-    /// Build an NSH frontend bundle and optional QuickJS server module into a plugin directory.
+    /// Build an NSH frontend bundle and optional QuickJS server module into `dist/files/`.
     Build(BuildArgs),
-    /// Publish a built plugin directory to an OCI registry.
-    Push(PushArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct NewPluginArgs {
-    /// Plugin identity, such as `acme/notes`.
+    /// npm package name, such as `@acme/notes` or `my-notes`.
     pub name: PluginName,
     /// Target directory (defaults to `./<slug>`).
     #[arg(long, value_name = "DIRECTORY")]
@@ -398,7 +414,7 @@ impl From<NewPluginArgs> for ScaffoldRequest {
 
 #[derive(Debug, Args)]
 pub struct DevArgs {
-    /// Path to `canopy-plugin.toml` or its containing directory (defaults to `.`).
+    /// Path to `package.json` or its containing directory (defaults to `.`).
     pub dir: Option<PathBuf>,
     /// Local port to bind the workbench HTTP/WS server to.
     #[arg(long, default_value_t = 4173)]
@@ -418,9 +434,6 @@ pub struct DevArgs {
     /// Local child plugin directory to bundle and hot-reload alongside the root plugin (repeatable).
     #[arg(long = "child", value_name = "DIR")]
     pub children: Vec<PathBuf>,
-    /// Remote OCI registry for resolving non-local child plugins on demand (repeatable, default: `ghcr.io`).
-    #[arg(long = "plugin-source", value_name = "REGISTRY")]
-    pub plugin_sources: Vec<PluginSourceArg>,
 }
 
 impl From<DevArgs> for DevRequest {
@@ -433,7 +446,6 @@ impl From<DevArgs> for DevRequest {
             config: args.config,
             seed: args.seed,
             children: args.children,
-            plugin_sources: args.plugin_sources,
         }
     }
 }
@@ -442,15 +454,21 @@ fn parse_json(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
     serde_json::from_str(raw)
 }
 
+fn parse_json_object(raw: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
+
+    value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "expected a JSON object".to_owned())
+}
+
 #[derive(Debug, Args)]
 pub struct BuildArgs {
-    /// Path to `canopy-plugin.toml` or its containing directory.
+    /// Path to `package.json` or its containing directory.
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
-    /// Optional plugin identity override, such as canopy/todo.
-    #[arg(long)]
-    pub name: Option<PluginName>,
-    /// New output directory (default: <project>/dist/<name>-<version>.plugin).
+    /// Output directory (default: `<project>/dist`).
     #[arg(short, long, value_name = "DIRECTORY")]
     pub output: Option<PathBuf>,
 }
@@ -459,27 +477,7 @@ impl From<BuildArgs> for BuildRequest {
     fn from(args: BuildArgs) -> Self {
         Self {
             manifest_path: args.manifest_path,
-            name: args.name,
             output: args.output,
-        }
-    }
-}
-
-#[derive(Debug, Args)]
-pub struct PushArgs {
-    pub directory: PathBuf,
-    pub reference: PublishReference,
-    /// Use HTTP for an explicitly selected development registry.
-    #[arg(long)]
-    pub plain_http: bool,
-}
-
-impl From<PushArgs> for PublishRequest {
-    fn from(args: PushArgs) -> Self {
-        Self {
-            directory: args.directory,
-            reference: args.reference,
-            plain_http: args.plain_http,
         }
     }
 }
@@ -500,11 +498,11 @@ pub enum CliError {
     #[error(transparent)]
     Build(#[from] PluginBuildError),
     #[error(transparent)]
+    Add(#[from] PluginAddError),
+    #[error(transparent)]
     Scaffold(#[from] PluginScaffoldError),
     #[error(transparent)]
     Dev(#[from] PluginDevError),
-    #[error(transparent)]
-    Publish(#[from] PluginPublishError),
     #[error(transparent)]
     Tui(#[from] TuiError),
 }
@@ -519,7 +517,7 @@ pub async fn run(
     cli: Cli,
     ctx: &CliContext,
     build_service: &PluginBuildService,
-    publish_service: &PluginPublishService,
+    add_service: &PluginAddService,
 ) -> Result<(), CliError> {
     let connect = || ctx.connect(cli.profile.as_ref(), cli.server.clone(), cli.token.clone());
 
@@ -968,6 +966,82 @@ pub async fn run(
             );
         }
         Command::Plugin {
+            command: PluginCommand::Add { target },
+        } => {
+            let client = connect()?;
+            let archive = add_service.pack_target(&target).await?;
+
+            let installed = client.api().install_plugin(archive).await?.into_inner();
+
+            println!(
+                "Installed {}@{} ({})",
+                installed.name, installed.version, installed.digest
+            );
+        }
+        Command::Plugin {
+            command: PluginCommand::List,
+        } => {
+            let client = connect()?;
+
+            for plugin in client
+                .api()
+                .list_installed_plugins()
+                .await?
+                .into_inner()
+                .plugins
+            {
+                let label = plugin.display_name.as_deref().unwrap_or("-");
+
+                println!("{}@{}  {}", plugin.name, plugin.version, label);
+            }
+        }
+        Command::Plugin {
+            command: PluginCommand::Remove { name },
+        } => {
+            let client = connect()?;
+
+            client.api().remove_installed_plugin(name.as_str()).await?;
+
+            println!("Removed {name}");
+        }
+        Command::Plugin {
+            command: PluginCommand::Enable { name },
+        } => {
+            let client = connect()?;
+
+            let body = EnableDefaultPluginRequest {
+                name: name.to_string(),
+            };
+
+            let enabled = client
+                .api()
+                .enable_default_plugin(&body)
+                .await?
+                .into_inner();
+
+            println!(
+                "Enabled {}@{} ({})",
+                enabled.name, enabled.version, enabled.digest
+            );
+        }
+        Command::Plugin {
+            command: PluginCommand::SetRoot { name, config },
+        } => {
+            let client = connect()?;
+
+            let body = SetRootPluginRequest {
+                name: name.to_string(),
+                config: config.unwrap_or_default(),
+            };
+
+            let root = client.api().set_root_plugin(&body).await?.into_inner();
+
+            println!(
+                "Set root plugin to {}@{} (instance {})",
+                root.name, root.version, root.instance_id
+            );
+        }
+        Command::Plugin {
             command: PluginCommand::New(args),
         } => {
             let request = ScaffoldRequest::from(args);
@@ -994,15 +1068,6 @@ pub async fn run(
             let output = build_service.build(&request).await?;
 
             println!("Built {}", output.path);
-        }
-        Command::Plugin {
-            command: PluginCommand::Push(args),
-        } => {
-            let request = PublishRequest::from(args);
-
-            publish_service.publish(&request).await?;
-
-            println!("Published {}", request.reference);
         }
         Command::Tui => {
             let controller = ctx.host_controller(tokio::runtime::Handle::current());

@@ -23,9 +23,7 @@ use canopy_plugin::{
         UserRoleWire, UserStatusWire,
     },
 };
-use canopy_protocol::{
-    LiveObjectId, PluginIdentity, PluginInstanceId, PluginName, PluginVersion, UserId,
-};
+use canopy_protocol::{LiveObjectId, PluginInstanceId, PluginName, UserId};
 use futures::StreamExt;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -70,13 +68,6 @@ impl From<canopy_client::ClientError> for HostCallError {
 pub struct MountedPluginMeta {
     pub instance_id: PluginInstanceId,
     pub name: PluginName,
-    pub version: PluginVersion,
-}
-
-impl MountedPluginMeta {
-    pub fn identity(&self) -> PluginIdentity {
-        PluginIdentity::new(self.name.clone(), self.version.clone())
-    }
 }
 
 impl TryFrom<api_types::PluginInstance> for MountedPluginMeta {
@@ -84,12 +75,10 @@ impl TryFrom<api_types::PluginInstance> for MountedPluginMeta {
 
     fn try_from(root: api_types::PluginInstance) -> Result<Self, Self::Error> {
         let name = PluginName::try_from(root.name).map_err(|err| err.to_string())?;
-        let version = PluginVersion::try_from(root.version).map_err(|err| err.to_string())?;
 
         Ok(Self {
             instance_id: root.instance_id.into(),
             name,
-            version,
         })
     }
 }
@@ -635,17 +624,15 @@ impl<S> HostCore<S> {
 /// Downloads a plugin's compiled UTF-8 frontend script via `client`.
 pub async fn fetch_plugin_source(
     client: &CanopyClient,
-    identity: &PluginIdentity,
-) -> Result<String, String> {
+    name: &PluginName,
+) -> Result<String, HostCallError> {
     client
-        .get_plugin_frontend(identity)
+        .get_plugin_frontend(name)
         .await
-        .map_err(|err| err.to_string())?
-        .ok_or_else(|| {
-            format!(
-                "frontend bundle not found for {}@{}",
-                identity.name, identity.version
-            )
+        .map_err(HostCallError::from)?
+        .ok_or_else(|| HostCallError {
+            message: format!("frontend bundle not found for {name}"),
+            unauthorized: false,
         })
 }
 
@@ -947,22 +934,11 @@ pub fn parse_mount_surface_payload(payload: &Value) -> Result<MountedPluginMeta,
         .and_then(Value::as_str)
         .and_then(|raw| PluginName::try_from(raw.to_owned()).ok());
 
-    let version = payload
-        .get("version")
-        .and_then(Value::as_str)
-        .and_then(|raw| PluginVersion::try_from(raw.to_owned()).ok());
-
-    let (Some(instance_id), Some(name), Some(version)) = (instance_id, name, version) else {
-        return Err(
-            "INVALID_ARGUMENT: canopy.mountSurface requires valid instanceId, name, and version",
-        );
+    let (Some(instance_id), Some(name)) = (instance_id, name) else {
+        return Err("INVALID_ARGUMENT: canopy.mountSurface requires valid instanceId and name");
     };
 
-    Ok(MountedPluginMeta {
-        instance_id,
-        name,
-        version,
-    })
+    Ok(MountedPluginMeta { instance_id, name })
 }
 
 /// Parses a `canopy.unmountSurface` host call payload into a surface ID.

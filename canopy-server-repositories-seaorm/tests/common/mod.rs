@@ -4,13 +4,16 @@ pub mod suite;
 
 use canopy_server_repositories::{
     plugin::{
-        CollectionKey, CompositeKey, Direction, Object, PluginInstanceId, PluginRepository, Put,
-        Query, RangeFilter, RangeKey,
+        CollectionKey, CompositeKey, Direction, JsonObject, NewPluginInstance, Object,
+        PluginInstanceId, PluginRepository, Put, Query, RangeFilter, RangeKey,
     },
-    tenant::TenantId,
+    tenant::{NewTenant, Tenant, TenantId, TenantRepository, TenantRepositoryError},
     users::UserId,
 };
-use canopy_server_repositories_seaorm::entities::{plugin_instance, tenant, user};
+use canopy_server_repositories_seaorm::{
+    SeaOrmTenantRepository,
+    entities::{plugin_instance, tenant, user},
+};
 use sea_orm::{DatabaseConnection, EntityTrait};
 use serde_json::json;
 use uuid::Uuid;
@@ -518,6 +521,26 @@ pub fn actor() -> UserId {
     Uuid::from_u128(5).into()
 }
 
+pub async fn create_tenant(
+    tenants: &SeaOrmTenantRepository,
+    new_tenant: NewTenant,
+) -> Result<Tenant, TenantRepositoryError> {
+    let mut tx = tenants.begin_create(new_tenant).await?;
+
+    tx.set_root_plugin_instance(
+        Uuid::nil().into(),
+        NewPluginInstance {
+            plugin: "@test/root".parse().unwrap(),
+            parent: None,
+            config: JsonObject::new(),
+            metadata: JsonObject::new(),
+        },
+    )
+    .await?;
+
+    tx.commit().await
+}
+
 pub async fn seed_tenant(db: &DatabaseConnection, tenant_id: TenantId) {
     let now = chrono::Utc::now();
 
@@ -572,8 +595,7 @@ pub async fn seed_instance(
         access_mode: plugin_instance::AccessMode::Public,
         tenant_id: tenant_id.into(),
         id: instance_id.into(),
-        name: "example/plugin".into(),
-        version: "1.0.0".into(),
+        name: "@example/plugin".into(),
         config: json!({}),
         metadata: json!({}),
         parent_id: None,

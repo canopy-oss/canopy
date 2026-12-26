@@ -66,6 +66,13 @@ fn generate_canopy_api_trait(file: &syn::File) -> Result<Vec<syn::Item>, syn::Er
                 .cloned()
                 .collect();
 
+            let generic_body_params: std::collections::HashSet<String> = method
+                .sig
+                .generics
+                .type_params()
+                .map(|param| param.ident.to_string())
+                .collect();
+
             let mut sig = method.sig.clone();
             sig.generics = syn::Generics::default();
 
@@ -86,7 +93,10 @@ fn generate_canopy_api_trait(file: &syn::File) -> Result<Vec<syn::Item>, syn::Er
 
                         let ident = &pat_ident.ident;
 
-                        if is_option_str_ref(&pat_type.ty) {
+                        if is_generic_param(&pat_type.ty, &generic_body_params) {
+                            *pat_type.ty = syn::parse_quote!(::std::vec::Vec<u8>);
+                            call_args.push(quote! { #ident.clone() });
+                        } else if is_option_str_ref(&pat_type.ty) {
                             *pat_type.ty =
                                 syn::parse_quote!(::std::option::Option<::std::string::String>);
                             call_args.push(quote! { #ident.as_deref() });
@@ -136,6 +146,17 @@ fn generate_canopy_api_trait(file: &syn::File) -> Result<Vec<syn::Item>, syn::Er
     })?;
 
     Ok(generated.items)
+}
+
+fn is_generic_param(ty: &syn::Type, params: &std::collections::HashSet<String>) -> bool {
+    let syn::Type::Path(type_path) = ty else {
+        return false;
+    };
+
+    type_path
+        .path
+        .get_ident()
+        .is_some_and(|ident| params.contains(&ident.to_string()))
 }
 
 fn is_client_type(ty: &syn::Type) -> bool {

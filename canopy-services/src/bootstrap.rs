@@ -5,7 +5,6 @@ use canopy_server_repositories::{
     tenant::{TenantRepository, TenantRepositoryError},
     users::{UserRepository, UserRepositoryError},
 };
-use futures::future::OptionFuture;
 
 use crate::{rpc::PluginDescription, tenant::TenantInfo};
 
@@ -84,16 +83,23 @@ impl BootstrapService {
             .await?
             .ok_or(BootstrapServiceError::UserNotFound)?;
 
-        let root_plugin = OptionFuture::from(
-            tenant
-                .root_plugin_instance
-                .map(|instance| self.plugin_repository.get_instance(tenant_id, instance)),
-        )
-        .await
-        .transpose()?
-        .flatten()
-        .map(PluginDescription::from)
-        .ok_or(BootstrapServiceError::TenantMissingSetup)?;
+        let root_instance = self
+            .plugin_repository
+            .get_instance(tenant_id, tenant.root_plugin_instance)
+            .await?
+            .ok_or(BootstrapServiceError::TenantMissingSetup)?;
+
+        let installed = self
+            .plugin_repository
+            .get_installed_plugin(tenant_id, &root_instance.plugin)
+            .await?
+            .ok_or(BootstrapServiceError::TenantMissingSetup)?;
+
+        let root_plugin = PluginDescription {
+            instance_id: root_instance.id,
+            name: installed.name,
+            version: installed.version,
+        };
 
         Ok(ClientBootstrap {
             tenant_info: tenant.into(),

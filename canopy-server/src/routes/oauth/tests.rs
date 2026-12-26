@@ -59,7 +59,7 @@ async fn build_harness() -> TestHarness {
     let cookie_user_id = uuid::Uuid::from_u128(2);
     let now = chrono::Utc::now();
 
-    let tenant = canopy_server_repositories::tenant::TenantRepository::create(
+    let mut tenant_tx = canopy_server_repositories::tenant::TenantRepository::begin_create(
         &tenants_db,
         canopy_server_repositories::tenant::NewTenant {
             slug: "acme".parse().unwrap(),
@@ -76,6 +76,21 @@ async fn build_harness() -> TestHarness {
     )
     .await
     .unwrap();
+
+    tenant_tx
+        .set_root_plugin_instance(
+            uuid::Uuid::nil().into(),
+            canopy_server_repositories::plugin::NewPluginInstance {
+                plugin: "@canopy/plugin-workspace".parse().unwrap(),
+                parent: None,
+                config: canopy_protocol::JsonObject::new(),
+                metadata: canopy_protocol::JsonObject::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let tenant = tenant_tx.commit().await.unwrap();
 
     let user = canopy_server_repositories::users::UserRepository::create(
         &users_db,

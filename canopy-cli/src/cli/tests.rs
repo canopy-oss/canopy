@@ -3,40 +3,68 @@ use super::*;
 #[test]
 fn cli_contract() {
     assert!(Cli::try_parse_from(["canopy", "plugin", "build", "--base-path", "/custom"]).is_err());
+    assert!(Cli::try_parse_from(["canopy", "plugin", "push", "demo.plugin", "ref"]).is_err());
 
-    assert!(
-        Cli::try_parse_from([
-            "canopy", "plugin", "build", "--name", "INVALID", "-p", "demo"
-        ])
-        .is_err()
-    );
+    let add =
+        Cli::try_parse_from(["canopy", "plugin", "add", "@canopy/plugin-chat@1.0.0"]).unwrap();
 
-    assert!(
-        Cli::try_parse_from(["canopy", "plugin", "push", "demo.plugin", "test/demo:1.0"]).is_err()
-    );
+    assert!(matches!(
+        add.command,
+        Command::Plugin {
+            command: PluginCommand::Add { ref target }
+        } if target == "@canopy/plugin-chat@1.0.0"
+    ));
 
-    let push = Cli::try_parse_from([
+    let list = Cli::try_parse_from(["canopy", "plugin", "list"]).unwrap();
+
+    assert!(matches!(
+        list.command,
+        Command::Plugin {
+            command: PluginCommand::List
+        }
+    ));
+
+    let remove =
+        Cli::try_parse_from(["canopy", "plugin", "remove", "@canopy/plugin-chat"]).unwrap();
+
+    assert!(matches!(
+        remove.command,
+        Command::Plugin {
+            command: PluginCommand::Remove { ref name }
+        } if name.as_str() == "@canopy/plugin-chat"
+    ));
+
+    let enable =
+        Cli::try_parse_from(["canopy", "plugin", "enable", "@canopy/plugin-chat"]).unwrap();
+
+    assert!(matches!(
+        enable.command,
+        Command::Plugin {
+            command: PluginCommand::Enable { ref name }
+        } if name.as_str() == "@canopy/plugin-chat"
+    ));
+
+    let set_root = Cli::try_parse_from([
         "canopy",
         "plugin",
-        "push",
-        "demo.plugin",
-        "localhost:5000/test/demo:1.0",
-        "--plain-http",
+        "set-root",
+        "@canopy/plugin-workspace",
+        "--config",
+        r#"{"initial_plugins":[]}"#,
     ])
     .unwrap();
 
-    match push.command {
+    assert!(matches!(
+        set_root.command,
         Command::Plugin {
-            command: PluginCommand::Push(args),
-        } => {
-            assert_eq!(args.directory, PathBuf::from("demo.plugin"));
-            assert_eq!(args.reference.registry(), "localhost:5000");
-            assert_eq!(args.reference.identity().name.as_str(), "test/demo");
-            assert_eq!(args.reference.identity().version.as_str(), "1.0");
-            assert!(args.plain_http);
-        }
-        _ => panic!("expected push command"),
-    }
+            command: PluginCommand::SetRoot {
+                ref name,
+                config: Some(_),
+            }
+        } if name.as_str() == "@canopy/plugin-workspace"
+    ));
+
+    assert!(Cli::try_parse_from(["canopy", "plugin", "set-root", "canopy/workspace"]).is_err());
 
     let build = Cli::try_parse_from([
         "canopy",
@@ -44,10 +72,8 @@ fn cli_contract() {
         "build",
         "--manifest-path",
         "plugins/todo",
-        "--name",
-        "test/demo",
         "-o",
-        "demo.plugin",
+        "dist-out",
     ])
     .unwrap();
 
@@ -56,8 +82,7 @@ fn cli_contract() {
             command: PluginCommand::Build(args),
         } => {
             assert_eq!(args.manifest_path, Some(PathBuf::from("plugins/todo")));
-            assert_eq!(args.name.as_ref().map(|n| n.as_str()), Some("test/demo"));
-            assert_eq!(args.output, Some(PathBuf::from("demo.plugin")));
+            assert_eq!(args.output, Some(PathBuf::from("dist-out")));
         }
         _ => panic!("expected build command"),
     }

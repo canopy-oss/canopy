@@ -7,6 +7,7 @@ use canopy_server_repositories::{
     idempotency::IdempotencyRepository,
     oauth::PendingOAuthAuthorizationRepository,
     pending_login::PendingLoginRepository,
+    plugin::PluginRepository,
     task::{NewTask, TaskId, TaskRepository},
 };
 use chrono::{DateTime, Utc};
@@ -25,6 +26,8 @@ use crate::{
     },
     idempotency::tasks::SweepIdempotencyKeys,
     live::{CompactLiveObjectHandler, LiveObjectEffectHandler, LiveObjectService},
+    object_storage::{ObjectKey, ObjectStorage},
+    plugins::SweepPluginBlobs,
     rpc::tasks::PluginEventHandler,
 };
 
@@ -102,6 +105,9 @@ pub struct CanopyTasks<O: Storage + Send + Sync + 'static> {
     pub oauth_store: Arc<O>,
     pub pending_oauth: Arc<dyn PendingOAuthAuthorizationRepository>,
     pub pending_logins: Arc<dyn PendingLoginRepository>,
+    pub plugins: Arc<dyn PluginRepository>,
+    pub object_storage: Arc<dyn ObjectStorage>,
+    pub plugin_storage_prefix: ObjectKey,
     pub wakeup: Option<Arc<Notify>>,
     pub sweep_expired: bool,
     pub sweeps: WorkerSweeps,
@@ -146,6 +152,12 @@ pub fn register_canopy_tasks<R: TaskRegistry, O: Storage + Send + Sync + 'static
             .register_scheduled(SweepPendingLogins::new(
                 deps.pending_logins,
                 deps.sweeps.pending_logins,
+            ))
+            .register_scheduled(SweepPluginBlobs::new(
+                deps.plugins,
+                deps.object_storage,
+                deps.plugin_storage_prefix,
+                deps.sweeps.plugin_blobs,
             ));
     }
 

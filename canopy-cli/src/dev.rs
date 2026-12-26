@@ -7,10 +7,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use canopy_plugin_cache::PluginFilePath;
 use canopy_plugin_executor_quickjs::{QuickJsExecutorConfig, QuickJsPluginExecutor};
-use canopy_plugin_registry::oci::{OciRegistry, OciRegistryPluginSource};
 use canopy_protocol::JsonObject;
+use canopy_protocol::PluginFilePath;
+use canopy_services::rpc::PluginDescriber;
 use chrono::Utc;
 use walkdir::WalkDir;
 
@@ -27,47 +27,6 @@ mod server;
 
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Validated remote OCI registry source for `--plugin-source` (e.g. `ghcr.io` or `http://127.0.0.1:5000`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginSourceArg {
-    pub address: String,
-    pub plain_http: bool,
-}
-
-impl std::str::FromStr for PluginSourceArg {
-    type Err = String;
-
-    fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        let trimmed = raw.trim().trim_end_matches('/');
-
-        let (plain_http, address) = if let Some(rest) = trimmed.strip_prefix("http://") {
-            (true, rest)
-        } else if let Some(rest) = trimmed.strip_prefix("https://") {
-            (false, rest)
-        } else {
-            (false, trimmed)
-        };
-
-        OciRegistry::new(address, oci_client::secrets::RegistryAuth::Anonymous)
-            .map_err(|err| err.to_string())?;
-
-        Ok(Self {
-            address: address.to_owned(),
-            plain_http,
-        })
-    }
-}
-
-impl std::fmt::Display for PluginSourceArg {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.plain_http {
-            write!(f, "http://{}", self.address)
-        } else {
-            write!(f, "https://{}", self.address)
-        }
-    }
-}
-
 /// Input parameters for [`run_dev_sandbox`].
 #[derive(Debug, Clone)]
 pub struct DevRequest {
@@ -78,7 +37,6 @@ pub struct DevRequest {
     pub config: Option<String>,
     pub seed: Option<PathBuf>,
     pub children: Vec<PathBuf>,
-    pub plugin_sources: Vec<PluginSourceArg>,
 }
 
 /// Errors returned by `canopy plugin dev`.
@@ -136,20 +94,47 @@ pub async fn run_dev_sandbox(request: &DevRequest) -> Result<(), PluginDevError>
     let initial_bundle = bundle_project_in_memory(&manifest_path, sdk_dir.as_deref()).await?;
     let cache = Arc::new(SandboxPluginCache::new());
 
+    let executor = Arc::new(QuickJsPluginExecutor::new(
+        cache.clone(),
+        QuickJsExecutorConfig {
+            manifest_cache_capacity: None,
+            ..QuickJsExecutorConfig::default()
+        },
+    ));
+
     if let Some(server_code) = &initial_bundle.server_code {
         cache.put_file(
-            initial_bundle.identity.clone(),
+            initial_bundle.name.clone(),
             PluginFilePath::server_module(),
             server_code.as_bytes().to_vec(),
         );
     }
 
     let sandbox = SandboxState::new(
-        initial_bundle.identity.clone(),
+        initial_bundle.name.clone(),
         initial_config,
         initial_bundle.frontend_code.clone(),
         initial_bundle.assets,
         seed,
+    );
+
+    let root_manifest = executor
+        .describe(&cache.digest_for(&initial_bundle.name))
+        .await
+        .ok();
+
+    sandbox.register_installed_plugin(
+        initial_bundle.name.clone(),
+        initial_bundle.version.clone(),
+        initial_bundle.display_name.clone(),
+        root_manifest
+            .as_ref()
+            .and_then(|d| d.value.description.clone())
+            .or(initial_bundle.description.clone()),
+        root_manifest
+            .as_ref()
+            .and_then(|d| d.value.config_schema.as_ref())
+            .and_then(|s| serde_json::to_value(s).ok()),
     );
 
     let mut watched = vec![WatchedPlugin {
@@ -169,19 +154,38 @@ pub async fn run_dev_sandbox(request: &DevRequest) -> Result<(), PluginDevError>
 
         if let Some(server_code) = &bundle.server_code {
             cache.put_file(
-                bundle.identity.clone(),
+                bundle.name.clone(),
                 PluginFilePath::server_module(),
                 server_code.as_bytes().to_vec(),
             );
         }
 
         sandbox.register_plugin_assets(
-            bundle.identity.clone(),
+            bundle.name.clone(),
             bundle.frontend_code.clone(),
             bundle.assets,
         );
 
-        child_labels.push(format!("{}@{}", bundle.identity.name, bundle.identity.version));
+        let child_manifest_data = executor
+            .describe(&cache.digest_for(&bundle.name))
+            .await
+            .ok();
+
+        sandbox.register_installed_plugin(
+            bundle.name.clone(),
+            bundle.version.clone(),
+            bundle.display_name.clone(),
+            child_manifest_data
+                .as_ref()
+                .and_then(|d| d.value.description.clone())
+                .or(bundle.description.clone()),
+            child_manifest_data
+                .as_ref()
+                .and_then(|d| d.value.config_schema.as_ref())
+                .and_then(|s| serde_json::to_value(s).ok()),
+        );
+
+        child_labels.push(format!("{}@{}", bundle.name, bundle.version));
 
         watched.push(WatchedPlugin {
             is_root: false,
@@ -193,59 +197,10 @@ pub async fn run_dev_sandbox(request: &DevRequest) -> Result<(), PluginDevError>
         });
     }
 
-    let effective_sources: Vec<PluginSourceArg> = if request.plugin_sources.is_empty() {
-        vec![PluginSourceArg {
-            address: "ghcr.io".to_owned(),
-            plain_http: false,
-        }]
-    } else {
-        request.plugin_sources.clone()
-    };
-
-    let remote_source = {
-        let mut registries = Vec::with_capacity(effective_sources.len());
-
-        for src in &effective_sources {
-            let reg = OciRegistry::new(&src.address, oci_client::secrets::RegistryAuth::Anonymous)
-                .map_err(|err| PluginDevError::Server(err.into()))?;
-
-            registries.push(reg);
-        }
-
-        let write_reg = OciRegistry::new(
-            &effective_sources[0].address,
-            oci_client::secrets::RegistryAuth::Anonymous,
-        )
-        .map_err(|err| PluginDevError::Server(err.into()))?;
-
-        let mut config = oci_client::client::ClientConfig::default();
-
-        if effective_sources.iter().any(|src| src.plain_http) {
-            config.protocol = oci_client::client::ClientProtocol::Http;
-        }
-
-        let client = oci_client::Client::new(config);
-
-        Some(Arc::new(OciRegistryPluginSource::new(
-            registries,
-            write_reg,
-            client,
-        )))
-    };
-
-    let executor = Arc::new(QuickJsPluginExecutor::new(
-        cache.clone(),
-        QuickJsExecutorConfig {
-            manifest_cache_capacity: None,
-            ..QuickJsExecutorConfig::default()
-        },
-    ));
-
     let server_state = DevServerState {
         sandbox: Arc::clone(&sandbox),
         cache: Arc::clone(&cache),
-        executor,
-        remote_source,
+        executor: Arc::clone(&executor),
         web_assets,
     };
 
@@ -254,7 +209,7 @@ pub async fn run_dev_sandbox(request: &DevRequest) -> Result<(), PluginDevError>
     let watch_cache = Arc::clone(&cache);
 
     tokio::spawn(async move {
-        watch_and_rebuild(watched, watch_sdk, watch_sandbox, watch_cache).await;
+        watch_and_rebuild(watched, watch_sdk, watch_sandbox, watch_cache, executor).await;
     });
 
     let addr = SocketAddr::from(([127, 0, 0, 1], request.port));
@@ -269,7 +224,7 @@ pub async fn run_dev_sandbox(request: &DevRequest) -> Result<(), PluginDevError>
 
     println!(
         "Canopy Plugin Dev Workbench running for {}@{}",
-        initial_bundle.identity.name, initial_bundle.identity.version
+        initial_bundle.name, initial_bundle.version
     );
     println!("  Workbench:   http://{bound}/");
     println!("  Frameless:   http://{bound}/?frameless=1");
@@ -279,9 +234,6 @@ pub async fn run_dev_sandbox(request: &DevRequest) -> Result<(), PluginDevError>
     if !child_labels.is_empty() {
         println!("  Children:    {}", child_labels.join(", "));
     }
-
-    let sources: Vec<String> = effective_sources.iter().map(ToString::to_string).collect();
-    println!("  Registries:  {}", sources.join(", "));
 
     axum::serve(listener, router(server_state))
         .await
@@ -293,11 +245,17 @@ fn resolve_plugin_manifest(
     dir: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), PluginDevError> {
     let target = dir
-        .map(|path| if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) })
+        .map(|path| {
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                cwd.join(path)
+            }
+        })
         .unwrap_or_else(|| cwd.to_path_buf());
 
     let manifest_path = if target.is_dir() {
-        target.join("canopy-plugin.toml")
+        target.join("package.json")
     } else {
         target
     };
@@ -328,8 +286,8 @@ fn parse_config_arg(raw: Option<&str>) -> Result<JsonObject, PluginDevError> {
         raw.to_owned()
     };
 
-    let value: serde_json::Value =
-        serde_json::from_str(&content).map_err(|err| PluginDevError::InvalidConfig(err.to_string()))?;
+    let value: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|err| PluginDevError::InvalidConfig(err.to_string()))?;
 
     match value {
         serde_json::Value::Object(map) => Ok(map),
@@ -446,6 +404,7 @@ async fn watch_and_rebuild(
     sdk_override: Option<PathBuf>,
     sandbox: Arc<SandboxState>,
     cache: Arc<SandboxPluginCache>,
+    executor: Arc<QuickJsPluginExecutor>,
 ) {
     let mut ticker = tokio::time::interval(WATCH_POLL_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -468,21 +427,40 @@ async fn watch_and_rebuild(
                     let server_changed = bundle.server_code != plugin.last_server;
 
                     if plugin.is_root {
-                        sandbox.update_root_identity(bundle.identity.clone());
+                        sandbox.update_root_plugin(bundle.name.clone());
                     }
 
                     if let Some(server_code) = &bundle.server_code {
                         cache.put_file(
-                            bundle.identity.clone(),
+                            bundle.name.clone(),
                             PluginFilePath::server_module(),
                             server_code.as_bytes().to_vec(),
                         );
                     }
 
                     sandbox.register_plugin_assets(
-                        bundle.identity.clone(),
+                        bundle.name.clone(),
                         bundle.frontend_code.clone(),
                         bundle.assets,
+                    );
+
+                    let manifest_data = executor
+                        .describe(&cache.digest_for(&bundle.name))
+                        .await
+                        .ok();
+
+                    sandbox.register_installed_plugin(
+                        bundle.name.clone(),
+                        bundle.version.clone(),
+                        bundle.display_name.clone(),
+                        manifest_data
+                            .as_ref()
+                            .and_then(|d| d.value.description.clone())
+                            .or(bundle.description.clone()),
+                        manifest_data
+                            .as_ref()
+                            .and_then(|d| d.value.config_schema.as_ref())
+                            .and_then(|s| serde_json::to_value(s).ok()),
                     );
 
                     *sandbox.build_error.write().expect("build_error lock") = None;
@@ -503,18 +481,18 @@ async fn watch_and_rebuild(
 
                         println!(
                             "[hot-reload] Frontend rebuilt for {}@{} (gen {next_gen})",
-                            bundle.identity.name, bundle.identity.version
+                            bundle.name, bundle.version
                         );
 
                         let _ = sandbox.ws_tx.send(DevWsMessage::Reload {
                             generation: next_gen,
                             target: "frontend".to_owned(),
-                            plugin_name: Some(bundle.identity.name.as_str().to_owned()),
+                            plugin_name: Some(bundle.name.as_str().to_owned()),
                         });
                     } else if server_changed {
                         println!(
                             "[hot-reload] Server module swapped for {}@{} (state preserved)",
-                            bundle.identity.name, bundle.identity.version
+                            bundle.name, bundle.version
                         );
                     }
                 }
@@ -525,9 +503,9 @@ async fn watch_and_rebuild(
                     *sandbox.build_error.write().expect("build_error lock") = Some(message.clone());
                     sandbox.record_error("build", &message);
 
-                    let _ = sandbox
-                        .ws_tx
-                        .send(DevWsMessage::BuildError { error: Some(message) });
+                    let _ = sandbox.ws_tx.send(DevWsMessage::BuildError {
+                        error: Some(message),
+                    });
                 }
             }
         }

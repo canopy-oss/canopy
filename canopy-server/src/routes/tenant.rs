@@ -73,7 +73,9 @@ impl From<TenantServiceError> for ApiError {
             TenantServiceError::InsufficientScope(_) => {
                 Self::new(StatusCode::FORBIDDEN, "Insufficient scope")
             }
-            TenantServiceError::NotFound | TenantServiceError::TokenNotFound => {
+            TenantServiceError::NotFound
+            | TenantServiceError::TokenNotFound
+            | TenantServiceError::RootPluginNotFound(_) => {
                 Self::new(StatusCode::NOT_FOUND, "Not found")
             }
             TenantServiceError::Conflict => {

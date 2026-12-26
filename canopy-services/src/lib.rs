@@ -7,7 +7,7 @@ pub mod health;
 pub mod idempotency;
 pub mod live;
 pub mod object_storage;
-pub mod plugin_assets;
+pub mod plugins;
 pub mod rpc;
 pub mod tasks;
 pub mod tenant;

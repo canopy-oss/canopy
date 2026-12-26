@@ -77,15 +77,10 @@ function editableFieldsForPlugin(plugin: AllowedPluginDescriptor | null): Schema
     return [];
   }
 
-  const locked = plugin?.config ?? {};
   const requiredSet = new Set(schema.required ?? []);
   const fields: SchemaField[] = [];
 
   for (const [key, propSchema] of Object.entries(schema.properties)) {
-    if (key in locked) {
-      continue;
-    }
-
     if (
       propSchema.type !== "string" &&
       propSchema.type !== "number" &&

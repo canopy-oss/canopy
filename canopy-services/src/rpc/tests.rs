@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
-use canopy_plugin_cache::{PluginIdentity, PluginName, PluginVersion};
 use canopy_protocol::{
-    MethodDescriptor, ParameterSchema, PluginApiManifest,
+    MethodDescriptor, ParameterSchema, PluginApiManifest, PluginDigest, PluginName, PluginVersion,
     rpc::{PluginStatus, RpcCode, RpcRequest},
 };
 use canopy_server_repositories::{
@@ -11,8 +10,9 @@ use canopy_server_repositories::{
         MockIdempotencyRepository,
     },
     plugin::{
-        AccessMode, InstanceAccess, MockPluginRepository, MockPluginRepositoryTransaction,
-        PluginInstance, PluginPolicy, PluginRepository, PluginRepositoryTransaction,
+        AccessMode, InstalledPlugin, InstanceAccess, MockPluginRepository,
+        MockPluginRepositoryTransaction, PluginInstance, PluginPolicy, PluginRepository,
+        PluginRepositoryTransaction,
     },
     task::TaskId,
     tenant::{MockTenantRepository, TenantId},
@@ -28,10 +28,7 @@ fn sample_instance(id: PluginInstanceId) -> PluginInstance {
 
     PluginInstance {
         id,
-        identity: PluginIdentity::new(
-            PluginName::new("example/plugin").unwrap(),
-            PluginVersion::new("1.0.0").unwrap(),
-        ),
+        plugin: PluginName::new("@example/plugin").unwrap(),
         parent: None,
         config: Default::default(),
         metadata: Default::default(),
@@ -39,6 +36,19 @@ fn sample_instance(id: PluginInstanceId) -> PluginInstance {
         updated_at: now,
         created_by: Uuid::from_u128(5).into(),
         updated_by: Uuid::from_u128(5).into(),
+    }
+}
+
+fn sample_installed(name: &PluginName) -> InstalledPlugin {
+    InstalledPlugin {
+        name: name.clone(),
+        version: PluginVersion::new("1.0.0").unwrap(),
+        display_name: Some("Example".into()),
+        description: Some("Example plugin".into()),
+        config_schema: None,
+        digest: PluginDigest::new("a".repeat(64)).unwrap(),
+        installed_at: Utc::now(),
+        installed_by: Uuid::from_u128(5).into(),
     }
 }
 
@@ -73,6 +83,10 @@ async fn describe_instance_returns_manifest_from_describer() {
     plugins
         .expect_get_instance()
         .returning(|_, id| Ok(Some(sample_instance(id))));
+
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
 
     let mut describer = MockPluginDescriber::new();
 
@@ -181,6 +195,10 @@ async fn execute_rpc_resolves_inherited_events_commits_and_publishes() {
         .expect_get_instance()
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
+
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
 
     plugins
         .expect_begin_transaction()
@@ -294,6 +312,10 @@ async fn execute_rpc_rolls_back_and_skips_events_on_plugin_error() {
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
 
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
+
     plugins.expect_begin_transaction().once().returning(|_, _| {
         let mut tx = MockPluginRepositoryTransaction::new();
 
@@ -386,6 +408,10 @@ async fn execute_rpc_rejects_oversized_plugin_error_details_as_plugin_fault() {
         .expect_get_instance()
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
+
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
 
     plugins.expect_begin_transaction().once().returning(|_, _| {
         let mut tx = MockPluginRepositoryTransaction::new();
@@ -513,6 +539,10 @@ async fn execute_rpc_does_not_publish_events_when_commit_fails() {
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
 
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
+
     plugins.expect_begin_transaction().once().returning(|_, _| {
         let mut tx = MockPluginRepositoryTransaction::new();
 
@@ -610,6 +640,10 @@ async fn execute_rpc_rejects_oversized_executor_response_and_rolls_back() {
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
 
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
+
     plugins.expect_begin_transaction().once().returning(|_, _| {
         let mut tx = MockPluginRepositoryTransaction::new();
 
@@ -690,6 +724,10 @@ async fn execute_rpc_enqueues_event_tasks_inside_transaction_before_commit() {
     plugins
         .expect_get_instance()
         .returning(move |_, _| Ok(Some(inst.clone())));
+
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
 
     plugins
         .expect_begin_transaction()
@@ -789,6 +827,10 @@ async fn execute_rpc_replays_cached_ok_without_executing_or_emitting_events() {
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
 
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
+
     plugins.expect_begin_transaction().never();
 
     let mut executor = MockPluginExecutor::new();
@@ -869,6 +911,10 @@ async fn execute_rpc_replays_cached_plugin_error_without_executing() {
         .expect_get_instance()
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
+
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
 
     plugins.expect_begin_transaction().never();
 
@@ -958,6 +1004,10 @@ async fn execute_rpc_returns_conflict_when_idempotency_key_is_in_flight() {
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
 
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
+
     plugins.expect_begin_transaction().never();
 
     let mut executor = MockPluginExecutor::new();
@@ -1038,6 +1088,10 @@ async fn execute_rpc_returns_key_mismatch_for_different_payload() {
         .expect_get_instance()
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
+
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
 
     plugins.expect_begin_transaction().never();
 
@@ -1142,6 +1196,10 @@ async fn execute_rpc_enqueues_live_object_effect_tasks_in_transaction() {
         .expect_get_instance()
         .once()
         .returning(|_, id| Ok(Some(sample_instance(id))));
+
+    plugins
+        .expect_get_installed_plugin()
+        .returning(|_, name| Ok(Some(sample_installed(name))));
 
     let rec_for_tx = record.clone();
 

@@ -10,7 +10,7 @@ use canopy_client::{
 use canopy_host_nsh::{HostController, PLUGIN_SURFACE_COMPONENT};
 use nsh_engine::App;
 use nsh_platform_macos::{
-    AppOptions, AppSource, AppView, AssetBase, ComponentContext, Components, NativeComponent,
+    AppOptions, AppSource, AppView, ComponentContext, Components, NativeComponent,
     objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained},
     objc2_app_kit::{NSAutoresizingMaskOptions, NSView},
     run_app, set_ui_sets,
@@ -77,7 +77,7 @@ impl PluginSurface {
         let mut options = AppOptions::default();
         options.appearance = prepared.appearance;
         options.host = prepared.host_channel;
-        options.asset_base = Some(AssetBase::Http(prepared.asset_base_url));
+        options.assets = Some(prepared.assets);
         register_plugin_surface(&mut options.components, Arc::clone(&self.controller));
 
         let view = AppView::new(self.mtm, options);

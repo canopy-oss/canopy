@@ -101,13 +101,25 @@ pub struct ObjectPageWire {
     pub next: Option<ObjectCursorWire>,
 }
 
-/// Plugin name and version pair.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Installed plugin summary returned by `ctx.runtime.listInstalledPlugins`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-pub struct PluginIdentityWire {
+pub struct InstalledPluginWire {
     pub name: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, type = "Record<string, unknown> | null")
+    )]
+    pub config_schema: Option<Value>,
 }
 
 /// Request payload for `ctx.runtime.createInstance`.
@@ -115,7 +127,7 @@ pub struct PluginIdentityWire {
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NewPluginInstanceRequest {
-    pub plugin: PluginIdentityWire,
+    pub plugin: String,
     #[serde(default)]
     #[cfg_attr(
         any(test, feature = "ts"),
@@ -136,7 +148,7 @@ pub struct NewPluginInstanceRequest {
 #[serde(rename_all = "camelCase")]
 pub struct PluginInstanceRecord {
     pub id: String,
-    pub plugin: PluginIdentityWire,
+    pub plugin: String,
     pub parent: Option<String>,
     #[cfg_attr(any(test, feature = "ts"), ts(type = "Record<string, unknown>"))]
     pub config: JsonObject,
@@ -164,7 +176,7 @@ pub struct ChildCursorWire {
 pub struct ChildQueryRequest {
     #[serde(default)]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    pub plugin: Option<PluginIdentityWire>,
+    pub plugin: Option<String>,
     #[serde(default)]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub after: Option<ChildCursorWire>,

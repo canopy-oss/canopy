@@ -19,6 +19,7 @@ import {
   ScrollArea,
   Select,
   Switch,
+  Textarea,
 } from "nsh-longbridge";
 import type { JsonSchema } from "@canopy/plugin-sdk/server";
 import type { AllowedTabDescriptor } from "../service";
@@ -30,20 +31,23 @@ interface SchemaField {
   required: boolean;
 }
 
-export interface AddTabSubmission {
+export interface PluginPickerSubmission {
   name: string;
+  caption: string;
   plugin: AllowedTabDescriptor;
   userConfig: Record<string, unknown>;
 }
 
-export interface AddTabDialogProps {
+export interface PluginPickerDialogProps {
+  mode: "tab" | "message";
   open: () => boolean;
   onOpenChange: (open: boolean) => void;
-  allowed: () => AllowedTabDescriptor[];
+  allowed: () => readonly AllowedTabDescriptor[];
   busy: () => boolean;
   disabled: () => boolean;
   error: () => string | null;
-  onAdd: (submission: AddTabSubmission) => Promise<void>;
+  initialCaption?: () => string;
+  onSubmit: (submission: PluginPickerSubmission) => Promise<void>;
 }
 
 function humanizeKey(key: string): string {
@@ -59,15 +63,10 @@ function editableFieldsForPlugin(plugin: AllowedTabDescriptor | null): SchemaFie
     return [];
   }
 
-  const locked = plugin?.config ?? {};
   const requiredSet = new Set(schema.required ?? []);
   const fields: SchemaField[] = [];
 
   for (const [key, propSchema] of Object.entries(schema.properties)) {
-    if (key in locked) {
-      continue;
-    }
-
     if (
       propSchema.type !== "string" &&
       propSchema.type !== "number" &&
@@ -88,9 +87,10 @@ function editableFieldsForPlugin(plugin: AllowedTabDescriptor | null): SchemaFie
   return fields;
 }
 
-export function AddTabDialog(props: AddTabDialogProps) {
+export function PluginPickerDialog(props: PluginPickerDialogProps) {
   const step = signal<1 | 2>(1);
   const name = signal("");
+  const caption = signal("");
   const selectedPluginKey = signal<string>("0");
   const configValues = signal<Record<string, unknown>>({});
 
@@ -98,10 +98,13 @@ export function AddTabDialog(props: AddTabDialogProps) {
     if (props.open()) {
       step.set(1);
       name.set("");
+      caption.set(props.initialCaption ? props.initialCaption() : "");
       selectedPluginKey.set("0");
       configValues.set({});
     }
   });
+
+  const isTabMode = () => props.mode === "tab";
 
   const selectedPlugin = (): AllowedTabDescriptor | null => {
     const plugins = props.allowed();
@@ -173,21 +176,28 @@ export function AddTabDialog(props: AddTabDialogProps) {
     return { valid: true, config: out };
   };
 
-  const step1Valid = () =>
-    Boolean(name().trim()) && selectedPlugin() !== null && !props.busy() && !props.disabled();
+  const step1Valid = () => {
+    if (selectedPlugin() === null || props.busy() || props.disabled()) {
+      return false;
+    }
+
+    return isTabMode() ? Boolean(name().trim()) : true;
+  };
 
   const canSubmit = () => step1Valid() && buildUserConfig().valid;
 
   const submit = async () => {
     const plugin = selectedPlugin();
     const { valid, config } = buildUserConfig();
+    const trimmedName = name().trim();
 
-    if (!plugin || !valid || !name().trim() || props.busy() || props.disabled()) {
+    if (!plugin || !valid || (isTabMode() && !trimmedName) || props.busy() || props.disabled()) {
       return;
     }
 
-    await props.onAdd({
-      name: name().trim(),
+    await props.onSubmit({
+      name: trimmedName,
+      caption: caption().trim(),
       plugin,
       userConfig: config,
     });
@@ -210,21 +220,28 @@ export function AddTabDialog(props: AddTabDialogProps) {
       title: plugin.label ? `${plugin.label} (${plugin.name})` : `${plugin.name} v${plugin.version}`,
     }));
 
+  const defaultMessageTitle = () =>
+    selectedPlugin()?.label ?? selectedPlugin()?.name ?? "Optional title";
+
   return (
     <Dialog open={props.open()} onOpenChange={({ open }) => props.onOpenChange(open)}>
       <DialogContent class="max-w-lg w-full p-0 gap-0 overflow-hidden">
         <DialogHeader class="px-6 pt-5 pb-4 border-b border-border bg-card/40">
-          <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center justify-between gap-2 pr-8">
             <DialogTitle>
               {step() === 1
-                ? "Add tab"
-                : `Configure ${selectedPlugin()?.label ?? selectedPlugin()?.name ?? "tab"}`}
+                ? isTabMode()
+                  ? "Add tab"
+                  : "Send plugin"
+                : `Configure ${selectedPlugin()?.label ?? selectedPlugin()?.name ?? "plugin"}`}
             </DialogTitle>
             {hasConfigStep() && <Badge variant="outline">Step {step()} of 2</Badge>}
           </View>
           {step() === 2 && (
             <DialogDescription>
-              Fill in the configuration options for this tab.
+              {isTabMode()
+                ? "Fill in the configuration options for this tab."
+                : "Fill in the configuration options for this inline plugin."}
             </DialogDescription>
           )}
         </DialogHeader>
@@ -233,17 +250,19 @@ export function AddTabDialog(props: AddTabDialogProps) {
           {step() === 1 ? (
             <View class="px-6 py-5 gap-5">
               <View class="gap-4">
-                <View class="gap-1.5">
-                  <Text class="text-sm font-medium text-foreground">Tab name</Text>
-                  <Input
-                    value={name()}
-                    disabled={props.busy() || props.disabled()}
-                    onChange={({ value }) => name.set(value)}
-                    onSubmit={handlePrimaryAction}
-                    placeholder="e.g. Sprint Tasks"
-                    accessibilityLabel="Tab name"
-                  />
-                </View>
+                {isTabMode() && (
+                  <View class="gap-1.5">
+                    <Text class="text-sm font-medium text-foreground">Tab name</Text>
+                    <Input
+                      value={name()}
+                      disabled={props.busy() || props.disabled()}
+                      onChange={({ value }) => name.set(value)}
+                      onSubmit={handlePrimaryAction}
+                      placeholder="e.g. Sprint Tasks"
+                      accessibilityLabel="Tab name"
+                    />
+                  </View>
+                )}
 
                 <View class="gap-1.5">
                   <Text class="text-sm font-medium text-foreground">Plugin type</Text>
@@ -267,6 +286,35 @@ export function AddTabDialog(props: AddTabDialogProps) {
                     </Text>
                   )}
                 </View>
+
+                {!isTabMode() && (
+                  <>
+                    <View class="gap-1.5">
+                      <Text class="text-sm font-medium text-foreground">Title (optional)</Text>
+                      <Input
+                        value={name()}
+                        disabled={props.busy() || props.disabled()}
+                        onChange={({ value }) => name.set(value)}
+                        onSubmit={handlePrimaryAction}
+                        placeholder={defaultMessageTitle()}
+                        accessibilityLabel="Plugin title"
+                      />
+                    </View>
+
+                    <View class="gap-1.5">
+                      <Text class="text-sm font-medium text-foreground">Caption (optional)</Text>
+                      <Textarea
+                        value={caption()}
+                        size="sm"
+                        disabled={props.busy() || props.disabled()}
+                        onChange={({ value }) => caption.set(value)}
+                        placeholder="Add context or @mentions above this plugin..."
+                        accessibilityLabel="Message caption"
+                        class="max-h-32"
+                      />
+                    </View>
+                  </>
+                )}
               </View>
 
               {props.error() !== null && (
@@ -381,7 +429,13 @@ export function AddTabDialog(props: AddTabDialogProps) {
             </Button>
           ) : (
             <Button loading={props.busy()} disabled={!canSubmit()} onPress={() => void submit()}>
-              {props.busy() ? "Adding..." : "Add tab"}
+              {isTabMode()
+                ? props.busy()
+                  ? "Adding..."
+                  : "Add tab"
+                : props.busy()
+                  ? "Sending..."
+                  : "Send plugin"}
             </Button>
           )}
         </DialogFooter>

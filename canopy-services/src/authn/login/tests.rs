@@ -135,7 +135,7 @@ fn service(
                 id: tenant_id(),
                 slug: "acme".parse().unwrap(),
                 auth,
-                root_plugin_instance: None,
+                root_plugin_instance: Uuid::nil().into(),
             }))
         });
 
@@ -202,7 +202,7 @@ async fn login_persists_bound_transactions_and_uses_cache_across_calls() {
                     id: tenant_id(),
                     slug: "acme".parse().unwrap(),
                     auth: AuthConfig::Oidc(selected_config.clone()),
-                    root_plugin_instance: None,
+                    root_plugin_instance: Uuid::nil().into(),
                 }))
             });
 

@@ -1,6 +1,9 @@
 pub mod acp_session;
 pub mod acp_session_subscription;
 pub mod api_token;
+pub mod default_plugin;
+pub mod disabled_default_plugin;
+pub mod installed_plugin;
 pub mod live_object;
 pub mod live_object_snapshot;
 pub mod live_object_update;
@@ -13,6 +16,7 @@ pub mod oauth_pending_authorization;
 pub mod oauth_refresh_token;
 pub mod oauth_revocation_barrier;
 pub mod pending_login;
+pub mod plugin_blob;
 pub mod plugin_group;
 pub mod plugin_instance;
 pub mod plugin_object;

@@ -13,7 +13,7 @@ fn tenant(id: TenantId, auth: AuthConfig) -> Tenant {
     Tenant {
         id,
         slug: "acme".parse().unwrap(),
-        root_plugin_instance: None,
+        root_plugin_instance: Uuid::nil().into(),
         auth,
     }
 }

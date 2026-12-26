@@ -500,13 +500,20 @@ impl WebHost {
                     .child_mount_client(&surface_id)
                     .map_err(JsValue::from_str)?;
 
-                let source = fetch_plugin_source(&client, &meta.identity())
-                    .await
-                    .map_err(|err| JsValue::from_str(&err))?;
+                let source = match fetch_plugin_source(&client, &meta.name).await {
+                    Ok(source) => source,
+                    Err(err) => {
+                        if err.unauthorized {
+                            self.handle_surface_unauthorized(&surface_id);
+                        }
+
+                        return Err(JsValue::from_str(&err.message));
+                    }
+                };
 
                 let child_id = WebCore::next_surface_id(&profile, meta.instance_id);
 
-                let asset_base = client.plugin_asset_base_url(&meta.identity());
+                let asset_base = client.plugin_asset_base_url(&meta.name);
 
                 self.inner
                     .borrow_mut()
@@ -917,10 +924,16 @@ impl WebHost {
             }
         };
 
-        let source = match fetch_plugin_source(&client, &meta.identity()).await {
+        let source = match fetch_plugin_source(&client, &meta.name).await {
             Ok(source) => source,
             Err(err) => {
-                self.mark_signed_out(&name, Some(err));
+                let message = if err.unauthorized {
+                    SESSION_EXPIRED_MESSAGE.to_owned()
+                } else {
+                    err.message
+                };
+
+                self.mark_signed_out(&name, Some(message));
                 return;
             }
         };
@@ -928,7 +941,7 @@ impl WebHost {
         let user_id = current_user.user_id;
         let photo_client = client.clone();
         let surface_id = WebCore::next_surface_id(&name, meta.instance_id);
-        let asset_base = client.plugin_asset_base_url(&meta.identity());
+        let asset_base = client.plugin_asset_base_url(&meta.name);
 
         let installed = self.inner.borrow_mut().core.install_root_surface(
             &name,

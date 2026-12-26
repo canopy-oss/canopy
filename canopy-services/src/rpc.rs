@@ -2,9 +2,9 @@ use std::{num::NonZeroU16, sync::Arc};
 
 use async_trait::async_trait;
 use canopy_live_crdt::LiveOp;
-use canopy_plugin_cache::PluginIdentity;
 use canopy_protocol::{
     AcpSessionId, JsonObject, LiveObjectId, LiveObjectKind, LiveObjectName, PluginApiManifest,
+    PluginDigest, PluginName, PluginVersion,
     rpc::{PluginStatus, RpcRequest},
 };
 use canopy_server_repositories::{
@@ -242,6 +242,28 @@ pub struct LiveObjectMutateResult {
     pub created_tree_nodes: std::collections::HashMap<String, String>,
 }
 
+/// Installed plugin metadata returned to server plugins by `listInstalledPlugins`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledPluginSummary {
+    pub name: PluginName,
+    pub version: PluginVersion,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub config_schema: Option<serde_json::Value>,
+}
+
+impl From<canopy_server_repositories::plugin::InstalledPlugin> for InstalledPluginSummary {
+    fn from(plugin: canopy_server_repositories::plugin::InstalledPlugin) -> Self {
+        Self {
+            name: plugin.name,
+            version: plugin.version,
+            display_name: plugin.display_name,
+            description: plugin.description,
+            config_schema: plugin.config_schema,
+        }
+    }
+}
+
 /// Host runtime capabilities exposed to an executing plugin within its scoped transaction.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 #[async_trait]
@@ -304,8 +326,12 @@ pub trait CanopyPluginRuntime: Send + Sync {
 
     async fn describe_plugin(
         &self,
-        identity: PluginIdentity,
+        name: PluginName,
     ) -> Result<Option<PluginApiManifest>, PluginRuntimeError>;
+
+    async fn list_installed_plugins(
+        &self,
+    ) -> Result<Vec<InstalledPluginSummary>, PluginRuntimeError>;
 
     async fn create_live_object(
         &self,
@@ -438,6 +464,7 @@ pub struct PluginInvocation {
     pub tenant_id: TenantId,
     pub user_id: UserId,
     pub instance: PluginInstance,
+    pub digest: PluginDigest,
     pub function: String,
     pub args: String,
 }
@@ -463,7 +490,12 @@ pub struct InvocationOutput {
 pub trait PluginDescriber: Send + Sync {
     async fn describe(
         &self,
-        identity: &PluginIdentity,
+        digest: &PluginDigest,
+    ) -> Result<PluginData<Arc<PluginApiManifest>>, PluginExecutorError>;
+
+    async fn describe_source(
+        &self,
+        script: &[u8],
     ) -> Result<PluginData<Arc<PluginApiManifest>>, PluginExecutorError>;
 }
 
@@ -563,20 +595,35 @@ impl PluginService {
             .load_authorized_instance(principal, instance_id)
             .await?;
 
-        let manifest = self.describe_plugin(&instance.identity).await?;
+        let installed = self
+            .plugins
+            .get_installed_plugin(principal.tenant_id, &instance.plugin)
+            .await?
+            .ok_or_else(|| {
+                PluginServiceError::PluginFault(anyhow::anyhow!(
+                    "plugin {} is not installed",
+                    instance.plugin
+                ))
+            })?;
+
+        let manifest = self.describe_plugin(&installed.digest).await?;
 
         Ok(DescribedPluginInstance {
-            plugin: instance.into(),
+            plugin: PluginDescription {
+                instance_id: instance.id,
+                name: installed.name,
+                version: installed.version,
+            },
             manifest,
         })
     }
 
-    /// Loads and validates the API manifest for `identity`.
+    /// Loads and validates the API manifest for `digest`.
     pub async fn describe_plugin(
         &self,
-        identity: &PluginIdentity,
+        digest: &PluginDigest,
     ) -> Result<Arc<PluginApiManifest>, PluginServiceError> {
-        let data = self.describer.describe(identity).await?;
+        let data = self.describer.describe(digest).await?;
 
         data.validate(self.config.max_payload_bytes)?;
 
@@ -641,6 +688,17 @@ impl PluginService {
             .load_authorized_instance(principal, instance_id)
             .await?;
 
+        let installed = self
+            .plugins
+            .get_installed_plugin(tenant_id, &instance.plugin)
+            .await?
+            .ok_or_else(|| {
+                PluginServiceError::PluginFault(anyhow::anyhow!(
+                    "plugin {} is not installed",
+                    instance.plugin
+                ))
+            })?;
+
         let scope = IdempotencyScope {
             tenant_id,
             user_id,
@@ -659,6 +717,7 @@ impl PluginService {
             tenant_id,
             user_id,
             instance,
+            digest: installed.digest,
             function: request.function,
             args,
         };

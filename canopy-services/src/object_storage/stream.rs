@@ -2,6 +2,8 @@ use std::fmt;
 
 use bytes::{Bytes, BytesMut};
 use futures::{StreamExt, TryStreamExt, stream::BoxStream};
+use tokio::io::AsyncRead;
+use tokio_util::io::ReaderStream;
 
 use super::ObjectStorageError;
 
@@ -40,6 +42,26 @@ impl ObjectStream {
         Self {
             content_type: content_type.into(),
             content_length: Some(len),
+            body,
+        }
+    }
+
+    /// Wraps an asynchronous reader as a streaming [`ObjectStream`].
+    pub fn from_reader<R>(
+        content_type: impl Into<String>,
+        content_length: Option<u64>,
+        reader: R,
+    ) -> Self
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+    {
+        let body = ReaderStream::new(reader)
+            .map_err(|error| ObjectStorageError::Storage(error.into()))
+            .boxed();
+
+        Self {
+            content_type: content_type.into(),
+            content_length,
             body,
         }
     }
@@ -199,5 +221,18 @@ mod tests {
         assert!(formatted.contains("ObjectStream"));
         assert!(formatted.contains("image/webp"));
         assert!(formatted.contains("Some(3)"));
+    }
+
+    #[tokio::test]
+    async fn from_reader_streams_bytes_with_declared_length() {
+        let cursor = std::io::Cursor::new(b"streamed-payload".to_vec());
+        let stream = ObjectStream::from_reader("application/gzip", Some(16), cursor);
+
+        assert_eq!(stream.content_type, "application/gzip");
+        assert_eq!(stream.content_length, Some(16));
+        assert_eq!(
+            stream.collect_bytes().await.unwrap().as_ref(),
+            b"streamed-payload"
+        );
     }
 }

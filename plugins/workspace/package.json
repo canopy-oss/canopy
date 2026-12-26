@@ -1,8 +1,21 @@
 {
   "name": "@canopy/plugin-workspace",
   "version": "1.0.0",
+  "description": "Workspace sidebar navigator managing grouped child plugin spaces",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "canopy plugin build",
+    "prepack": "canopy plugin build"
+  },
+  "canopy": {
+    "displayName": "Workspace",
+    "frontend": "src/frontend.tsx",
+    "server": "src/service.ts"
+  },
   "dependencies": {
     "@canopy/plugin-sdk": "*"
   }

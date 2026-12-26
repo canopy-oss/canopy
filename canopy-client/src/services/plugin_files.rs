@@ -1,11 +1,13 @@
 use async_trait::async_trait;
-use canopy_protocol::{PluginFilePath, PluginIdentity};
+use canopy_protocol::{PluginFilePath, PluginName};
 
 pub(crate) mod http;
 
 /// Errors returned by [`PluginFileClient`].
 #[derive(Debug, thiserror::Error)]
 pub enum PluginFileError {
+    #[error("authentication failed: {0}")]
+    Unauthorized(#[source] anyhow::Error),
     #[error("plugin file request failed: {0}")]
     Network(#[source] anyhow::Error),
     #[error("server returned error ({status}): {message}")]
@@ -19,9 +21,9 @@ pub enum PluginFileError {
 pub trait PluginFileClient: Send + Sync + 'static {
     async fn get_plugin_asset(
         &self,
-        identity: &PluginIdentity,
+        name: &PluginName,
         file_path: &PluginFilePath,
     ) -> Result<Option<Vec<u8>>, PluginFileError>;
 
-    fn plugin_asset_base_url(&self, identity: &PluginIdentity) -> String;
+    fn plugin_asset_base_url(&self, name: &PluginName) -> String;
 }

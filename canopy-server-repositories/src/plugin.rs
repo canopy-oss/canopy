@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 pub mod object;
 
 pub use canopy_protocol::{
-    GroupId, JsonObject, PluginIdentity, PluginInstanceId, PluginName, PluginPolicy, PluginVersion,
+    GroupId, JsonObject, PluginDigest, PluginInstanceId, PluginName, PluginPolicy, PluginVersion,
 };
 pub use object::{
     CollectionKey, CompositeKey, Direction, Object, ObjectCursor, ObjectPage, ObjectQuery as Query,
@@ -28,10 +28,10 @@ impl From<&PluginInstance> for ChildCursor {
     }
 }
 
-/// A page of direct children, optionally restricted to one plugin identity.
+/// A page of direct children, optionally restricted to one plugin package name.
 #[derive(Debug, Clone)]
 pub struct ChildQuery {
-    pub plugin: Option<PluginIdentity>,
+    pub plugin: Option<PluginName>,
     pub after: Option<ChildCursor>,
     pub limit: std::num::NonZeroU16,
 }
@@ -47,7 +47,7 @@ pub struct ChildPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginInstance {
     pub id: PluginInstanceId,
-    pub identity: PluginIdentity,
+    pub plugin: PluginName,
     pub parent: Option<PluginInstanceId>,
     pub config: JsonObject,
     pub metadata: JsonObject,
@@ -65,25 +65,39 @@ pub struct PluginDescription {
     pub version: PluginVersion,
 }
 
-impl From<PluginInstance> for PluginDescription {
-    fn from(value: PluginInstance) -> Self {
-        Self {
-            instance_id: value.id,
-            name: value.identity.name,
-            version: value.identity.version,
-        }
-    }
-}
-
 /// Parameters for creating a new plugin instance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewPluginInstance {
-    pub plugin: PluginIdentity,
+    pub plugin: PluginName,
     pub parent: Option<PluginInstanceId>,
     #[serde(default)]
     pub config: JsonObject,
     #[serde(default)]
     pub metadata: JsonObject,
+}
+
+/// Plugin package installed in a tenant's catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledPlugin {
+    pub name: PluginName,
+    pub version: PluginVersion,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub config_schema: Option<serde_json::Value>,
+    pub digest: PluginDigest,
+    pub installed_at: DateTime<Utc>,
+    pub installed_by: UserId,
+}
+
+/// Parameters for installing or replacing a plugin package in a tenant's catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewInstalledPlugin {
+    pub name: PluginName,
+    pub version: PluginVersion,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub config_schema: Option<serde_json::Value>,
+    pub digest: PluginDigest,
 }
 
 use crate::{
@@ -215,6 +229,93 @@ pub trait PluginRepository: Send + Sync {
         tenant_id: TenantId,
         id: PluginInstanceId,
     ) -> Result<PluginPolicy, PluginRepositoryError>;
+
+    /// Inserts or updates a plugin package in `tenant_id`'s catalog.
+    async fn upsert_installed_plugin(
+        &self,
+        tenant_id: TenantId,
+        actor_id: UserId,
+        plugin: NewInstalledPlugin,
+    ) -> Result<InstalledPlugin, PluginRepositoryError>;
+
+    /// Returns an installed plugin package for `tenant_id` by package name if present.
+    async fn get_installed_plugin(
+        &self,
+        tenant_id: TenantId,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError>;
+
+    /// Lists all installed plugin packages for `tenant_id`.
+    async fn list_installed_plugins(
+        &self,
+        tenant_id: TenantId,
+    ) -> Result<Vec<InstalledPlugin>, PluginRepositoryError>;
+
+    /// Removes an installed plugin package from `tenant_id`'s catalog, returning the removed entry.
+    async fn delete_installed_plugin(
+        &self,
+        tenant_id: TenantId,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError>;
+
+    /// Counts plugin instances in `tenant_id` referencing `name`.
+    async fn count_instances_for_plugin(
+        &self,
+        tenant_id: TenantId,
+        name: &PluginName,
+    ) -> Result<u64, PluginRepositoryError>;
+
+    /// Counts installed plugin records across all tenants and server defaults referencing `digest`.
+    async fn count_installed_plugin_digest(
+        &self,
+        digest: &PluginDigest,
+    ) -> Result<u64, PluginRepositoryError>;
+
+    /// Inserts or updates a server-wide default plugin package.
+    async fn upsert_default_plugin(
+        &self,
+        plugin: NewInstalledPlugin,
+    ) -> Result<InstalledPlugin, PluginRepositoryError>;
+
+    /// Returns a server-wide default plugin package by package name if present.
+    async fn get_default_plugin(
+        &self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError>;
+
+    /// Lists all server-wide default plugin packages.
+    async fn list_default_plugins(&self) -> Result<Vec<InstalledPlugin>, PluginRepositoryError>;
+
+    /// Deletes a server-wide default plugin package by name, returning the removed entry.
+    async fn delete_default_plugin(
+        &self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError>;
+
+    /// Counts plugin instances across all tenants referencing `name` without a tenant-specific override.
+    async fn count_unoverridden_instances_for_default_plugin(
+        &self,
+        name: &PluginName,
+    ) -> Result<u64, PluginRepositoryError>;
+
+    /// Records or refreshes `last_referenced_at` for a content-addressed plugin archive blob.
+    async fn touch_plugin_blob(
+        &self,
+        digest: &PluginDigest,
+        now: DateTime<Utc>,
+    ) -> Result<(), PluginRepositoryError>;
+
+    /// Lists up to `limit` unreferenced plugin blob digests whose `last_referenced_at` precedes `cutoff`.
+    async fn list_expired_unreferenced_plugin_blobs(
+        &self,
+        cutoff: DateTime<Utc>,
+        limit: u64,
+    ) -> Result<Vec<PluginDigest>, PluginRepositoryError>;
+
+    /// Begins a transaction for locking and deleting expired unreferenced plugin blob records.
+    async fn begin_blob_sweep_transaction(
+        &self,
+    ) -> Result<Box<dyn PluginBlobSweepTransaction>, PluginRepositoryError>;
 
     async fn begin_transaction(
         &self,
@@ -386,10 +487,99 @@ pub trait PluginRepositoryTransaction: Send {
         tasks: Vec<crate::task::NewTask>,
     ) -> Result<Vec<crate::task::TaskId>, PluginRepositoryError>;
 
+    /// Inserts or updates an installed plugin package for the transaction's tenant.
+    async fn upsert_installed_plugin(
+        &mut self,
+        plugin: NewInstalledPlugin,
+    ) -> Result<InstalledPlugin, PluginRepositoryError>;
+
+    /// Returns an installed plugin package for the transaction's tenant by package name if present.
+    async fn get_installed_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError>;
+
+    /// Lists all installed plugin packages for the transaction's tenant.
+    async fn list_installed_plugins(
+        &mut self,
+    ) -> Result<Vec<InstalledPlugin>, PluginRepositoryError>;
+
+    /// Removes a tenant-specific installed plugin override from the transaction's tenant.
+    async fn delete_installed_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError>;
+
+    /// Returns a server-wide default plugin package by name if present.
+    async fn get_default_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<Option<InstalledPlugin>, PluginRepositoryError>;
+
+    /// Marks a server-wide default plugin package as disabled for the transaction's tenant.
+    async fn disable_default_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<(), PluginRepositoryError>;
+
+    /// Clears any disabled marker for `name` on the transaction's tenant.
+    async fn enable_default_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<(), PluginRepositoryError>;
+
+    /// Counts plugin instances in the transaction's tenant referencing `name`.
+    async fn count_instances_for_plugin(
+        &mut self,
+        name: &PluginName,
+    ) -> Result<u64, PluginRepositoryError>;
+
+    /// Records or refreshes `last_referenced_at` for a content-addressed plugin archive blob.
+    async fn touch_plugin_blob(
+        &mut self,
+        digest: &PluginDigest,
+        now: DateTime<Utc>,
+    ) -> Result<(), PluginRepositoryError>;
+
+    /// Returns the transaction tenant's current root plugin instance, locking the tenant row when supported.
+    async fn get_root_plugin_instance(&mut self)
+    -> Result<PluginInstanceId, PluginRepositoryError>;
+
+    /// Updates the transaction tenant's root plugin instance.
+    async fn set_root_plugin_instance(
+        &mut self,
+        root_plugin_instance: PluginInstanceId,
+    ) -> Result<(), PluginRepositoryError>;
+
     /// Commit the transaction.
     async fn commit(self: Box<Self>) -> Result<(), PluginRepositoryError>;
 
     /// Roll back the transaction.
+    async fn rollback(self: Box<Self>) -> Result<(), PluginRepositoryError>;
+}
+
+/// Interactive transaction for locking and removing expired unreferenced plugin blob records.
+#[cfg_attr(feature = "mock", mockall::automock)]
+#[async_trait]
+pub trait PluginBlobSweepTransaction: Send {
+    /// Locks `digest` and returns true only if its `last_referenced_at` precedes `cutoff`
+    /// and no installed plugin references it.
+    async fn lock_expired_unreferenced(
+        &mut self,
+        digest: &PluginDigest,
+        cutoff: DateTime<Utc>,
+    ) -> Result<bool, PluginRepositoryError>;
+
+    /// Deletes the `plugin_blobs` row for `digest`.
+    async fn delete_blob_record(
+        &mut self,
+        digest: &PluginDigest,
+    ) -> Result<(), PluginRepositoryError>;
+
+    /// Commits the sweep transaction.
+    async fn commit(self: Box<Self>) -> Result<(), PluginRepositoryError>;
+
+    /// Rolls back the sweep transaction.
     async fn rollback(self: Box<Self>) -> Result<(), PluginRepositoryError>;
 }
 
