@@ -7,7 +7,8 @@ fn main() {
 fn embed_web_runtime() {
     use std::{env, fs, path::PathBuf, process::Command};
 
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let manifest_dir =
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir.parent().expect("workspace root");
     let runtime_dir = workspace_root.join("canopy-app-web/runtime");
     let runtime_manifest = runtime_dir.join("Cargo.toml");
@@ -17,7 +18,10 @@ fn embed_web_runtime() {
         "cargo:rerun-if-changed={}",
         runtime_dir.join("Cargo.lock").display()
     );
-    println!("cargo:rerun-if-changed={}", runtime_dir.join("src").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        runtime_dir.join("src").display()
+    );
 
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut build = Command::new(&cargo);
@@ -53,8 +57,8 @@ fn embed_web_runtime() {
         "building canopy-app-web/runtime for wasm32-unknown-unknown failed"
     );
 
-    let wasm_path = runtime_dir
-        .join("target/wasm32-unknown-unknown/release/canopy_app_web_runtime.wasm");
+    let wasm_path =
+        runtime_dir.join("target/wasm32-unknown-unknown/release/canopy_app_web_runtime.wasm");
 
     let wasm_bytes = fs::read(&wasm_path).unwrap_or_else(|err| {
         panic!(
@@ -70,8 +74,8 @@ fn embed_web_runtime() {
     let js_bytes = fs::read(&js_path)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", js_path.display()));
 
-    let compressed_wasm = zstd::stream::encode_all(wasm_bytes.as_slice(), 3)
-        .expect("compress nsh.wasm with zstd");
+    let compressed_wasm =
+        zstd::stream::encode_all(wasm_bytes.as_slice(), 3).expect("compress nsh.wasm with zstd");
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
 
@@ -83,8 +87,14 @@ fn embed_web_runtime() {
 fn find_rustup_llvm_ar() -> Option<std::path::PathBuf> {
     use std::{path::PathBuf, process::Command};
 
-    let sysroot_out = Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
-    let sysroot = String::from_utf8(sysroot_out.stdout).ok()?.trim().to_owned();
+    let sysroot_out = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()?;
+    let sysroot = String::from_utf8(sysroot_out.stdout)
+        .ok()?
+        .trim()
+        .to_owned();
 
     let version_out = Command::new("rustc").arg("-vV").output().ok()?;
     let version = String::from_utf8(version_out.stdout).ok()?;
@@ -102,7 +112,10 @@ fn find_rustup_llvm_ar() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(feature = "embed-web-runtime")]
-fn locate_nsh_web_js(cargo: &std::ffi::OsStr, runtime_manifest: &std::path::Path) -> std::path::PathBuf {
+fn locate_nsh_web_js(
+    cargo: &std::ffi::OsStr,
+    runtime_manifest: &std::path::Path,
+) -> std::path::PathBuf {
     use std::{path::PathBuf, process::Command};
 
     let output = Command::new(cargo)

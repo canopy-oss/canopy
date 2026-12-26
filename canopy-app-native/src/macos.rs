@@ -74,10 +74,13 @@ impl PluginSurface {
             return;
         };
 
-        let mut options = AppOptions::default();
-        options.appearance = prepared.appearance;
-        options.host = prepared.host_channel;
-        options.assets = Some(prepared.assets);
+        let mut options = AppOptions {
+            appearance: prepared.appearance,
+            host: prepared.host_channel,
+            assets: Some(prepared.assets),
+            ..Default::default()
+        };
+
         register_plugin_surface(&mut options.components, Arc::clone(&self.controller));
 
         let view = AppView::new(self.mtm, options);
@@ -157,12 +160,14 @@ fn register_plugin_surface(components: &mut Components, controller: Arc<HostCont
 pub fn run(controller: Arc<HostController>) -> anyhow::Result<()> {
     set_ui_sets(vec![nsh_base::registry(), nsh_longbridge::registry()]);
 
-    let mut options = AppOptions::default();
-    options.app_id = "dev.canopy.app".to_owned();
-    options.title = "Canopy".to_owned();
-    options.size = (1280, 820);
-    options.appearance = controller.appearance();
-    options.host = controller.shell_channel();
+    let mut options = AppOptions {
+        app_id: "dev.canopy.app".to_owned(),
+        title: "Canopy".to_owned(),
+        size: (1280, 820),
+        appearance: controller.appearance(),
+        host: controller.shell_channel(),
+        ..Default::default()
+    };
 
     register_plugin_surface(&mut options.components, Arc::clone(&controller));
 

@@ -69,7 +69,7 @@ pub enum CliClientError {
     #[error("unknown profile '{0}', run canopy auth login --profile {0} --server <origin>")]
     UnknownProfile(ProfileName),
     #[error(
-        "set --server and --token together when overriding credentials without a saved profile"
+        "set --server (CANOPY_CLI_SERVER) and --token (CANOPY_CLI_ACCESS_TOKEN) together when overriding credentials without a saved profile"
     )]
     PartialOverride,
     #[error(transparent)]
@@ -185,6 +185,10 @@ impl CliClient {
                 tokens,
                 |api| Arc::new(canopy_client::PassthroughUserCache::new(api)),
             )?));
+        }
+
+        if requested_profile.is_none() && (server_override.is_some() || token_override.is_some()) {
+            return Err(CliClientError::PartialOverride);
         }
 
         let default_name = ProfileName::default();

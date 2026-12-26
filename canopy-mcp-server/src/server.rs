@@ -158,10 +158,14 @@ struct ListPluginUsersArgs {
     )]
     instance_id: PluginInstanceId,
     #[serde(default)]
-    #[schemars(description = "Optional case-insensitive substring filter matching display name or email.")]
+    #[schemars(
+        description = "Optional case-insensitive substring filter matching display name or email."
+    )]
     query: Option<String>,
     #[serde(default)]
-    #[schemars(description = "Optional list of account kinds to include (\"human\", \"service_account\", \"agent\").")]
+    #[schemars(
+        description = "Optional list of account kinds to include (\"human\", \"service_account\", \"agent\")."
+    )]
     kinds: Option<Vec<String>>,
     #[serde(default)]
     #[schemars(description = "Whether to include inactive accounts (defaults to false).")]
@@ -236,10 +240,9 @@ impl TryFrom<ListPluginUsersArgs> for (PluginInstanceId, InstanceUserQuery) {
         }
 
         let after = match (args.after_display_name, args.after_id) {
-            (Some(display_name), Some(id)) => Some(canopy_services::rpc::InstanceUserCursor {
-                display_name,
-                id,
-            }),
+            (Some(display_name), Some(id)) => {
+                Some(canopy_services::rpc::InstanceUserCursor { display_name, id })
+            }
             (None, None) => None,
             _ => {
                 return Err(PluginServiceError::InvalidRequest(
@@ -249,9 +252,8 @@ impl TryFrom<ListPluginUsersArgs> for (PluginInstanceId, InstanceUserQuery) {
         };
 
         let raw_limit = args.limit.unwrap_or(DEFAULT_USER_PAGE_LIMIT);
-        let limit = NonZeroU16::new(raw_limit).ok_or_else(|| {
-            PluginServiceError::InvalidRequest("limit must be at least 1".into())
-        })?;
+        let limit = NonZeroU16::new(raw_limit)
+            .ok_or_else(|| PluginServiceError::InvalidRequest("limit must be at least 1".into()))?;
 
         Ok((
             args.instance_id,

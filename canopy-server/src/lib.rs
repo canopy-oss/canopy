@@ -212,18 +212,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("canopy.db");
 
-        let mut config = Config::default();
-        config.allow_insecure_loopback = true;
-        config.public_origin = "http://localhost:3000".parse().unwrap();
-        config.data_dir = dir.path().to_path_buf();
+        let mut config = Config {
+            allow_insecure_loopback: true,
+            public_origin: "http://localhost:3000".parse().unwrap(),
+            data_dir: dir.path().to_path_buf(),
+            object_storage: ObjectStorageConfig::Disk {
+                directory: dir.path().join("files"),
+            },
+            ..Config::default()
+        };
+
         config.database.url = format!("sqlite://{}", db_path.display());
         config.database.migrate_on_startup = false;
         config.worker.enabled = false;
         config.plugin_cache.directory = dir.path().join("plugin-cache");
         config.default_plugins.include_shipped = false;
-        config.object_storage = ObjectStorageConfig::Disk {
-            directory: dir.path().join("files"),
-        };
 
         // Before `migrate`, both non-migrating `serve` and `worker` fail schema validation.
         assert!(
@@ -295,25 +298,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("canopy.db");
 
-        let mut config = Config::default();
-        config.allow_insecure_loopback = true;
-        config.zeroconf_local = true;
-        config.public_origin = "http://localhost:3000".parse().unwrap();
-        config.data_dir = dir.path().to_path_buf();
+        let mut config = Config {
+            allow_insecure_loopback: true,
+            zeroconf_local: true,
+            public_origin: "http://localhost:3000".parse().unwrap(),
+            data_dir: dir.path().to_path_buf(),
+            object_storage: ObjectStorageConfig::Disk {
+                directory: dir.path().join("files"),
+            },
+            ..Config::default()
+        };
+
         config.database.url = format!("sqlite://{}", db_path.display());
         config.database.migrate_on_startup = true;
         config.worker.enabled = false;
         config.plugin_cache.directory = dir.path().join("plugin-cache");
         config.default_plugins.include_shipped = false;
-        config.object_storage = ObjectStorageConfig::Disk {
-            directory: dir.path().join("files"),
-        };
 
         let shutdown = CancellationToken::new();
         let err = router_with_shutdown(&config, shutdown)
             .await
-            .err()
-            .expect("startup without root plugin must fail");
+            .expect_err("startup without root plugin must fail");
 
         assert!(format!("{err:#}").contains("@canopy/plugin-workspace"));
     }
@@ -332,20 +337,23 @@ mod tests {
 
         write_test_default_plugin(&plugins_dir, "@canopy/plugin-workspace", "1.0.0");
 
-        let mut config = Config::default();
-        config.allow_insecure_loopback = true;
-        config.zeroconf_local = true;
-        config.public_origin = "http://localhost:3000".parse().unwrap();
-        config.data_dir = dir.path().to_path_buf();
+        let mut config = Config {
+            allow_insecure_loopback: true,
+            zeroconf_local: true,
+            public_origin: "http://localhost:3000".parse().unwrap(),
+            data_dir: dir.path().to_path_buf(),
+            object_storage: ObjectStorageConfig::Disk {
+                directory: dir.path().join("files"),
+            },
+            ..Config::default()
+        };
+
         config.database.url = format!("sqlite://{}", db_path.display());
         config.database.migrate_on_startup = true;
         config.worker.enabled = false;
         config.plugin_cache.directory = dir.path().join("plugin-cache");
         config.default_plugins.include_shipped = false;
         config.default_plugins.directory = Some(plugins_dir);
-        config.object_storage = ObjectStorageConfig::Disk {
-            directory: dir.path().join("files"),
-        };
 
         let shutdown = CancellationToken::new();
         let app = router_with_shutdown(&config, shutdown.clone())
@@ -458,36 +466,39 @@ mod tests {
 
         write_test_default_plugin(&plugins_dir, "@canopy/plugin-workspace", "1.0.0");
 
-        let mut config = Config::default();
-        config.allow_insecure_loopback = true;
-        config.public_origin = "http://localhost:3000".parse().unwrap();
-        config.data_dir = dir.path().to_path_buf();
+        let mut config = Config {
+            allow_insecure_loopback: true,
+            public_origin: "http://localhost:3000".parse().unwrap(),
+            data_dir: dir.path().to_path_buf(),
+            object_storage: ObjectStorageConfig::Disk {
+                directory: dir.path().join("files"),
+            },
+            tenants: vec![
+                serde_json::from_value(serde_json::json!({
+                    "slug": "default",
+                    "auth": { "type": "passkey" }
+                }))
+                .unwrap(),
+                serde_json::from_value(serde_json::json!({
+                    "slug": "acme",
+                    "auth": {
+                        "type": "oidc",
+                        "issuer_url": "http://localhost:8080/realms/canopy-dev",
+                        "client_id": "canopy-web",
+                        "client_secret": "canopy-dev-client-secret"
+                    }
+                }))
+                .unwrap(),
+            ],
+            ..Config::default()
+        };
+
         config.database.url = format!("sqlite://{}", db_path.display());
         config.database.migrate_on_startup = true;
         config.worker.enabled = false;
         config.plugin_cache.directory = dir.path().join("plugin-cache");
         config.default_plugins.include_shipped = false;
         config.default_plugins.directory = Some(plugins_dir);
-        config.object_storage = ObjectStorageConfig::Disk {
-            directory: dir.path().join("files"),
-        };
-        config.tenants = vec![
-            serde_json::from_value(serde_json::json!({
-                "slug": "default",
-                "auth": { "type": "passkey" }
-            }))
-            .unwrap(),
-            serde_json::from_value(serde_json::json!({
-                "slug": "acme",
-                "auth": {
-                    "type": "oidc",
-                    "issuer_url": "http://localhost:8080/realms/canopy-dev",
-                    "client_id": "canopy-web",
-                    "client_secret": "canopy-dev-client-secret"
-                }
-            }))
-            .unwrap(),
-        ];
 
         let shutdown = CancellationToken::new();
         let app = router_with_shutdown(&config, shutdown.clone())

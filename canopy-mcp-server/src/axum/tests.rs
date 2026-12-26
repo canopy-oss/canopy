@@ -67,7 +67,7 @@ fn sample_tenant() -> Tenant {
             redirect_uri: "https://canopy.example.com/api/auth/callback".into(),
             max_age_seconds: None,
         }),
-        root_plugin_instance: Some(root_instance_id()),
+        root_plugin_instance: root_instance_id(),
     }
 }
 

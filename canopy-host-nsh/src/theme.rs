@@ -352,7 +352,10 @@ impl ThemeSettings {
             .or_insert_with(|| Value::Object(Map::new()));
 
         if let Some(obj) = theme_section.as_object_mut() {
-            obj.insert("radius".into(), Value::String(self.radius.radius_px().into()));
+            obj.insert(
+                "radius".into(),
+                Value::String(self.radius.radius_px().into()),
+            );
             obj.insert("text-control".into(), Value::String(format!("{sm}px")));
             obj.insert("text-base".into(), Value::String(format!("{base}px")));
             obj.insert(
@@ -410,7 +413,11 @@ fn preferences_path() -> Option<std::path::PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
         && !xdg.trim().is_empty()
     {
-        return Some(std::path::PathBuf::from(xdg).join("canopy").join("preferences.json"));
+        return Some(
+            std::path::PathBuf::from(xdg)
+                .join("canopy")
+                .join("preferences.json"),
+        );
     }
 
     let home = std::env::var_os("HOME")?;
@@ -420,7 +427,9 @@ fn preferences_path() -> Option<std::path::PathBuf> {
             .join("Application Support")
             .join("canopy")
     } else {
-        std::path::PathBuf::from(home).join(".config").join("canopy")
+        std::path::PathBuf::from(home)
+            .join(".config")
+            .join("canopy")
     };
 
     Some(base.join("preferences.json"))

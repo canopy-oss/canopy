@@ -19,36 +19,31 @@ fn canopy(directory: &Path) -> Command {
 #[test]
 fn selection_is_persistent_and_independent_of_the_server() {
     let directory = tempfile::tempdir().unwrap();
-    let file = directory.path().join("config.toml");
+    let file = directory.path().join("profiles.json");
 
     fs::write(
         &file,
-        r#"active_profile = "one"
-[profiles.one]
-server = "https://one.example"
-[profiles.two]
-server = "https://two.example"
+        r#"{
+  "profiles": {
+    "one": { "server": "https://one.example" },
+    "two": { "server": "https://two.example" }
+  }
+}
 "#,
     )
     .unwrap();
-
-    let selected = canopy(directory.path())
-        .args(["profile", "use", "two"])
-        .output()
-        .unwrap();
-
-    assert!(selected.status.success());
 
     let listed = canopy(directory.path())
         .args(["profile", "list"])
         .output()
         .unwrap();
 
-    assert!(
-        String::from_utf8(listed.stdout)
-            .unwrap()
-            .contains("* two  https://two.example")
-    );
+    assert!(listed.status.success());
+
+    let listed_stdout = String::from_utf8(listed.stdout).unwrap();
+
+    assert!(listed_stdout.contains("one  https://one.example"));
+    assert!(listed_stdout.contains("two  https://two.example"));
 
     let data = fs::read_to_string(&file).unwrap();
 

@@ -36,8 +36,13 @@ pub struct Cli {
     #[arg(long, global = true, env = "CANOPY_CLI_SERVER")]
     pub server: Option<ServerOrigin>,
     /// Optional bearer token override.
-    #[arg(long, global = true, env = "CANOPY_CLI_ACCESS_TOKEN")]
-    pub token: Option<AccessToken>,
+    #[arg(
+        long,
+        global = true,
+        env = "CANOPY_CLI_ACCESS_TOKEN",
+        hide_env_values = true
+    )]
+    pub token: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -489,6 +494,8 @@ pub enum CliError {
     Profiles(#[from] ProfileStoreError),
     #[error(transparent)]
     Login(#[from] LoginError),
+    #[error("invalid CANOPY_CLI_ACCESS_TOKEN / --token: {0}")]
+    InvalidToken(#[from] canopy_client::services::auth::InvalidAccessToken),
     #[error(transparent)]
     Resolve(#[from] CliClientError),
     #[error(transparent)]
@@ -519,7 +526,8 @@ pub async fn run(
     build_service: &PluginBuildService,
     add_service: &PluginAddService,
 ) -> Result<(), CliError> {
-    let connect = || ctx.connect(cli.profile.as_ref(), cli.server.clone(), cli.token.clone());
+    let token = cli.token.map(AccessToken::try_from).transpose()?;
+    let connect = || ctx.connect(cli.profile.as_ref(), cli.server.clone(), token.clone());
 
     match cli.command {
         Command::Profile {

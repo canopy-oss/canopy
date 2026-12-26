@@ -301,8 +301,8 @@ impl AcpClient for AcpSdkClient {
             .connect_with(peer, async move |cx: ConnectionTo<Agent>| {
                 initialize(&cx).await?;
 
-                let load = LoadSessionRequest::new(session_id.clone(), cwd)
-                    .mcp_servers(mcp_servers);
+                let load =
+                    LoadSessionRequest::new(session_id.clone(), cwd).mcp_servers(mcp_servers);
 
                 cx.send_request(load).block_task().await?;
 

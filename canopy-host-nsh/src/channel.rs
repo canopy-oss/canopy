@@ -81,6 +81,7 @@ pub fn build_plugin_bundle(source: String) -> anyhow::Result<Bundle> {
 }
 
 /// Mounts Canopy host params, RPC routing, user directory, nested surface mounting, and live event forwarding onto an NSH [`HostChannel`].
+#[allow(clippy::too_many_arguments)]
 pub fn configure_host_channel(
     channel: &HostChannel,
     meta: &MountedPluginMeta,

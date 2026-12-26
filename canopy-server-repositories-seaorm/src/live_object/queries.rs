@@ -399,11 +399,8 @@ pub(crate) async fn append_update(
             obj::Column::ByteSize,
             Expr::col(obj::Column::ByteSize).add(added_bytes),
         )
-        .col_expr(obj::Column::UpdatedAt, Expr::val(now).into())
-        .col_expr(
-            obj::Column::UpdatedBy,
-            Expr::val(Uuid::from(author_id)).into(),
-        )
+        .col_expr(obj::Column::UpdatedAt, Expr::val(now))
+        .col_expr(obj::Column::UpdatedBy, Expr::val(Uuid::from(author_id)))
         .filter(obj::Column::TenantId.eq(Uuid::from(tenant_id)))
         .filter(obj::Column::Id.eq(Uuid::from(id)))
         .exec_with_returning(db)
@@ -450,7 +447,7 @@ pub(crate) async fn compact(
     let now = Utc::now();
 
     let claimed = obj::Entity::update_many()
-        .col_expr(obj::Column::SnapshotSeq, Expr::val(target).into())
+        .col_expr(obj::Column::SnapshotSeq, Expr::val(target))
         .filter(obj::Column::TenantId.eq(Uuid::from(tenant_id)))
         .filter(obj::Column::Id.eq(Uuid::from(id)))
         .filter(obj::Column::SnapshotSeq.lt(target))
@@ -523,7 +520,7 @@ pub(crate) async fn compact(
     let total_bytes = snapshot_len.saturating_add(remaining_bytes);
 
     obj::Entity::update_many()
-        .col_expr(obj::Column::ByteSize, Expr::val(total_bytes).into())
+        .col_expr(obj::Column::ByteSize, Expr::val(total_bytes))
         .filter(obj::Column::TenantId.eq(Uuid::from(tenant_id)))
         .filter(obj::Column::Id.eq(Uuid::from(id)))
         .exec(db)
