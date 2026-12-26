@@ -6,7 +6,7 @@ use std::{
 
 use canopy_server_repositories::{
     pending_login::{MockPendingLoginRepository, PendingLoginRepositoryError},
-    tenant::{MockTenantRepository, Tenant, TenantRepositoryError},
+    tenant::{MockTenantRepository, Tenant, TenantId, TenantRepositoryError},
     users::MockUserRepository,
 };
 use mockall::predicate::eq;
@@ -30,7 +30,7 @@ fn config() -> TenantOidcConfig {
         issuer_url: "https://idp.example/tenant".into(),
         client_id: "canopy-client".into(),
         client_secret: "client-secret".into(),
-        redirect_uri: "https://app.example/auth/tenant/callback".into(),
+        redirect_uri: "https://app.example/t/acme/api/auth/callback".into(),
         max_age_seconds: None,
     }
 }
@@ -114,6 +114,7 @@ fn service_with_mocks(
         Arc::new(MockSessionIssuer::new()),
         Arc::new(MockObjectStorage::new()),
         Arc::new(provider_cache),
+        Arc::new(crate::authn::MockPasskeyLoginStarter::new()),
         AuthenticationServiceConfig::default(),
     )
 }
@@ -238,10 +239,7 @@ async fn login_persists_bound_transactions_and_uses_cache_across_calls() {
 
             assert_eq!(query["response_type"], "code");
             assert_eq!(query["client_id"], config.client_id);
-            assert_eq!(
-                query["redirect_uri"],
-                format!("{}?tenant_id={}", config.redirect_uri, tenant_id())
-            );
+            assert_eq!(query["redirect_uri"], config.redirect_uri);
             assert_eq!(query["scope"], "openid email profile");
             assert_eq!(query["state"], transaction.state);
             assert_eq!(login.state.secret(), &transaction.state);
@@ -411,6 +409,10 @@ async fn invalid_configuration_fails_before_discovery_or_writes() {
         (
             "redirect_uri",
             "https://app.example/callback?tenant_id=00000000-0000-0000-0000-000000000099",
+        ),
+        (
+            "redirect_uri",
+            "https://app.example/t/other/api/auth/callback",
         ),
     ] {
         let mut config = serde_json::to_value(config()).unwrap();
@@ -648,5 +650,56 @@ fn configuration_hash_binds_every_selected_setting() {
         let changed = serde_json::from_value(changed).unwrap();
 
         assert_ne!(original, config_hash(&changed).unwrap(), "{field}");
+    }
+}
+
+#[test]
+fn tenant_redirect_uri_scopes_default_callback_path_and_validates_tenant_slug() {
+    let slug: TenantSlug = "acme".parse().unwrap();
+
+    let scoped = tenant_redirect_uri(
+        RedirectUrl::new("https://app.example/api/auth/callback".into()).unwrap(),
+        &slug,
+    )
+    .unwrap();
+
+    assert_eq!(
+        scoped.as_str(),
+        "https://app.example/t/acme/api/auth/callback"
+    );
+
+    let explicit = tenant_redirect_uri(
+        RedirectUrl::new("https://app.example/t/acme/api/auth/callback".into()).unwrap(),
+        &slug,
+    )
+    .unwrap();
+
+    assert_eq!(
+        explicit.as_str(),
+        "https://app.example/t/acme/api/auth/callback"
+    );
+
+    let custom = tenant_redirect_uri(
+        RedirectUrl::new("https://app.example/auth/custom/callback".into()).unwrap(),
+        &slug,
+    )
+    .unwrap();
+
+    assert_eq!(custom.as_str(), "https://app.example/auth/custom/callback");
+
+    for invalid in [
+        "https://app.example/t/beta/api/auth/callback",
+        "https://app.example/t/ACME/api/auth/callback",
+        "https://app.example/api/auth/callback?tenant_id=1",
+    ] {
+        let result = tenant_redirect_uri(RedirectUrl::new(invalid.into()).unwrap(), &slug);
+
+        assert!(
+            matches!(
+                result,
+                Err(AuthenticationServiceError::InvalidOidcConfiguration)
+            ),
+            "{invalid}"
+        );
     }
 }

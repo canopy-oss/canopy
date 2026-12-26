@@ -25,6 +25,7 @@ pub struct TenantOidcConfig {
 pub enum AuthConfig {
     Disabled,
     Oidc(TenantOidcConfig),
+    Passkey,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +163,8 @@ pub trait TenantRepository: Send + Sync {
 
     async fn get_by_slug(&self, slug: &TenantSlug)
     -> Result<Option<Tenant>, TenantRepositoryError>;
+
+    async fn list(&self) -> Result<Vec<Tenant>, TenantRepositoryError>;
 
     async fn update_auth_config(
         &self,

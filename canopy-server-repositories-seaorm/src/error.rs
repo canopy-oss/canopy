@@ -1,8 +1,8 @@
 use canopy_server_repositories::{
     acp_session::AcpSessionRepositoryError, idempotency::IdempotencyRepositoryError,
-    live_object::LiveObjectRepositoryError, plugin::PluginRepositoryError,
-    task::TaskRepositoryError, tenant::TenantRepositoryError, users::UserRepositoryError,
-    webhook::WebhookRepositoryError,
+    live_object::LiveObjectRepositoryError, passkey::PasskeyRepositoryError,
+    plugin::PluginRepositoryError, task::TaskRepositoryError, tenant::TenantRepositoryError,
+    users::UserRepositoryError, webhook::WebhookRepositoryError,
 };
 use sea_orm::{DbErr, RuntimeErr, sqlx::error::DatabaseError};
 
@@ -166,4 +166,22 @@ pub(crate) fn live_object_error(error: DbErr) -> LiveObjectRepositoryError {
     }
 
     LiveObjectRepositoryError::EngineError(error.into())
+}
+
+pub(crate) fn passkey_error(error: DbErr) -> PasskeyRepositoryError {
+    if let Some(e) = database_error(&error) {
+        if unique(
+            e,
+            "user_passkeys_tenant_credential_id",
+            "user_passkeys.tenant_id, user_passkeys.credential_id",
+        ) {
+            return PasskeyRepositoryError::DuplicateCredential;
+        }
+
+        if e.is_foreign_key_violation() {
+            return PasskeyRepositoryError::NotFound;
+        }
+    }
+
+    PasskeyRepositoryError::EngineError(error.into())
 }

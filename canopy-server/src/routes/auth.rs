@@ -6,16 +6,16 @@ use axum::{
     routing::get,
 };
 use axum_extra::extract::{WithRejection, cookie::CookieJar};
-use canopy_services::authn::{
-    AuthenticationService, CallbackOutcome,
-    oauth::{CanopyOAuthSubject, OAuthConsentService},
-};
+use canopy_services::authn::{AuthenticationService, CallbackOutcome, oauth::OAuthConsentService};
 use std::sync::Arc;
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use self::cookies::AuthCookies;
-use self::http::{CallbackHttpRequest, CallbackHttpResponse, CallbackQuery, LoginHttpResponse};
+use self::http::{
+    CallbackHttpRequest, CallbackHttpResponse, CallbackQuery, LoginHttpResponse,
+    complete_oauth_login_outcome,
+};
 use super::{
     ApiError, ErrorResponse,
     extractors::origin::{RequestOrigins, VerifiedOrigin},
@@ -140,14 +140,18 @@ fn clear_session(policy: AuthCookies, tenant_slug: &str) -> impl IntoResponse + 
 async fn oidc_callback(
     Extension(auth): Extension<Arc<AuthenticationService>>,
     Extension(oauth): Extension<Arc<OAuthConsentService>>,
+    scoped: Option<Extension<super::extractors::session::ScopedTenantSlug>>,
     Query(query): Query<CallbackQuery>,
     cookies: CookieJar,
     Extension(policy): Extension<AuthCookies>,
 ) -> Result<Response, ApiError> {
-    let request = CallbackHttpRequest::try_from((query, &cookies, policy))?;
+    let Extension(scoped) =
+        scoped.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Tenant was not found"))?;
+
+    let request = CallbackHttpRequest::try_from((scoped.0, query, &cookies, policy))?;
 
     match auth
-        .callback_tenant(request.tenant_id, request.callback)
+        .callback_tenant(&request.tenant_slug, request.callback)
         .await?
     {
         CallbackOutcome::WebSession(session) => {
@@ -156,32 +160,10 @@ async fn oidc_callback(
             Ok(response.0)
         }
         CallbackOutcome::OAuthLogin(oauth_login) => {
-            let cookie_name = policy.oauth_name(&oauth_login.oauth_transaction_id.to_string());
+            let completion =
+                complete_oauth_login_outcome(oauth_login, &oauth, &cookies, policy).await?;
 
-            let browser_binding = cookies
-                .get(&cookie_name)
-                .map(|cookie| cookie.value())
-                .ok_or_else(|| {
-                    ApiError::new(
-                        StatusCode::BAD_REQUEST,
-                        "Missing authorization session cookie",
-                    )
-                })?;
-
-            let subject = CanopyOAuthSubject::new(oauth_login.tenant_id, oauth_login.user_id);
-
-            let completion = oauth
-                .complete_oauth_login(oauth_login.oauth_transaction_id, browser_binding, subject)
-                .await?;
-
-            let response = CallbackHttpResponse::oauth_completion(
-                &oauth_login.state,
-                oauth_login.oauth_transaction_id,
-                completion,
-                policy,
-            )?;
-
-            Ok(response.0)
+            Ok(CallbackHttpResponse::from_oauth_completion(completion).0)
         }
     }
 }

@@ -64,15 +64,6 @@ fn invalid_cookie_headers_fail_with_a_safe_internal_error() {
 }
 
 #[test]
-fn invalid_tenant_ids_convert_to_bad_request() {
-    let error = uuid::Uuid::parse_str("invalid-tenant-id").unwrap_err();
-    let error = ApiError::from(error);
-
-    assert_eq!(error.status, StatusCode::BAD_REQUEST);
-    assert_eq!(error.message, "Invalid tenant ID");
-}
-
-#[test]
 fn service_errors_convert_to_http_statuses_and_safe_public_messages() {
     for (error, status, message) in [
         (
@@ -191,10 +182,9 @@ fn service_errors_convert_to_http_statuses_and_safe_public_messages() {
 }
 
 #[test]
-fn callback_input_uses_the_tenant_query_and_only_the_cookie_for_its_state() {
+fn callback_input_uses_the_scoped_tenant_slug_and_only_the_cookie_for_its_state() {
     let state = "S".repeat(43);
     let query = CallbackQuery {
-        tenant_id: uuid::Uuid::from_u128(1).to_string(),
         state: state.clone(),
         code: Some("code".into()),
         iss: Some("https://idp.example".into()),
@@ -209,12 +199,11 @@ fn callback_input_uses_the_tenant_query_and_only_the_cookie_for_its_state() {
             format!("__Host-canopy_login_{}", "X".repeat(43)),
             "wrong-cookie",
         ));
-    let input = CallbackHttpRequest::try_from((query, &cookies, AuthCookies::Secure)).unwrap();
+    let input =
+        CallbackHttpRequest::try_from(("acme".into(), query, &cookies, AuthCookies::Secure))
+            .unwrap();
 
-    assert_eq!(
-        input.tenant_id.to_string(),
-        uuid::Uuid::from_u128(1).to_string()
-    );
+    assert_eq!(input.tenant_slug, "acme");
     assert_eq!(input.callback.state, state);
     assert_eq!(input.callback.browser_binding, Some("B".repeat(43)));
     assert_eq!(
@@ -303,7 +292,6 @@ fn loopback_login_cookie_survives_the_callback_and_uses_matching_session_policy(
     assert_eq!(cookie.domain(), None);
 
     let query = CallbackQuery {
-        tenant_id: uuid::Uuid::from_u128(1).to_string(),
         state: state.clone(),
         code: Some("code".into()),
         iss: Some("https://idp.example".into()),
@@ -311,7 +299,7 @@ fn loopback_login_cookie_survives_the_callback_and_uses_matching_session_policy(
     };
 
     let cookies = CookieJar::new().add(cookie);
-    let input = CallbackHttpRequest::try_from((query, &cookies, policy)).unwrap();
+    let input = CallbackHttpRequest::try_from(("acme".into(), query, &cookies, policy)).unwrap();
 
     assert_eq!(input.callback.browser_binding, Some(binding));
 

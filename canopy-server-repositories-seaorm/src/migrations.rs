@@ -15,6 +15,7 @@ mod m20261224_000014_installed_plugins;
 mod m20261224_000015_plugin_blobs;
 mod m20261224_000016_drop_plugin_instance_version;
 mod m20261224_000017_default_plugins;
+mod m20261224_000018_passkeys;
 
 use anyhow::{Result, ensure};
 use sea_orm::DatabaseConnection;
@@ -42,6 +43,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261224_000015_plugin_blobs::Migration),
             Box::new(m20261224_000016_drop_plugin_instance_version::Migration),
             Box::new(m20261224_000017_default_plugins::Migration),
+            Box::new(m20261224_000018_passkeys::Migration),
         ]
     }
 }

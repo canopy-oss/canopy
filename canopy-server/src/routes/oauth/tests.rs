@@ -273,6 +273,7 @@ async fn build_harness() -> TestHarness {
         sessions.clone(),
         Arc::new(canopy_services::object_storage::MockObjectStorage::new()),
         Arc::new(provider_cache),
+        Arc::new(canopy_services::authn::MockPasskeyLoginStarter::new()),
         AuthenticationServiceConfig::default(),
     ));
 

@@ -720,3 +720,10 @@ async fn installed_plugins_contract() {
 
     common::suite::installed_plugins_contract(&db).await;
 }
+
+#[tokio::test]
+async fn passkeys_contract() {
+    let db = sqlite_db().await;
+
+    common::suite::passkeys_contract(&db).await;
+}

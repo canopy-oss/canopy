@@ -8,6 +8,17 @@ use canopy_server_repositories::{
 
 use crate::{rpc::PluginDescription, tenant::TenantInfo};
 
+mod server;
+
+pub use server::{
+    BootstrapOwnerIdentity, BootstrapTenantStrategy, DefaultPluginSyncer, PasskeyBootstrapper,
+    ServerBootstrapError, ServerBootstrapReport, ServerBootstrapRequest, ServerBootstrapService,
+    TenantBootstrapper,
+};
+
+#[cfg(any(test, feature = "mock"))]
+pub use server::{MockDefaultPluginSyncer, MockPasskeyBootstrapper, MockTenantBootstrapper};
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ClientBootstrap {
     pub tenant_info: TenantInfo,

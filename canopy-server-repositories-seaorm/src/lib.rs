@@ -9,6 +9,7 @@ mod live_object;
 mod migrations;
 #[cfg(feature = "oauth-as")]
 mod oauth;
+mod passkey;
 mod pending_login;
 mod pending_oauth_authorization;
 mod plugin;
@@ -25,6 +26,7 @@ pub use live_object::SeaOrmLiveObjectRepository;
 pub use migrations::{migrate, validate};
 #[cfg(feature = "oauth-as")]
 pub use oauth::SeaOrmOAuthRepository;
+pub use passkey::SeaOrmPasskeyRepository;
 pub use pending_login::SeaOrmPendingLoginRepository;
 pub use pending_oauth_authorization::SeaOrmPendingOAuthAuthorizationRepository;
 pub use plugin::SeaOrmPluginRepository;

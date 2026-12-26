@@ -90,6 +90,7 @@ fn service(transactions: Vec<MockUserRepositoryTransaction>) -> AuthenticationSe
         Arc::new(MockSessionIssuer::new()),
         Arc::new(crate::object_storage::MockObjectStorage::new()),
         Arc::new(MockOidcProviderCache::new()),
+        Arc::new(MockPasskeyLoginStarter::new()),
         AuthenticationServiceConfig::default(),
     )
 }
@@ -709,6 +710,7 @@ async fn begin_failure_is_returned_without_attempting_operations() {
         Arc::new(MockSessionIssuer::new()),
         Arc::new(crate::object_storage::MockObjectStorage::new()),
         Arc::new(MockOidcProviderCache::new()),
+        Arc::new(MockPasskeyLoginStarter::new()),
         AuthenticationServiceConfig::default(),
     );
 

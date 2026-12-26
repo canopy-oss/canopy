@@ -40,6 +40,7 @@ sha2 = "0.10"
 tar = "0.4"
 tempfile = "3"
 tokio-util = { version = "0.7", features = ["io"] }
+webauthn-rs = "0.6"
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

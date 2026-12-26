@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Register Passkey · Canopy</title>
+<style>{{STYLE}}</style>
+</head>
+<body>
+<main class="card">
+{{BRAND_MARK}}
+<h1>Register a passkey</h1>
+<p>{{SUBTITLE}}</p>
+<button id="register-btn" type="button">Register Passkey</button>
+<div id="status" class="status"></div>
+</main>
+<script nonce="{{NONCE}}">
+{{WEBAUTHN_HELPERS}}
+const setupToken = {{TOKEN_JSON}};
+const btn = document.getElementById('register-btn');
+const statusEl = document.getElementById('status');
+
+async function registerPasskey() {
+  btn.disabled = true;
+  statusEl.className = 'status';
+  statusEl.textContent = 'Waiting for your device passkey prompt…';
+  try {
+    const startRes = await fetch('/api/auth/passkey/register/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: setupToken }),
+    });
+    if (!startRes.ok) {
+      const err = await startRes.json().catch(() => ({}));
+      throw new Error(err.message || 'Failed to start passkey registration');
+    }
+    const { challenge_id, options } = await startRes.json();
+    const pk = options.publicKey;
+    pk.challenge = b64urlToBytes(pk.challenge);
+    pk.user.id = b64urlToBytes(pk.user.id);
+    if (Array.isArray(pk.excludeCredentials)) {
+      pk.excludeCredentials = pk.excludeCredentials.map((c) => ({ ...c, id: b64urlToBytes(c.id) }));
+    }
+    const cred = await navigator.credentials.create({ publicKey: pk });
+    if (!cred) throw new Error('Passkey creation was cancelled');
+    const payload = {
+      id: cred.id,
+      rawId: bytesToB64url(cred.rawId),
+      type: cred.type,
+      response: {
+        attestationObject: bytesToB64url(cred.response.attestationObject),
+        clientDataJSON: bytesToB64url(cred.response.clientDataJSON),
+      },
+    };
+    const finishRes = await fetch('/api/auth/passkey/register/finish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challenge_id, credential: payload }),
+    });
+    if (!finishRes.ok) {
+      const err = await finishRes.json().catch(() => ({}));
+      throw new Error(err.message || 'Failed to verify passkey');
+    }
+    const { redirect_url } = await finishRes.json();
+    statusEl.textContent = 'Passkey registered! Redirecting…';
+    window.location.assign(redirect_url);
+  } catch (err) {
+    statusEl.className = 'status error';
+    statusEl.textContent = err && err.message ? err.message : String(err);
+    btn.disabled = false;
+  }
+}
+
+btn.addEventListener('click', registerPasskey);
+</script>
+</body>
+</html>

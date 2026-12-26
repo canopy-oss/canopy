@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
 };
@@ -12,6 +12,7 @@ use canopy_services::{
     events::EventServiceConfig,
     live::LiveObjectServiceConfig,
     object_storage::ObjectStorageConfig,
+    plugins::{DEFAULT_MAX_CACHE_BYTES, PluginStorageConfig},
     rpc::PluginServiceConfig,
     tasks::WorkerSweeps,
     user::UserProfileStorageConfig,
@@ -19,9 +20,11 @@ use canopy_services::{
 use canopy_task_worker::TaskWorkerConfig;
 use serde::{Deserialize, Serialize};
 
-mod registry;
+mod plugins;
+mod tenant;
 
-pub use registry::Registry;
+pub use plugins::DefaultPluginsConfig;
+pub use tenant::StaticTenantConfig;
 
 const SERVER_DATA_SUBDIR: &str = "canopy/server";
 const CONFIG_FILE_NAME: &str = "canopy.toml";
@@ -32,7 +35,6 @@ const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOS
 const DEFAULT_PUBLIC_ORIGIN: PublicOrigin = PublicOrigin::new_unchecked("https://localhost:3000");
 const DEFAULT_DATABASE_URL: &str = "sqlite://canopy.db";
 const DEFAULT_PLUGIN_CACHE_DIR: &str = "plugin-cache";
-const DEFAULT_REGISTRY: Registry = Registry::new_unchecked("ghcr.io", false);
 
 /// Top-level Canopy server configuration loaded from defaults, `canopy.toml`, and `CANOPY_SERVER_*` env vars.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,9 +46,10 @@ pub struct Config {
     pub oidc_provider_cache: MokaOidcProviderCacheConfig,
     pub session: SessionConfig,
     pub database: Database,
-    pub registries: Vec<Registry>,
     pub plugin_cache: Cache,
     pub object_storage: ObjectStorageConfig,
+    pub plugin_storage: PluginStorageConfig,
+    pub default_plugins: DefaultPluginsConfig,
     pub user_profile_storage: UserProfileStorageConfig,
     pub rpc: PluginServiceConfig,
     pub plugin_executor: QuickJsExecutorConfig,
@@ -55,6 +58,11 @@ pub struct Config {
     pub live: LiveObjectServiceConfig,
     pub event_bus: EventBusConfig,
     pub worker: Worker,
+    pub tenants: Vec<StaticTenantConfig>,
+    #[serde(skip)]
+    pub data_dir: PathBuf,
+    #[serde(skip)]
+    pub zeroconf_local: bool,
 }
 
 impl Default for Config {
@@ -66,9 +74,10 @@ impl Default for Config {
             oidc_provider_cache: MokaOidcProviderCacheConfig::default(),
             session: SessionConfig::default(),
             database: Database::default(),
-            registries: vec![DEFAULT_REGISTRY],
             plugin_cache: Cache::default(),
             object_storage: ObjectStorageConfig::default(),
+            plugin_storage: PluginStorageConfig::default(),
+            default_plugins: DefaultPluginsConfig::default(),
             user_profile_storage: UserProfileStorageConfig::default(),
             rpc: PluginServiceConfig::default(),
             plugin_executor: QuickJsExecutorConfig::default(),
@@ -77,6 +86,9 @@ impl Default for Config {
             live: LiveObjectServiceConfig::default(),
             event_bus: EventBusConfig::default(),
             worker: Worker::default(),
+            tenants: Vec::new(),
+            data_dir: PathBuf::new(),
+            zeroconf_local: false,
         }
     }
 }
@@ -100,17 +112,19 @@ impl Default for Database {
     }
 }
 
-/// Disk-backed plugin cache settings.
+/// Bounded disk-backed plugin cache settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Cache {
     pub directory: PathBuf,
+    pub max_bytes: u64,
 }
 
 impl Default for Cache {
     fn default() -> Self {
         Self {
             directory: PathBuf::from(DEFAULT_PLUGIN_CACHE_DIR),
+            max_bytes: DEFAULT_MAX_CACHE_BYTES,
         }
     }
 }
@@ -180,17 +194,33 @@ impl Config {
                 config::Environment::with_prefix(ENV_PREFIX)
                     .prefix_separator("_")
                     .separator("__")
-                    .list_separator(",")
-                    .with_list_parse_key("registries")
                     .try_parsing(true)
                     .source(Some(filtered_env)),
             )
             .build()
             .with_context(|| format!("load configuration from {}", config_path.display()))?;
 
+        let config_file_exists = config_path.is_file();
+        let explicit_public_origin = env.contains_key("CANOPY_SERVER_PUBLIC_ORIGIN");
+        let explicit_insecure_loopback = env.contains_key("CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK");
+
         let mut config: Self = loaded
             .try_deserialize()
             .with_context(|| format!("parse configuration from {}", config_path.display()))?;
+
+        if !config_file_exists
+            && config.tenants.is_empty()
+            && config.listen.ip().is_loopback()
+            && !explicit_public_origin
+            && !explicit_insecure_loopback
+        {
+            let local_origin = format!("http://localhost:{}", config.listen.port());
+
+            config.public_origin = PublicOrigin::parse(&local_origin)
+                .context("build default loopback public_origin")?;
+            config.allow_insecure_loopback = true;
+            config.zeroconf_local = true;
+        }
 
         config.resolve_and_validate(&data_dir)?;
 
@@ -214,16 +244,6 @@ impl Config {
             self.session.lifetime_seconds > 0,
             "session.lifetime_seconds must be positive"
         );
-        ensure!(
-            !self.registries.is_empty(),
-            "at least one plugin registry is required"
-        );
-
-        let mut hosts = BTreeSet::new();
-
-        for registry in &self.registries {
-            ensure!(hosts.insert(registry.host()), "duplicate registry host");
-        }
 
         ensure!(
             self.database.url.starts_with("sqlite:")
@@ -241,21 +261,30 @@ impl Config {
             self.database.url = format!("sqlite://{}", resolved.display());
         }
 
+        ensure!(
+            self.plugin_cache.max_bytes > 0,
+            "plugin_cache.max_bytes must be positive"
+        );
+
         if self.plugin_cache.directory.is_relative() {
             self.plugin_cache.directory = data_dir.join(&self.plugin_cache.directory);
         }
 
+        self.data_dir = data_dir.to_path_buf();
         self.object_storage.resolve_relative_to(data_dir);
+        self.default_plugins.resolve_relative_to(data_dir);
+
+        let mut seen_slugs = HashSet::new();
+
+        for tenant in &self.tenants {
+            ensure!(
+                seen_slugs.insert(&tenant.slug),
+                "duplicate static tenant slug `{}`",
+                tenant.slug,
+            );
+        }
 
         Ok(())
-    }
-
-    pub fn http_hosts(&self) -> Vec<String> {
-        self.registries
-            .iter()
-            .filter(|registry| registry.plain_http())
-            .map(|registry| registry.host().to_owned())
-            .collect()
     }
 }
 
@@ -293,9 +322,9 @@ mod tests {
 
         assert!(!data_dir.path().join(CONFIG_FILE_NAME).exists());
         assert_eq!(config.listen, DEFAULT_LISTEN);
-        assert!(!config.allow_insecure_loopback);
-        assert_eq!(config.public_origin.as_str(), "https://localhost:3000");
-        assert_eq!(config.registries, [Registry::parse("ghcr.io").unwrap()]);
+        assert!(config.allow_insecure_loopback);
+        assert!(config.zeroconf_local);
+        assert_eq!(config.public_origin.as_str(), "http://localhost:3000");
         assert_eq!(
             config.database.url,
             format!("sqlite://{}", data_dir.path().join("canopy.db").display())
@@ -304,6 +333,7 @@ mod tests {
             config.plugin_cache.directory,
             data_dir.path().join("plugin-cache")
         );
+        assert_eq!(config.plugin_cache.max_bytes, DEFAULT_MAX_CACHE_BYTES);
         assert_eq!(
             config.object_storage,
             ObjectStorageConfig::Disk {
@@ -374,7 +404,6 @@ channel_capacity = 1024
             &[
                 ("CANOPY_SERVER_LISTEN", "127.0.0.1:4100"),
                 ("CANOPY_SERVER_DATABASE__URL", "postgres://db.local/canopy"),
-                ("CANOPY_SERVER_REGISTRIES", "http://127.0.0.1:5000,ghcr.io"),
                 ("CANOPY_SERVER_AGENTS__ALLOW_STDIO", "true"),
                 ("CANOPY_CLI_SERVER", "http://ignored.example"),
             ],
@@ -387,7 +416,6 @@ channel_capacity = 1024
         );
         assert_eq!(config.public_origin.as_str(), "https://canopy.example");
         assert_eq!(config.database.url, "postgres://db.local/canopy");
-        assert_eq!(config.http_hosts(), ["127.0.0.1:5000"]);
         assert!(config.agents.allow_stdio);
         assert_eq!(config.oidc_provider_cache.ttl, Duration::from_secs(600));
         assert_eq!(config.oidc_provider_cache.max_capacity.get(), 2048);
@@ -497,15 +525,129 @@ channel_capacity = 1024
     }
 
     #[test]
-    fn validates_registries_and_database_url() {
+    fn validates_database_url_and_session_lifetime() {
         let data_dir = tempfile::tempdir().unwrap();
         let config_path = data_dir.path().join(CONFIG_FILE_NAME);
 
         for invalid in [
-            "registries = []\n",
-            "registries = ['ghcr.io', 'https://ghcr.io']\n",
             "[database]\nurl = 'mysql://localhost/canopy'\n",
             "[session]\nlifetime_seconds = 0\n",
+            "[plugin_cache]\nmax_bytes = 0\n",
+        ] {
+            std::fs::write(&config_path, invalid).unwrap();
+
+            assert!(load_with(data_dir.path(), &[]).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn loads_and_validates_static_tenants() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let config_path = data_dir.path().join(CONFIG_FILE_NAME);
+
+        std::fs::write(
+            &config_path,
+            r#"
+[[tenants]]
+slug = "ACME"
+
+[tenants.auth]
+type = "oidc"
+issuer_url = "http://localhost:8080/realms/canopy-dev"
+client_id = "canopy-web"
+client_secret = "secret"
+redirect_uri = "http://localhost:3000/t/acme/api/auth/callback"
+
+[[tenants]]
+slug = "sandbox"
+
+[tenants.auth]
+type = "disabled"
+"#,
+        )
+        .unwrap();
+
+        let config = load_with(data_dir.path(), &[]).unwrap();
+
+        assert_eq!(config.tenants.len(), 2);
+        assert_eq!(config.tenants[0].slug.as_ref(), "acme");
+        assert_eq!(config.tenants[1].slug.as_ref(), "sandbox");
+        assert_eq!(
+            config.tenants[1].auth,
+            tenant::StaticTenantAuthConfig::Disabled
+        );
+
+        std::fs::write(
+            &config_path,
+            r#"
+[[tenants]]
+slug = "personal"
+
+[tenants.auth]
+type = "passkey"
+"#,
+        )
+        .unwrap();
+
+        let passkey_config = load_with(data_dir.path(), &[]).unwrap();
+
+        assert!(!passkey_config.zeroconf_local);
+        assert_eq!(
+            passkey_config.tenants[0].auth,
+            tenant::StaticTenantAuthConfig::Passkey
+        );
+
+        let non_loopback_without_config = tempfile::tempdir().unwrap();
+
+        let non_loopback = load_with(
+            non_loopback_without_config.path(),
+            &[("CANOPY_SERVER_LISTEN", "0.0.0.0:3000")],
+        )
+        .unwrap();
+
+        assert!(!non_loopback.zeroconf_local);
+        assert!(!non_loopback.allow_insecure_loopback);
+        assert_eq!(
+            non_loopback.public_origin.as_str(),
+            "https://localhost:3000"
+        );
+
+        for invalid in [
+            r#"
+[[tenants]]
+slug = "acme"
+
+[tenants.auth]
+type = "disabled"
+
+[[tenants]]
+slug = "ACME"
+
+[tenants.auth]
+type = "disabled"
+"#,
+            r#"
+[[tenants]]
+slug = "acme"
+
+[tenants.auth]
+type = "oidc"
+issuer_url = "ftp://idp.example"
+client_id = "canopy-web"
+client_secret = "secret"
+redirect_uri = "https://canopy.example/t/acme/api/auth/callback"
+"#,
+            r#"
+[[tenants]]
+slug = "acme"
+
+[tenants.auth]
+type = "oidc"
+issuer_url = "https://idp.example"
+client_id = ""
+client_secret = "secret"
+redirect_uri = "https://canopy.example/t/acme/api/auth/callback"
+"#,
         ] {
             std::fs::write(&config_path, invalid).unwrap();
 

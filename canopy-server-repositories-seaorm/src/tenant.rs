@@ -185,6 +185,19 @@ impl TenantRepository for SeaOrmTenantRepository {
         .await
     }
 
+    async fn list(&self) -> Result<Vec<Tenant>, Error> {
+        let rows = Entity::find()
+            .order_by_asc(Column::Slug)
+            .find_also_related(root::Entity)
+            .all(&self.db)
+            .await
+            .map_err(tenant_error)?;
+
+        rows.into_iter()
+            .map(|(model, root)| hydrate_tenant(model, root))
+            .collect()
+    }
+
     async fn update_auth_config(&self, id: TenantId, auth: AuthConfig) -> Result<Tenant, Error> {
         let model = ActiveModel {
             id: Set(id.into()),

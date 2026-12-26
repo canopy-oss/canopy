@@ -3,7 +3,7 @@ use std::time::Duration;
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use canopy_server_repositories::{
     pending_login::PendingLogin,
-    tenant::{AuthConfig, TenantId, TenantOidcConfig},
+    tenant::{AuthConfig, Tenant, TenantId, TenantOidcConfig, TenantSlug},
     users::{HumanDetails, OIDCInfo, UserId},
 };
 use chrono::{DateTime, Utc};
@@ -70,24 +70,27 @@ pub enum CallbackOutcome {
 impl AuthenticationService {
     pub async fn callback_tenant(
         &self,
-        tenant_id: TenantId,
+        tenant_slug: &str,
         callback: LoginCallback,
     ) -> Result<CallbackOutcome, AuthenticationServiceError> {
         let http_client = login::http_client(self.config.allow_insecure_loopback)?;
 
-        self.callback_tenant_with_http_client(tenant_id, callback, &http_client)
+        self.callback_tenant_with_http_client(tenant_slug, callback, &http_client)
             .await
     }
 
     async fn callback_tenant_with_http_client<C>(
         &self,
-        tenant_id: TenantId,
+        tenant_slug: &str,
         callback: LoginCallback,
         http_client: &C,
     ) -> Result<CallbackOutcome, AuthenticationServiceError>
     where
         C: for<'c> AsyncHttpClient<'c, Future: Send> + Sync,
     {
+        let tenant_slug = TenantSlug::try_from(tenant_slug.to_owned())
+            .map_err(|_| AuthenticationServiceError::InvalidTenantSlug)?;
+
         if !valid_login_secret(&callback.state)
             || !callback
                 .browser_binding
@@ -96,6 +99,14 @@ impl AuthenticationService {
         {
             return Err(AuthenticationServiceError::InvalidLoginTransaction);
         }
+
+        let tenant = self
+            .tenant_repository
+            .get_by_slug(&tenant_slug)
+            .await?
+            .ok_or(AuthenticationServiceError::TenantNotFound)?;
+
+        let tenant_id = tenant.id;
 
         // Consuming is atomic and irreversible, including failed validations and provider errors.
         let pending = self
@@ -106,7 +117,7 @@ impl AuthenticationService {
 
         validate_transaction(tenant_id, &callback, &pending, Utc::now())?;
 
-        let (_, config) = self.current_login_config(tenant_id, &pending).await?;
+        let (_, config) = self.validate_login_config(&tenant, &pending)?;
 
         // Reject an explicit issuer mismatch before any code or credentials are sent.
         if callback
@@ -128,7 +139,7 @@ impl AuthenticationService {
         let (issuer, redirect_uri) =
             login::validate_config(&config, self.config.allow_insecure_loopback)?;
 
-        let redirect_uri = login::tenant_redirect_uri(redirect_uri, tenant_id)?;
+        let redirect_uri = login::tenant_redirect_uri(redirect_uri, &tenant.slug)?;
 
         let discovered = discovery::get_or_discover(
             self.provider_cache.as_ref(),
@@ -354,17 +365,26 @@ impl AuthenticationService {
             .await?
             .ok_or(AuthenticationServiceError::TenantNotFound)?;
 
+        self.validate_login_config(&tenant, pending)
+    }
+
+    fn validate_login_config(
+        &self,
+        tenant: &Tenant,
+        pending: &PendingLogin,
+    ) -> Result<(String, TenantOidcConfig), AuthenticationServiceError> {
         let tenant_slug = tenant.slug.to_string();
 
-        let AuthConfig::Oidc(config) = tenant.auth else {
+        let AuthConfig::Oidc(config) = &tenant.auth else {
             return Err(AuthenticationServiceError::TenantDisabled);
         };
+
         let (_, redirect_uri) =
-            login::validate_config(&config, self.config.allow_insecure_loopback)?;
+            login::validate_config(config, self.config.allow_insecure_loopback)?;
 
-        let redirect_uri = login::tenant_redirect_uri(redirect_uri, tenant_id)?;
+        let redirect_uri = login::tenant_redirect_uri(redirect_uri, &tenant.slug)?;
 
-        if login::config_hash(&config)? != pending.oidc_config_hash
+        if login::config_hash(config)? != pending.oidc_config_hash
             || config.issuer_url != pending.expected_issuer
             || redirect_uri.as_str() != pending.redirect_uri
             || config.max_age_seconds != pending.max_age_seconds
@@ -372,7 +392,7 @@ impl AuthenticationService {
             return Err(AuthenticationServiceError::InvalidLoginTransaction);
         }
 
-        Ok((tenant_slug, config))
+        Ok((tenant_slug, config.clone()))
     }
 
     async fn cache_profile_image(&self, tenant_id: TenantId, user_id: UserId, picture_url: &str) {

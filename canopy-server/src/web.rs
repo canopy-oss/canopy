@@ -101,6 +101,31 @@ fn serve_revalidated_asset(
         .into_response()
 }
 
+/// Builds the Axum router serving the embedded web shell `index.html` at `/`.
+pub(crate) fn embedded_index_router() -> Router {
+    Router::new()
+        .route(
+            "/",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    EMBEDDED_INDEX_HTML,
+                )
+            }),
+        )
+        .layer(SetResponseHeaderLayer::appending(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("frame-ancestors 'none'"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+}
+
 /// Builds the Axum router serving embedded web shell and NSH runtime assets.
 pub(crate) fn embedded_router() -> Router {
     Router::new()
@@ -194,6 +219,30 @@ pub(crate) fn embedded_router() -> Router {
             "/nsh-web/{*rest}",
             get(|| async { StatusCode::NOT_FOUND.into_response() }),
         )
+        .layer(SetResponseHeaderLayer::appending(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("frame-ancestors 'none'"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+}
+
+/// Builds the Axum router serving the static web shell `index.html` at `/` from `web_dir`.
+pub(crate) fn index_router(web_dir: impl Into<PathBuf>) -> Router {
+    let dir = web_dir.into();
+    let no_store = SetResponseHeaderLayer::overriding(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+
+    let index_service = ServiceBuilder::new()
+        .layer(no_store)
+        .service(ServeFile::new(dir.join("index.html")));
+
+    Router::new()
+        .route_service("/", index_service)
         .layer(SetResponseHeaderLayer::appending(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("frame-ancestors 'none'"),

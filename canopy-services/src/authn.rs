@@ -20,6 +20,7 @@ mod callback;
 mod discovery;
 mod login;
 pub mod oauth;
+pub mod passkey;
 mod session;
 pub mod tasks;
 
@@ -41,6 +42,11 @@ pub use discovery::{
     PkceProviderMetadata,
 };
 pub use login::TenantLogin;
+pub use passkey::{
+    IssuedPasskeySetupLink, MokaPasskeyChallengeStore, PasskeyChallengeStore, PasskeyLoginInfo,
+    PasskeyLoginTicket, PasskeyRegistrationSession, PasskeyRegistrationStart, PasskeyService,
+    PasskeyServiceError, PasskeySetupInfo,
+};
 pub use session::{SessionConfig, SessionService, session_hash};
 
 #[derive(Clone, Debug)]
@@ -174,6 +180,8 @@ pub enum AuthenticationServiceError {
     TenantRepository(#[from] TenantRepositoryError),
     #[error(transparent)]
     PendingLoginRepository(#[from] PendingLoginRepositoryError),
+    #[error(transparent)]
+    Passkey(#[from] PasskeyServiceError),
 }
 
 impl From<AccountVerifierError> for AuthenticationServiceError {
@@ -198,6 +206,19 @@ pub trait SessionIssuer: Send + Sync {
     ) -> Result<(String, DateTime<Utc>), AuthenticationServiceError>;
 }
 
+/// Starts a passkey sign-in transaction for a passkey-enabled tenant.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+#[async_trait]
+pub trait PasskeyLoginStarter: Send + Sync {
+    async fn start_login(
+        &self,
+        tenant_id: TenantId,
+        tenant_slug: canopy_server_repositories::tenant::TenantSlug,
+        return_path: Option<String>,
+        oauth_transaction_id: Option<uuid::Uuid>,
+    ) -> Result<TenantLogin, PasskeyServiceError>;
+}
+
 /// Configuration for [`AuthenticationService`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -213,10 +234,12 @@ pub struct AuthenticationService {
     session_issuer: Arc<dyn SessionIssuer>,
     profile_storage: Arc<dyn ObjectStorage>,
     provider_cache: Arc<dyn OidcProviderCache>,
+    passkey_login: Arc<dyn PasskeyLoginStarter>,
     config: AuthenticationServiceConfig,
 }
 
 impl AuthenticationService {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         user_repository: Arc<dyn UserRepository>,
         tenant_repository: Arc<dyn TenantRepository>,
@@ -224,6 +247,7 @@ impl AuthenticationService {
         session_issuer: Arc<dyn SessionIssuer>,
         profile_storage: Arc<dyn ObjectStorage>,
         provider_cache: Arc<dyn OidcProviderCache>,
+        passkey_login: Arc<dyn PasskeyLoginStarter>,
         config: AuthenticationServiceConfig,
     ) -> Self {
         Self {
@@ -233,6 +257,7 @@ impl AuthenticationService {
             session_issuer,
             profile_storage,
             provider_cache,
+            passkey_login,
             config,
         }
     }

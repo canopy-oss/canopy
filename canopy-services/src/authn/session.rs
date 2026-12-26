@@ -171,7 +171,9 @@ impl SessionService {
         if target_expires_at > session.expires_at
             && target_expires_at - session.expires_at >= self.refresh_interval
         {
-            self.repository.extend(session.id, target_expires_at).await?;
+            self.repository
+                .extend(session.id, target_expires_at)
+                .await?;
             session.expires_at = target_expires_at;
         }
 

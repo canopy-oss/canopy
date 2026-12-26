@@ -25,6 +25,7 @@ pub mod extractors;
 pub mod health;
 pub mod live;
 pub mod oauth;
+pub mod passkey;
 pub mod plugin;
 pub mod rpc;
 pub mod tenant;

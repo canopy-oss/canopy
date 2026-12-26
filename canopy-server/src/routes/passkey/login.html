@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}} · Canopy</title>
+<style>{{STYLE}}</style>
+</head>
+<body>
+<main class="card">
+{{BRAND_MARK}}
+<h1>{{TITLE}}</h1>
+<p>Use your registered passkey (Touch ID, Face ID, or security key) to continue.</p>
+<button id="login-btn" type="button">Sign in with Passkey</button>
+<div id="status" class="status"></div>
+</main>
+<script nonce="{{NONCE}}">
+{{WEBAUTHN_HELPERS}}
+const loginState = {{STATE_JSON}};
+const btn = document.getElementById('login-btn');
+const statusEl = document.getElementById('status');
+
+async function signInWithPasskey() {
+  btn.disabled = true;
+  statusEl.className = 'status';
+  statusEl.textContent = 'Waiting for your passkey…';
+  try {
+    const startRes = await fetch('/api/auth/passkey/login/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state: loginState }),
+    });
+    if (!startRes.ok) {
+      const err = await startRes.json().catch(() => ({}));
+      throw new Error(err.message || 'Failed to start passkey sign-in');
+    }
+    const options = await startRes.json();
+    const pk = options.publicKey;
+    pk.challenge = b64urlToBytes(pk.challenge);
+    if (Array.isArray(pk.allowCredentials)) {
+      pk.allowCredentials = pk.allowCredentials.map((c) => ({ ...c, id: b64urlToBytes(c.id) }));
+    }
+    const cred = await navigator.credentials.get({ publicKey: pk });
+    if (!cred) throw new Error('Passkey sign-in was cancelled');
+    const payload = {
+      id: cred.id,
+      rawId: bytesToB64url(cred.rawId),
+      type: cred.type,
+      response: {
+        authenticatorData: bytesToB64url(cred.response.authenticatorData),
+        clientDataJSON: bytesToB64url(cred.response.clientDataJSON),
+        signature: bytesToB64url(cred.response.signature),
+        userHandle: cred.response.userHandle ? bytesToB64url(cred.response.userHandle) : null,
+      },
+    };
+    const finishRes = await fetch('/api/auth/passkey/login/finish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state: loginState, credential: payload }),
+    });
+    if (!finishRes.ok) {
+      const err = await finishRes.json().catch(() => ({}));
+      throw new Error(err.message || 'Passkey verification failed');
+    }
+    const { redirect_url } = await finishRes.json();
+    statusEl.textContent = 'Signed in! Redirecting…';
+    window.location.assign(redirect_url);
+  } catch (err) {
+    statusEl.className = 'status error';
+    statusEl.textContent = err && err.message ? err.message : String(err);
+    btn.disabled = false;
+  }
+}
+
+btn.addEventListener('click', signInWithPasskey);
+</script>
+</body>
+</html>

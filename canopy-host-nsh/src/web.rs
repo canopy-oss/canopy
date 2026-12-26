@@ -106,6 +106,17 @@ fn url_query_param(key: &str) -> Option<String> {
     params.get(key)
 }
 
+fn tenant_slug_from_path(pathname: &str) -> Option<String> {
+    let rest = pathname.strip_prefix("/t/")?;
+    let slug = rest.trim_end_matches('/');
+
+    if slug.is_empty() || slug.contains('/') {
+        return None;
+    }
+
+    Some(slug.to_ascii_lowercase())
+}
+
 fn api_error_message(err: ApiError<api_types::ErrorResponse>) -> String {
     match err {
         ApiError::ErrorResponse(response) => response.message.clone(),
@@ -290,6 +301,26 @@ impl WebHost {
         if pathname == "/oauth/consent" {
             self.boot_consent().await;
             return Ok(());
+        }
+
+        if let Some(slug) = tenant_slug_from_path(&pathname)
+            && let Ok(name) = slug.parse::<ProfileName>()
+        {
+            let origin = self.inner.borrow().origin.clone();
+
+            let _ = self.inner.borrow().profiles.upsert(&Profile {
+                name: name.clone(),
+                server: origin,
+                label: Some(slug),
+            });
+
+            save_selected_profile(Some(&name));
+
+            if let Ok(window) = browser_window()
+                && let Ok(history) = window.history()
+            {
+                let _ = history.replace_state_with_url(&JsValue::NULL, "", Some("/"));
+            }
         }
 
         let loaded = {

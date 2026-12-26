@@ -3627,3 +3627,222 @@ pub async fn installed_plugins_contract(db: &Db) {
             .is_some()
     );
 }
+
+pub async fn passkeys_contract(db: &Db) {
+    use canopy_server_repositories::passkey::{
+        NewPasskeySetupToken, NewUserPasskey, PasskeyRepository, PasskeyRepositoryError,
+    };
+    use canopy_server_repositories_seaorm::SeaOrmPasskeyRepository;
+
+    let tenants = SeaOrmTenantRepository::new(db.clone());
+    let users = SeaOrmUserRepository::new(db.clone());
+    let passkeys = SeaOrmPasskeyRepository::new(db.clone());
+
+    let tenant = super::create_tenant(
+        &tenants,
+        NewTenant {
+            slug: "local".parse().unwrap(),
+            auth: AuthConfig::Passkey,
+        },
+    )
+    .await
+    .unwrap();
+
+    let listed_tenants = tenants.list().await.unwrap();
+
+    assert!(listed_tenants.iter().any(|t| t.id == tenant.id));
+
+    let owner = users
+        .create(
+            tenant.id,
+            NewUser {
+                display_name: "Owner".into(),
+                role: UserRole::Owner,
+                details: UserDetails::Human(HumanDetails {
+                    email: "owner@localhost".into(),
+                    email_verified: true,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+    let created = passkeys
+        .create_passkey(NewUserPasskey {
+            tenant_id: tenant.id,
+            user_id: owner.id,
+            credential_id: vec![1, 2, 3, 4],
+            passkey_json: json!({ "counter": 0 }),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(created.user_id, owner.id);
+    assert_eq!(created.last_used_at, None);
+
+    let duplicate = passkeys
+        .create_passkey(NewUserPasskey {
+            tenant_id: tenant.id,
+            user_id: owner.id,
+            credential_id: vec![1, 2, 3, 4],
+            passkey_json: json!({ "counter": 0 }),
+        })
+        .await;
+
+    assert!(matches!(
+        duplicate,
+        Err(PasskeyRepositoryError::DuplicateCredential)
+    ));
+
+    let found = passkeys
+        .find_passkey_by_credential_id(tenant.id, &[1, 2, 3, 4])
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(found.id, created.id);
+
+    let now = Utc::now();
+
+    let updated = passkeys
+        .update_passkey(tenant.id, created.id, json!({ "counter": 1 }), now)
+        .await
+        .unwrap();
+
+    assert_eq!(updated.passkey_json, json!({ "counter": 1 }));
+    assert!(updated.last_used_at.is_some());
+
+    let setup_token = passkeys
+        .create_setup_token(NewPasskeySetupToken {
+            tenant_id: tenant.id,
+            user_id: owner.id,
+            token_hash: vec![9, 9, 9],
+            expires_at: now + Duration::minutes(15),
+        })
+        .await
+        .unwrap();
+
+    let fetched = passkeys
+        .get_setup_token_by_hash(&[9, 9, 9])
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(fetched.id, setup_token.id);
+    assert!(
+        passkeys
+            .consume_setup_token(setup_token.id, now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !passkeys
+            .consume_setup_token(setup_token.id, now)
+            .await
+            .unwrap()
+    );
+
+    let expired_token = passkeys
+        .create_setup_token(NewPasskeySetupToken {
+            tenant_id: tenant.id,
+            user_id: owner.id,
+            token_hash: vec![8, 8, 8],
+            expires_at: now - Duration::seconds(1),
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        !passkeys
+            .consume_setup_token(expired_token.id, now)
+            .await
+            .unwrap()
+    );
+
+    assert_eq!(passkeys.delete_expired_setup_tokens(now).await.unwrap(), 1);
+
+    // Transaction rollback preserves an unconsumed setup token when credential creation fails.
+    let atomic_token = passkeys
+        .create_setup_token(NewPasskeySetupToken {
+            tenant_id: tenant.id,
+            user_id: owner.id,
+            token_hash: vec![7, 7, 7],
+            expires_at: now + Duration::minutes(15),
+        })
+        .await
+        .unwrap();
+
+    let mut tx = passkeys.begin_transaction().await.unwrap();
+
+    assert!(tx.consume_setup_token(atomic_token.id, now).await.unwrap());
+
+    let dup_in_tx = tx
+        .create_passkey(NewUserPasskey {
+            tenant_id: tenant.id,
+            user_id: owner.id,
+            credential_id: vec![1, 2, 3, 4],
+            passkey_json: json!({ "counter": 0 }),
+        })
+        .await;
+
+    assert!(matches!(
+        dup_in_tx,
+        Err(PasskeyRepositoryError::DuplicateCredential)
+    ));
+
+    tx.rollback().await.unwrap();
+
+    let still_unconsumed = passkeys
+        .get_setup_token_by_hash(&[7, 7, 7])
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(still_unconsumed.consumed_at.is_none());
+
+    let mut tx = passkeys.begin_transaction().await.unwrap();
+
+    assert!(tx.consume_setup_token(atomic_token.id, now).await.unwrap());
+
+    let second = tx
+        .create_passkey(NewUserPasskey {
+            tenant_id: tenant.id,
+            user_id: owner.id,
+            credential_id: vec![5, 6, 7, 8],
+            passkey_json: json!({ "counter": 0 }),
+        })
+        .await
+        .unwrap();
+
+    tx.commit().await.unwrap();
+
+    let consumed_after_commit = passkeys
+        .get_setup_token_by_hash(&[7, 7, 7])
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(consumed_after_commit.consumed_at.is_some());
+
+    assert!(
+        passkeys
+            .delete_passkey(tenant.id, owner.id, created.id)
+            .await
+            .unwrap()
+    );
+
+    assert!(
+        passkeys
+            .delete_passkey(tenant.id, owner.id, second.id)
+            .await
+            .unwrap()
+    );
+
+    assert!(
+        passkeys
+            .list_passkeys_for_tenant(tenant.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

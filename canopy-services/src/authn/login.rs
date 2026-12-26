@@ -3,7 +3,7 @@ use std::time::Duration;
 use aws_lc_rs::digest::{SHA256, digest};
 use canopy_server_repositories::{
     pending_login::PendingLogin,
-    tenant::{AuthConfig, TenantId, TenantOidcConfig, TenantSlug},
+    tenant::{AuthConfig, TenantOidcConfig, TenantSlug},
 };
 use chrono::{DateTime, Utc};
 use openidconnect::{
@@ -110,12 +110,24 @@ impl AuthenticationService {
             .ok_or(AuthenticationServiceError::TenantNotFound)?;
         let tenant_id = tenant.id;
 
-        let AuthConfig::Oidc(config) = tenant.auth else {
-            return Err(AuthenticationServiceError::TenantDisabled);
+        let config = match tenant.auth {
+            AuthConfig::Disabled => return Err(AuthenticationServiceError::TenantDisabled),
+            AuthConfig::Passkey => {
+                return Ok(self
+                    .passkey_login
+                    .start_login(
+                        tenant_id,
+                        tenant.slug,
+                        return_path.map(str::to_owned),
+                        oauth_transaction_id,
+                    )
+                    .await?);
+            }
+            AuthConfig::Oidc(config) => config,
         };
 
         let (issuer, redirect_uri) = validate_config(&config, self.config.allow_insecure_loopback)?;
-        let redirect_uri = tenant_redirect_uri(redirect_uri, tenant_id)?;
+        let redirect_uri = tenant_redirect_uri(redirect_uri, &tenant.slug)?;
 
         let discovered = discovery::get_or_discover(
             self.provider_cache.as_ref(),
@@ -338,25 +350,27 @@ where
         .map_err(|_| AuthenticationServiceError::ProviderDiscovery)
 }
 
-/// This exact URI, including tenant_id, must be registered with the provider.
+/// Resolves the tenant-scoped callback URI registered with the provider.
 pub(super) fn tenant_redirect_uri(
     redirect_uri: RedirectUrl,
-    tenant_id: TenantId,
+    tenant_slug: &TenantSlug,
 ) -> Result<RedirectUrl, AuthenticationServiceError> {
     let mut uri = redirect_uri.url().clone();
-    let tenants: Vec<_> = uri
-        .query_pairs()
-        .filter(|(key, _)| key == "tenant_id")
-        .map(|(_, value)| value.into_owned())
-        .collect();
 
-    if !tenants.is_empty() && tenants != [tenant_id.to_string()] {
+    if uri.query().is_some() {
         return Err(AuthenticationServiceError::InvalidOidcConfiguration);
     }
 
-    if tenants.is_empty() {
-        uri.query_pairs_mut()
-            .append_pair("tenant_id", &tenant_id.to_string());
+    let path = uri.path();
+
+    if path == "/api/auth/callback" {
+        uri.set_path(&format!("/t/{tenant_slug}/api/auth/callback"));
+    } else if let Some(rest) = path.strip_prefix("/t/") {
+        let path_slug = rest.split('/').next().unwrap_or_default();
+
+        if path_slug != tenant_slug.as_ref() {
+            return Err(AuthenticationServiceError::InvalidOidcConfiguration);
+        }
     }
 
     RedirectUrl::new(uri.into()).map_err(|_| AuthenticationServiceError::InvalidOidcConfiguration)

@@ -35,7 +35,7 @@ fn config() -> TenantOidcConfig {
         issuer_url: "https://idp.example".into(),
         client_id: "canopy-client".into(),
         client_secret: "client-secret".into(),
-        redirect_uri: "https://app.example/api/auth/callback".into(),
+        redirect_uri: "https://app.example/t/acme/api/auth/callback".into(),
         max_age_seconds: None,
     }
 }
@@ -51,7 +51,7 @@ fn pending() -> PendingLogin {
         browser_binding_hash: login::hash("B".repeat(43)),
         expected_issuer: config().issuer_url,
         oidc_config_hash: login::config_hash(&config()).unwrap(),
-        redirect_uri: format!("{}?tenant_id={}", config().redirect_uri, tenant_id()),
+        redirect_uri: config().redirect_uri,
         max_age_seconds: None,
         created_at,
         expires_at: created_at + chrono::Duration::minutes(10),
@@ -211,10 +211,7 @@ impl<'c> AsyncHttpClient<'c> for Provider {
                 assert_eq!(form["grant_type"], "authorization_code");
                 assert_eq!(form["code"], "auth-code");
                 assert_eq!(form["code_verifier"], "V".repeat(43));
-                assert_eq!(
-                    form["redirect_uri"],
-                    format!("{}?tenant_id={}", config().redirect_uri, tenant_id())
-                );
+                assert_eq!(form["redirect_uri"], config().redirect_uri);
 
                 match self.token_behavior {
                     TokenEndpointBehavior::Success => (
@@ -362,14 +359,43 @@ fn build_service(
     }
 
     let mut tenants = MockTenantRepository::new();
-    let count = configs.len();
+    let lookup_count = count;
     let mut configs = VecDeque::from(configs);
 
-    if count > 0 {
+    if lookup_count > 0 {
+        let mut by_slug = VecDeque::with_capacity(lookup_count);
+
+        for _ in 0..lookup_count {
+            let auth = configs
+                .pop_front()
+                .unwrap_or_else(|| AuthConfig::Oidc(config()));
+
+            by_slug.push_back(auth);
+        }
+
+        let slug: TenantSlug = "acme".parse().unwrap();
+
+        tenants
+            .expect_get_by_slug()
+            .with(eq(slug))
+            .times(lookup_count)
+            .returning(move |_| {
+                Ok(Some(Tenant {
+                    id: tenant_id(),
+                    slug: "acme".parse().unwrap(),
+                    auth: by_slug.pop_front().unwrap(),
+                    root_plugin_instance: Uuid::nil().into(),
+                }))
+            });
+    }
+
+    let recheck_count = configs.len();
+
+    if recheck_count > 0 {
         tenants
             .expect_get()
             .with(eq(tenant_id()))
-            .times(count)
+            .times(recheck_count)
             .returning(move |id| {
                 Ok(Some(Tenant {
                     id,
@@ -397,6 +423,7 @@ fn build_service(
         Arc::new(session_issuer),
         Arc::new(object_storage),
         Arc::new(provider_cache),
+        Arc::new(crate::authn::MockPasskeyLoginStarter::new()),
         AuthenticationServiceConfig::default(),
     )
 }
@@ -409,7 +436,11 @@ async fn successful_callback_commits_the_user_and_issues_a_canopy_session_once()
 
     let auth = build_service(
         vec![Some(pending()), None],
-        vec![AuthConfig::Oidc(config()), AuthConfig::Oidc(config())],
+        vec![
+            AuthConfig::Oidc(config()),
+            AuthConfig::Oidc(config()),
+            AuthConfig::Oidc(config()),
+        ],
         Some(transaction(false)),
         sessions,
         MockObjectStorage::new(),
@@ -419,7 +450,7 @@ async fn successful_callback_commits_the_user_and_issues_a_canopy_session_once()
     let provider = Provider::new(claims);
 
     let CallbackOutcome::WebSession(session) = auth
-        .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+        .callback_tenant_with_http_client("acme", callback(), &provider)
         .await
         .unwrap()
     else {
@@ -434,7 +465,7 @@ async fn successful_callback_commits_the_user_and_issues_a_canopy_session_once()
     assert_eq!(provider.requests.lock().unwrap().len(), 3);
 
     assert!(matches!(
-        auth.callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+        auth.callback_tenant_with_http_client("acme", callback(), &provider)
             .await,
         Err(AuthenticationServiceError::InvalidLoginTransaction)
     ));
@@ -460,7 +491,7 @@ async fn oauth_callback_resolves_user_without_issuing_a_browser_session() {
     let provider = Provider::new(claims());
 
     let CallbackOutcome::OAuthLogin(oauth_login) = auth
-        .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+        .callback_tenant_with_http_client("acme", callback(), &provider)
         .await
         .unwrap()
     else {
@@ -471,6 +502,24 @@ async fn oauth_callback_resolves_user_without_issuing_a_browser_session() {
     assert_eq!(oauth_login.tenant_slug, "acme");
     assert_eq!(oauth_login.oauth_transaction_id, oauth_txn);
     assert_eq!(oauth_login.state, callback().state);
+}
+
+#[tokio::test]
+async fn invalid_tenant_slug_fails_before_repository_access() {
+    let auth = build_service(
+        vec![],
+        vec![],
+        None,
+        MockSessionIssuer::new(),
+        MockObjectStorage::new(),
+        MockOidcProviderCache::new(),
+    );
+
+    assert!(matches!(
+        auth.callback_tenant_with_http_client("invalid slug", callback(), &Provider::new(claims()))
+            .await,
+        Err(AuthenticationServiceError::InvalidTenantSlug)
+    ));
 }
 
 #[tokio::test]
@@ -494,7 +543,7 @@ async fn invalid_login_secrets_fail_before_consuming_transaction() {
         );
 
         assert!(matches!(
-            auth.callback_tenant_with_http_client(tenant_id(), cb, &Provider::new(claims()))
+            auth.callback_tenant_with_http_client("acme", cb, &Provider::new(claims()))
                 .await,
             Err(AuthenticationServiceError::InvalidLoginTransaction)
         ));
@@ -529,7 +578,7 @@ async fn invalid_identity_tokens_never_resolve_a_user_or_issue_a_session() {
             cache_miss_and_insert(),
         );
         let result = auth
-            .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+            .callback_tenant_with_http_client("acme", callback(), &provider)
             .await;
 
         assert!(
@@ -554,7 +603,7 @@ async fn invalid_identity_tokens_never_resolve_a_user_or_issue_a_session() {
     );
 
     assert!(matches!(
-        auth.callback_tenant_with_http_client(tenant_id(), callback(), &missing_id_token_provider)
+        auth.callback_tenant_with_http_client("acme", callback(), &missing_id_token_provider)
             .await,
         Err(AuthenticationServiceError::InvalidIdentityToken)
     ));
@@ -582,7 +631,7 @@ async fn wrong_signatures_are_rejected_without_refreshing_fresh_discovery() {
     );
 
     assert!(matches!(
-        auth.callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+        auth.callback_tenant_with_http_client("acme", callback(), &provider)
             .await,
         Err(AuthenticationServiceError::InvalidIdentityToken)
     ));
@@ -611,7 +660,7 @@ async fn mismatched_response_issuer_is_rejected_before_code_exchange() {
         );
 
         assert!(matches!(
-            auth.callback_tenant_with_http_client(tenant_id(), callback, &provider)
+            auth.callback_tenant_with_http_client("acme", callback, &provider)
                 .await,
             Err(AuthenticationServiceError::InvalidAuthorizationResponse)
         ));
@@ -650,7 +699,7 @@ async fn declined_or_ambiguous_responses_cannot_exchange_codes() {
             MockOidcProviderCache::new(),
         );
         let result = auth
-            .callback_tenant_with_http_client(tenant_id(), callback, &provider)
+            .callback_tenant_with_http_client("acme", callback, &provider)
             .await;
 
         if expected_denied {
@@ -689,7 +738,7 @@ async fn configuration_changes_and_disablement_cannot_issue_sessions() {
         );
 
         assert!(
-            auth.callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+            auth.callback_tenant_with_http_client("acme", callback(), &provider)
                 .await
                 .is_err()
         );
@@ -706,7 +755,7 @@ async fn configuration_changes_and_disablement_cannot_issue_sessions() {
     );
 
     assert!(matches!(
-        auth.callback_tenant_with_http_client(tenant_id(), callback(), &Provider::new(claims()))
+        auth.callback_tenant_with_http_client("acme", callback(), &Provider::new(claims()))
             .await,
         Err(AuthenticationServiceError::TenantDisabled)
     ));
@@ -724,7 +773,7 @@ async fn user_commit_failure_prevents_session_issuance() {
     );
 
     assert!(matches!(
-        auth.callback_tenant_with_http_client(tenant_id(), callback(), &Provider::new(claims()))
+        auth.callback_tenant_with_http_client("acme", callback(), &Provider::new(claims()))
             .await,
         Err(AuthenticationServiceError::Repository(
             UserRepositoryError::TransactionConflict
@@ -751,7 +800,7 @@ async fn session_issuance_failure_propagates() {
     );
 
     assert!(matches!(
-        auth.callback_tenant_with_http_client(tenant_id(), callback(), &Provider::new(claims()))
+        auth.callback_tenant_with_http_client("acme", callback(), &Provider::new(claims()))
             .await,
         Err(AuthenticationServiceError::SessionRepository(_))
     ));
@@ -791,7 +840,7 @@ async fn userinfo_fallback_enforces_the_verified_subject() {
             cache_miss_and_insert(),
         );
         let result = auth
-            .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+            .callback_tenant_with_http_client("acme", callback(), &provider)
             .await;
 
         assert_eq!(result.is_ok(), success);
@@ -816,7 +865,7 @@ async fn token_endpoint_rejections_and_transport_errors_do_not_provision_users()
             cache_miss_and_insert(),
         );
         let result = auth
-            .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+            .callback_tenant_with_http_client("acme", callback(), &provider)
             .await;
 
         if expect_invalid_response {
@@ -906,7 +955,7 @@ async fn missing_response_issuer_is_accepted_when_provider_does_not_advertise_rf
     );
 
     let CallbackOutcome::WebSession(session) = auth
-        .callback_tenant_with_http_client(tenant_id(), cb, &provider)
+        .callback_tenant_with_http_client("acme", cb, &provider)
         .await
         .unwrap()
     else {
@@ -933,7 +982,7 @@ async fn missing_auth_time_is_accepted_without_max_age_and_rejected_with_max_age
     );
 
     let CallbackOutcome::WebSession(session) = auth
-        .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+        .callback_tenant_with_http_client("acme", callback(), &provider)
         .await
         .unwrap()
     else {
@@ -960,7 +1009,7 @@ async fn missing_auth_time_is_accepted_without_max_age_and_rejected_with_max_age
     );
 
     assert!(matches!(
-        auth.callback_tenant_with_http_client(tenant_id(), callback(), &Provider::new(claims))
+        auth.callback_tenant_with_http_client("acme", callback(), &Provider::new(claims))
             .await,
         Err(AuthenticationServiceError::InvalidIdentityToken)
     ));
@@ -981,7 +1030,7 @@ async fn client_secret_post_authenticates_token_request_in_form_body() {
     );
 
     let CallbackOutcome::WebSession(session) = auth
-        .callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+        .callback_tenant_with_http_client("acme", callback(), &provider)
         .await
         .unwrap()
     else {
@@ -1011,7 +1060,7 @@ async fn callback_uses_cached_provider_without_rediscovery() {
         cache,
     );
 
-    auth.callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+    auth.callback_tenant_with_http_client("acme", callback(), &provider)
         .await
         .unwrap();
 
@@ -1046,7 +1095,7 @@ async fn callback_refreshes_cached_jwks_on_unknown_kid() {
         cache,
     );
 
-    auth.callback_tenant_with_http_client(tenant_id(), callback(), &provider)
+    auth.callback_tenant_with_http_client("acme", callback(), &provider)
         .await
         .unwrap();
 
@@ -1185,7 +1234,7 @@ async fn callback_continues_when_profile_image_url_is_invalid_or_disallowed() {
             cache_miss_and_insert(),
         );
 
-        auth.callback_tenant_with_http_client(tenant_id(), callback(), &Provider::new(claims))
+        auth.callback_tenant_with_http_client("acme", callback(), &Provider::new(claims))
             .await
             .unwrap();
     }
