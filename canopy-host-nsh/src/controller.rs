@@ -732,6 +732,7 @@ impl HostController {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare_surface(
         self: &Arc<Self>,
         surface_id: &str,
@@ -800,7 +801,7 @@ impl HostController {
 
         let theme = core.theme;
         let current_user_wire = user_profile_to_wire(current_user.clone());
-        let tenant = core.sessions.get(&name).map(|s| {
+        let tenant = core.sessions.get(name).map(|s| {
             let slug = s
                 .connected()
                 .map(|c| c.tenant_slug.clone())

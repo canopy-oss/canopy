@@ -307,6 +307,8 @@ pub enum DevWsMessage {
     },
 }
 
+type InstanceObjectMap = HashMap<PluginInstanceId, BTreeMap<(String, Option<String>), Object>>;
+
 /// Shared mutable state for a running `canopy plugin dev` session.
 pub struct SandboxState {
     pub tenant_id: TenantId,
@@ -314,7 +316,7 @@ pub struct SandboxState {
     pub personas: Vec<SandboxPersona>,
     pub scenario: RwLock<SandboxScenario>,
     pub instances: RwLock<HashMap<PluginInstanceId, PluginInstance>>,
-    pub objects: RwLock<HashMap<PluginInstanceId, BTreeMap<(String, Option<String>), Object>>>,
+    pub objects: RwLock<InstanceObjectMap>,
     pub live: Mutex<SandboxLiveStore>,
     pub frontends: RwLock<HashMap<PluginName, String>>,
     pub assets: RwLock<HashMap<PluginName, HashMap<String, Vec<u8>>>>,

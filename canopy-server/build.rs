@@ -7,7 +7,8 @@ fn main() {
 fn build_and_embed_web_assets() {
     use std::{env, fs, path::PathBuf, process::Command};
 
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let manifest_dir =
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir.parent().expect("workspace root");
     let runtime_dir = workspace_root.join("canopy-app-web/runtime");
     let runtime_manifest = runtime_dir.join("Cargo.toml");
@@ -15,10 +16,22 @@ fn build_and_embed_web_assets() {
     let bridge_target_dir = bridge_dir.join("target");
 
     println!("cargo:rerun-if-changed={}", runtime_manifest.display());
-    println!("cargo:rerun-if-changed={}", runtime_dir.join("Cargo.lock").display());
-    println!("cargo:rerun-if-changed={}", runtime_dir.join("src").display());
-    println!("cargo:rerun-if-changed={}", bridge_dir.join("Cargo.toml").display());
-    println!("cargo:rerun-if-changed={}", bridge_dir.join("src").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        runtime_dir.join("Cargo.lock").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        runtime_dir.join("src").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        bridge_dir.join("Cargo.toml").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        bridge_dir.join("src").display()
+    );
     println!(
         "cargo:rerun-if-changed={}",
         workspace_root.join("canopy-app-web/index.html").display()
@@ -61,7 +74,8 @@ fn build_and_embed_web_assets() {
     );
 
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let llvm_ar = if cfg!(target_os = "macos") && env::var_os("AR_wasm32_unknown_unknown").is_none() {
+    let llvm_ar = if cfg!(target_os = "macos") && env::var_os("AR_wasm32_unknown_unknown").is_none()
+    {
         find_rustup_llvm_ar()
     } else {
         None
@@ -165,8 +179,11 @@ fn build_and_embed_web_assets() {
     fs::write(out_dir.join("nsh.wasm.zst"), nsh_wasm_zst).expect("write nsh.wasm.zst");
     fs::write(out_dir.join("canopy_app_web_bridge.js"), bridge_js_bytes)
         .expect("write canopy_app_web_bridge.js");
-    fs::write(out_dir.join("canopy_app_web_bridge_bg.wasm.zst"), bridge_wasm_zst)
-        .expect("write canopy_app_web_bridge_bg.wasm.zst");
+    fs::write(
+        out_dir.join("canopy_app_web_bridge_bg.wasm.zst"),
+        bridge_wasm_zst,
+    )
+    .expect("write canopy_app_web_bridge_bg.wasm.zst");
 }
 
 #[cfg(feature = "web")]
@@ -180,8 +197,14 @@ fn clear_outer_cargo_env(cmd: &mut std::process::Command) {
 fn find_rustup_llvm_ar() -> Option<std::path::PathBuf> {
     use std::{path::PathBuf, process::Command};
 
-    let sysroot_out = Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
-    let sysroot = String::from_utf8(sysroot_out.stdout).ok()?.trim().to_owned();
+    let sysroot_out = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()?;
+    let sysroot = String::from_utf8(sysroot_out.stdout)
+        .ok()?
+        .trim()
+        .to_owned();
 
     let version_out = Command::new("rustc").arg("-vV").output().ok()?;
     let version = String::from_utf8(version_out.stdout).ok()?;

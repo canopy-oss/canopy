@@ -385,7 +385,7 @@ async fn serve_asset(
 
     let asset = state
         .service
-        .file(&principal, &name, &path)
+        .file(principal, &name, &path)
         .await
         .map_err(map_asset_error)?;
 

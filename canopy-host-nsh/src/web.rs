@@ -411,16 +411,14 @@ impl WebHost {
                     .get("name")
                     .and_then(Value::as_str)
                     .and_then(|raw| raw.parse::<ProfileName>().ok())
-                {
-                    if self
+                    && self
                         .inner
                         .borrow_mut()
                         .core
                         .select_profile(profile_name.clone())
-                    {
-                        save_selected_profile(Some(&profile_name));
-                        self.push_shell_state();
-                    }
+                {
+                    save_selected_profile(Some(&profile_name));
+                    self.push_shell_state();
                 }
 
                 to_js_json(&HostAck { ok: true })

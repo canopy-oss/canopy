@@ -36,6 +36,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
 
       - uses: extractions/setup-just@v2
 
@@ -59,6 +60,12 @@ jobs:
           key: wasm-bridge-linux-${{ hashFiles('Cargo.lock', 'canopy-app-web/bridge/**', 'canopy-client/**', 'canopy-host-nsh/**') }}
           restore-keys: |
             wasm-bridge-linux-
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy lints
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Verify OpenAPI contract is up to date
         run: just openapi-check
@@ -93,6 +100,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
 
       - uses: extractions/setup-just@v2
 
@@ -211,6 +219,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
 
       - uses: extractions/setup-just@v2
 

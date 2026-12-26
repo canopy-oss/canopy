@@ -362,10 +362,10 @@ fn ephemeral_store_syncs_and_deletes_peer_presence() {
 
     store_b.apply(&removed).unwrap();
 
-    assert!(store_b.states().get("peer-1").is_none());
+    assert!(!store_b.states().contains_key("peer-1"));
 
     // Stale updates from an older revision are ignored after deletion.
     store_b.apply(&encoded).unwrap();
 
-    assert!(store_b.states().get("peer-1").is_none());
+    assert!(!store_b.states().contains_key("peer-1"));
 }

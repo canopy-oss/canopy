@@ -252,12 +252,10 @@ impl OAuthClient for StandardOAuthClient {
                         )));
                     }
                 }
-                "error" => {
-                    if error.replace(value.into_owned()).is_some() {
-                        return Err(OAuthError::Protocol(anyhow!(
-                            "duplicate OAuth error parameter"
-                        )));
-                    }
+                "error" if error.replace(value.into_owned()).is_some() => {
+                    return Err(OAuthError::Protocol(anyhow!(
+                        "duplicate OAuth error parameter"
+                    )));
                 }
                 _ => {}
             }

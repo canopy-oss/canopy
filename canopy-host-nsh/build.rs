@@ -13,7 +13,10 @@ fn main() {
 
     let bundle = nsh_bundler::bundle(&nsh_bundler::BundleOptions {
         entry,
-        ui_sets: vec![nsh_base::registry().into(), nsh_longbridge::registry().into()],
+        ui_sets: vec![
+            nsh_base::registry().into(),
+            nsh_longbridge::registry().into(),
+        ],
         ..Default::default()
     })
     .unwrap_or_else(|error| panic!("failed to bundle canopy-host-nsh UI: {}", error.plain));

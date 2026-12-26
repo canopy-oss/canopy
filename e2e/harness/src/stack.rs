@@ -391,12 +391,18 @@ impl ZeroconfStack {
         let addr = listener.local_addr()?;
         let origin = format!("http://localhost:{}", addr.port());
 
-        let mut config = Config::default();
-        config.listen = addr;
-        config.allow_insecure_loopback = true;
-        config.zeroconf_local = true;
-        config.public_origin = origin.parse()?;
-        config.data_dir = data_dir.path().to_path_buf();
+        let mut config = Config {
+            listen: addr,
+            allow_insecure_loopback: true,
+            zeroconf_local: true,
+            public_origin: origin.parse()?,
+            data_dir: data_dir.path().to_path_buf(),
+            object_storage: canopy_services::object_storage::ObjectStorageConfig::Disk {
+                directory: data_dir.path().join("files"),
+            },
+            ..Config::default()
+        };
+
         config.database.url = format!("sqlite://{}", db_path.display());
         config.database.migrate_on_startup = true;
         config.plugin_cache.directory = data_dir.path().join("plugin-cache");
@@ -405,10 +411,6 @@ impl ZeroconfStack {
         if load_default_plugins {
             config.default_plugins.directory = Some(ensure_default_plugins_dir().await?);
         }
-
-        config.object_storage = canopy_services::object_storage::ObjectStorageConfig::Disk {
-            directory: data_dir.path().join("files"),
-        };
 
         let shutdown = CancellationToken::new();
         let router = canopy_server::router_with_shutdown(&config, shutdown.clone()).await?;

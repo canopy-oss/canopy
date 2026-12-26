@@ -88,6 +88,7 @@ async fn postgres_full_repository_contract() {
     common::suite::live_objects_contract(&db).await;
     common::suite::installed_plugins_contract(&db).await;
     common::suite::passkeys_contract(&db).await;
+    common::suite::tasks_queue_fifo_leasing_and_cleanup(&db).await;
 }
 
 #[cfg(feature = "oauth-as")]

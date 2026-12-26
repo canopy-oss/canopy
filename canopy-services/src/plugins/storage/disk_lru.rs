@@ -544,8 +544,8 @@ mod tests {
         let digest_b = PluginDigest::new("b".repeat(64)).unwrap();
         let digest_c = PluginDigest::new("c".repeat(64)).unwrap();
 
-        write_bundle(&storage, &digest_a, &vec![b'a'; 100]).await;
-        write_bundle(&storage, &digest_b, &vec![b'b'; 100]).await;
+        write_bundle(&storage, &digest_a, &[b'a'; 100]).await;
+        write_bundle(&storage, &digest_b, &[b'b'; 100]).await;
 
         assert!(storage.has(&digest_a).await.unwrap());
         assert!(storage.has(&digest_b).await.unwrap());
@@ -561,7 +561,7 @@ mod tests {
 
         assert_eq!(content.len(), 100);
 
-        write_bundle(&storage, &digest_c, &vec![b'c'; 100]).await;
+        write_bundle(&storage, &digest_c, &[b'c'; 100]).await;
 
         assert!(storage.has(&digest_a).await.unwrap());
         assert!(!storage.has(&digest_b).await.unwrap());
@@ -578,13 +578,13 @@ mod tests {
         {
             let first = DiskBackedPluginStorage::new(dir.path().to_path_buf(), 1024);
 
-            write_bundle(&first, &digest_a, &vec![b'a'; 100]).await;
-            write_bundle(&first, &digest_b, &vec![b'b'; 100]).await;
+            write_bundle(&first, &digest_a, &[b'a'; 100]).await;
+            write_bundle(&first, &digest_b, &[b'b'; 100]).await;
         }
 
         let reopened = DiskBackedPluginStorage::new(dir.path().to_path_buf(), 150);
 
-        write_bundle(&reopened, &digest_c, &vec![b'c'; 100]).await;
+        write_bundle(&reopened, &digest_c, &[b'c'; 100]).await;
 
         let remaining = [
             reopened.has(&digest_a).await.unwrap(),
@@ -605,7 +605,7 @@ mod tests {
         let storage = DiskBackedPluginStorage::new(dir.path().to_path_buf(), 50);
         let digest = PluginDigest::new("d".repeat(64)).unwrap();
 
-        write_bundle(&storage, &digest, &vec![b'd'; 128]).await;
+        write_bundle(&storage, &digest, &[b'd'; 128]).await;
 
         assert!(storage.has(&digest).await.unwrap());
     }

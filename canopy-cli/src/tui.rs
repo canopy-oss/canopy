@@ -118,7 +118,7 @@ impl SurfaceRegistry {
     }
 
     fn stop_all(&mut self) {
-        let drained: Vec<MountedSurface> = self.surfaces.drain(..).collect();
+        let drained = std::mem::take(&mut self.surfaces);
 
         for entry in drained {
             entry.view.borrow_mut().stop();

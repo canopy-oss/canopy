@@ -124,6 +124,7 @@ pub struct ConnectedProfile {
 }
 
 /// Lifecycle state of a [`ProfileSession`].
+#[allow(clippy::large_enum_variant)]
 pub enum ProfileSessionState {
     Loading,
     SignedOut { error: Option<String> },

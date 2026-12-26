@@ -51,7 +51,12 @@ pub fn run() -> anyhow::Result<()> {
     log_options.development = cfg!(debug_assertions);
     log_options.directory = Some(data_dir.join("logs"));
     log_options.output = Some(Box::new(|record| {
-        eprintln!("[{}] {}: {}", record.level(), record.target(), record.args());
+        eprintln!(
+            "[{}] {}: {}",
+            record.level(),
+            record.target(),
+            record.args()
+        );
     }));
     nsh_engine::logging::install(log_options);
 

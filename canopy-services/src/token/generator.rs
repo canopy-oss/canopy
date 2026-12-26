@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn secret_token_redacts_debug_and_zeroizes() {
-        let generator = TokenGenerator::default();
+        let generator = TokenGenerator;
         let (mut secret, _) = generator.generate("cnp_");
 
         assert_eq!(format!("{secret:?}"), "SecretToken([redacted])");

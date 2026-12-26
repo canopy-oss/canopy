@@ -1,5 +1,7 @@
 //! The Canopy HTTP client generated from the workspace OpenAPI document.
 
+#![allow(clippy::too_many_arguments)]
+
 use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;

@@ -83,6 +83,9 @@ impl LiveSyncPayload {
     }
 }
 
+/// Encoded delta bytes and emitted diffs produced by [`LiveDoc::undo`] or [`LiveDoc::redo`].
+pub type UndoRedoDelta = (Vec<u8>, Vec<LiveDiffBatch>);
+
 /// Wraps raw CRDT bytes with the [`ENGINE_TAG_LORO_V1`] header.
 fn wrap_engine_header(mut bytes: Vec<u8>) -> Vec<u8> {
     let mut framed = Vec::with_capacity(bytes.len() + 1);
@@ -258,7 +261,7 @@ impl LiveDoc {
     }
 
     /// Undoes the most recent local transaction group and returns any emitted delta bytes and diffs.
-    pub fn undo(&mut self) -> Result<Option<(Vec<u8>, Vec<LiveDiffBatch>)>, LiveCrdtError> {
+    pub fn undo(&mut self) -> Result<Option<UndoRedoDelta>, LiveCrdtError> {
         let before = self.doc.oplog_vv();
 
         self.drain_diffs();
@@ -283,7 +286,7 @@ impl LiveDoc {
     }
 
     /// Redoes the most recently undone local transaction group and returns any emitted delta bytes and diffs.
-    pub fn redo(&mut self) -> Result<Option<(Vec<u8>, Vec<LiveDiffBatch>)>, LiveCrdtError> {
+    pub fn redo(&mut self) -> Result<Option<UndoRedoDelta>, LiveCrdtError> {
         let before = self.doc.oplog_vv();
 
         self.drain_diffs();

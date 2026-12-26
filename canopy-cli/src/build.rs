@@ -363,10 +363,10 @@ fn copy_bundled_assets(
     Ok(())
 }
 
+type ResolveAlias = (String, Vec<Option<String>>);
+
 /// Reads `"resolve": { "alias": { ... } }` from `project_dir/nsh.json` when present.
-fn read_project_aliases(
-    project_dir: &Path,
-) -> Result<Vec<(String, Vec<Option<String>>)>, PluginBuildError> {
+fn read_project_aliases(project_dir: &Path) -> Result<Vec<ResolveAlias>, PluginBuildError> {
     let config_path = project_dir.join("nsh.json");
 
     if !config_path.is_file() {
