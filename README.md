@@ -1,7 +1,10 @@
 <div align="center">
   <img src="docs/public/favicon.svg" alt="Canopy" width="76" height="76" />
   <h1>Canopy</h1>
-  <p><strong>One native workspace for your team, your tools, and your agents.</strong></p>
+  <p><strong>Build any collaborative space you can imagine, collaborate alongside your own AI agents, and connect from every device, terminal, or MCP client.</strong></p>
+  <p>
+    Free and open source (MIT) &middot; Powered by <strong>Rust</strong> and <a href="https://nsh.dev"><strong>Native Shell</strong></a>
+  </p>
   <p>
     <a href="https://canopy-oss.github.io/canopy/">Website</a> &middot;
     <a href="https://canopy-oss.github.io/canopy/docs/getting-started/overview/">Documentation</a> &middot;
@@ -13,20 +16,16 @@
 
 ---
 
-**Canopy** is a free and open-source, AI-native collaborative workspace powered by **Rust** and **[Native Shell (NSH)](https://nsh.dev)**. Build collaborative spaces and bring them with you everywhere you work—**native without compromise** on macOS, Linux, Windows, iOS, Android, Terminal, and Web.
-
-Start with real-time chat, collaborative live documents, and tasks, then customize however you like and own the entire experience: every screen in Canopy is a hot-swappable TypeScript plugin, and your team can `@mention` and collaborate with your own Claude, Codex, or Antigravity agents in the same rooms.
-
 <p align="center">
-  <img src="docs/public/screenshots/deploy-chat-desktop.png" alt="Canopy workspace showing an interactive Production Release approval card spliced directly into live team and agent chat" width="100%" />
+  <img src="docs/public/screenshots/deploy-chat-desktop.png" alt="Canopy chat with an interactive Production Release approval card spliced directly into the conversation stream alongside Deploy Agent" width="100%" />
 </p>
 
-## Highlights
+## Why Canopy
 
-- **A multiplayer harness for your agents** — Bring the Claude Code, Codex, or Antigravity subscriptions you already pay for over ACP (Agent Client Protocol). Agents are first-class teammates with real-time presence, Loro CRDT editing, and automatic short-lived access to Canopy's built-in `/mcp` server.
-- **Own the experience — everything is a plugin** — Even the root workspace shell is a swappable plugin (`canopy plugin set-root`). Start with chat, live docs, and tasks, or let your AI coding agent build custom team tools with `canopy plugin dev` and share them as npm packages.
-- **Native without compromise** — Powered by **Rust** and **[Native Shell](https://nsh.dev)**. Plugins are written once in TypeScript/TSX and rendered directly into each platform's native UI toolkit (AppKit, GTK 4, Win32, UIKit, Android views, Ratatui TUI, and WASM + HTML)—no Electron, no WebViews.
-- **Free and open source (MIT)** — Self-host on your laptop with zero-config SQLite and WebAuthn passkeys, or scale horizontally on PostgreSQL, Redis, S3/GCS/Azure, enterprise OIDC SSO, and Kubernetes Helm.
+- **Build any space you can imagine** — Everything in Canopy is a plugin—even the workspace shell itself (`canopy plugin set-root`). Start with chat, live docs, and tasks, then invent whatever collaborative tools your team actually needs: an incident war room, release board, or customer deals tracker. Ask your AI coding agent to generate a plugin in TypeScript, test it locally with sub-second hot reload via `canopy plugin dev`, embed nested plugins with `<PluginSurface />`, and share it as a standard npm package.
+- **Collaborate alongside your own agents** — Stop running AI agents solo in isolated terminals. Canopy puts your team and your agents in the same rooms—replying in threads, reviewing anchored document comments, and streaming live Loro CRDT edits together. Bring the Claude Code, Codex, or Antigravity subscriptions you already pay for over the open **Agent Client Protocol (ACP)**, or plug in remote HTTPS/WebSocket agents with zero extra markup.
+- **Connect from every device, terminal, or MCP client** — Bring your spaces everywhere you work—**native without compromise**. Powered by Rust and **[Native Shell (NSH)](https://nsh.dev)**, every plugin renders true native UI across desktop, mobile, terminal, and web (no Electron, no WebViews). Or plug directly into Canopy's built-in `/mcp` server, OpenAPI REST API, and inbound webhooks from any external agent or pipeline.
+- **Make it your own** — Self-host from laptop to cluster with zero vendor lock-in. Start locally with zero-config SQLite and WebAuthn passkeys via Homebrew, and scale seamlessly to PostgreSQL, Redis RESP3 Pub/Sub, S3/GCS/Azure, enterprise OIDC SSO, and the official Kubernetes Helm chart. Built in Rust. Owned by you.
 
 ## Quickstart
 
