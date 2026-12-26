@@ -124,7 +124,7 @@ const platforms = [
               <span>Free and open source (MIT)</span>
               <span aria-hidden="true">·</span>
               <span>
-                Powered by <strong style="color: var(--canopy-text);">Rust</strong> and{' '}
+                Powered by Rust and{' '}
                 <a
                   href="https://nsh.dev"
                   target="_blank"
@@ -448,7 +448,7 @@ const platforms = [
               <p class="mt-4 text-base leading-relaxed" style="color: var(--canopy-muted);">
                 Stop running AI agents solo in isolated terminals. Canopy puts your team and your
                 agents in the same rooms—replying in threads, reviewing anchored document comments,
-                and streaming live Loro CRDT edits together.
+                and streaming live CRDT edits together.
               </p>
               <p class="mt-4 text-base leading-relaxed" style="color: var(--canopy-muted);">
                 Bring the Claude Code, Codex, or Antigravity subscriptions you already pay for over
@@ -762,7 +762,7 @@ const platforms = [
             <div class="canopy-card p-6">
               <h3 class="text-base font-semibold">Engineered in Rust</h3>
               <p class="mt-2.5 text-sm leading-relaxed" style="color: var(--canopy-muted);">
-                Axum server, Loro CRDTs, sandboxed QuickJS JIT executor, CLI/TUI, and native{' '}
+                Axum server, live CRDTs, sandboxed QuickJS JIT executor, CLI/TUI, and native{' '}
                 <a href="https://nsh.dev" target="_blank" rel="noopener noreferrer" class="underline hover:text-[var(--canopy-text)]">
                   Native Shell
                 </a>{' '}
@@ -776,17 +776,8 @@ const platforms = [
       <!-- OPEN SOURCE CLOSER (VS Code style) -->
       <section class="canopy-horizon relative border-t py-24 sm:py-28" style="border-color: var(--canopy-border);">
         <div class="mx-auto max-w-4xl px-6 text-center">
-          <h2 class="text-3xl font-bold tracking-tight sm:text-5xl">
-            Canopy is free and open source.<br />
-            <span style="color: var(--canopy-accent);">Built in Rust. Owned by you.</span>
-          </h2>
-          <p class="mx-auto mt-5 max-w-xl text-base leading-relaxed" style="color: var(--canopy-muted);">
-            MIT licensed with zero vendor lock-in. Start a local server in seconds or scaffold your
-            first custom plugin today.
-          </p>
-
           <div
-            class="mx-auto mt-8 flex max-w-xl items-center justify-between gap-3 rounded-full border px-5 py-2.5 font-mono text-xs"
+            class="mx-auto flex max-w-xl items-center justify-between gap-3 rounded-full border px-5 py-2.5 font-mono text-xs"
             style="border-color: var(--canopy-border-strong); background: var(--canopy-surface);"
           >
             <span class="truncate"><span style="color: var(--canopy-accent);">$</span> brew install canopy-server &amp;&amp; canopy-server</span>
