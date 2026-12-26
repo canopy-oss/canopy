@@ -9,8 +9,7 @@ use block2::RcBlock;
 use canopy_client::{OAuthAuthorizationRequest, OAuthBrowser, OAuthError};
 use dispatch2::DispatchQueue;
 use objc2::{
-    AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send,
-    rc::Retained,
+    AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
     runtime::ProtocolObject,
 };
 use objc2_authentication_services::{
@@ -101,7 +100,8 @@ fn start_auth_session_on_main(
     callback_scheme: String,
     tx: oneshot::Sender<anyhow::Result<String>>,
 ) {
-    let mtm = MainThreadMarker::new().expect("ASWebAuthenticationSession must start on main thread");
+    let mtm =
+        MainThreadMarker::new().expect("ASWebAuthenticationSession must start on main thread");
 
     let ns_url = match NSURL::URLWithString(&NSString::from_str(&auth_url)) {
         Some(url) => url,

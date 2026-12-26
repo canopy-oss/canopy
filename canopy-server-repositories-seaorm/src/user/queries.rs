@@ -20,8 +20,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         user::{ActiveModel, Column, Entity, Kind, Model, Role, Status},
-        user_group_member,
-        user_identity as identity,
+        user_group_member, user_identity as identity,
     },
     error::user_error,
 };

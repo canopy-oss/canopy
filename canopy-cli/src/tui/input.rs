@@ -1,6 +1,6 @@
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton as CtMouseButton,
-    MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton as CtMouseButton, MouseEvent,
+    MouseEventKind,
 };
 use nsh_platform_tui::{Input, Modifiers, MouseButton, MouseInput, MouseKind};
 
