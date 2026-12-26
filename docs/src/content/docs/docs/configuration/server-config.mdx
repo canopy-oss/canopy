@@ -1,0 +1,213 @@
+---
+title: Server Configuration
+description: Configure canopy-server with defaults, canopy.toml, and CANOPY_SERVER_* environment variables.
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+`canopy-server` is designed to start with zero configuration for local use and layer cleanly into production environments through TOML files and environment variables.
+
+## Configuration precedence
+
+Settings are merged in order from lowest to highest precedence:
+
+1. **Built-in defaults** — safe local defaults out of the box.
+2. **TOML file** — `<data_dir>/canopy.toml` (optional) or the path in `CANOPY_SERVER_CONFIG` (required when explicitly set).
+3. **Environment variables** — `CANOPY_SERVER_*` overrides, using `__` (double underscore) for nested tables.
+
+<Aside type="caution" title="Strict schema validation">
+  Every configuration section rejects unknown fields (`deny_unknown_fields`). A typo in `canopy.toml` or an unrecognized `CANOPY_SERVER_*` variable fails startup immediately rather than silently falling back to defaults.
+</Aside>
+
+### Data directory resolution
+
+Canopy resolves its server data directory in this order:
+
+1. `CANOPY_SERVER_DATA_DIR`, if set and non-empty.
+2. Your operating system's local application data directory:
+   - **macOS**: `~/Library/Application Support/canopy/server`
+   - **Linux**: `$XDG_DATA_HOME/canopy/server` (or `~/.local/share/canopy/server`)
+   - **Windows**: `%LOCALAPPDATA%\canopy\server`
+
+Relative paths in `database.url` (for SQLite), `plugin_cache.directory`, `object_storage.directory`, and `default_plugins.directory` resolve relative to this data directory.
+
+### Zero-conf local mode
+
+When all five of the following are true, `canopy-server` automatically enters **zero-conf local mode**:
+
+- No `canopy.toml` file exists at the resolved config path
+- No static `[[tenants]]` are configured
+- `listen` is bound to a loopback address (default `127.0.0.1:3000`)
+- `CANOPY_SERVER_PUBLIC_ORIGIN` is unset
+- `CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK` is unset
+
+In zero-conf mode, Canopy sets `public_origin = "http://localhost:<port>"` and `allow_insecure_loopback = true`, bootstraps a `default` passkey tenant and owner account on startup, and prints a one-time passkey setup link to stdout.
+
+<Aside type="tip">
+  Always connect via `http://localhost:<port>` (not `127.0.0.1` or `[::1]`) when using passkeys so the WebAuthn relying party ID matches `public_origin`.
+</Aside>
+
+## Example `canopy.toml`
+
+```toml
+listen = "0.0.0.0:3000"
+public_origin = "https://canopy.example.com"
+
+[database]
+url = "postgres://canopy:secret@db.internal:5432/canopy"
+migrate_on_startup = false
+
+[object_storage]
+backend = "bucket"
+url = "s3://canopy-assets"
+prefix = "prod"
+multipart_max_concurrency = 4
+
+[object_storage.options]
+region = "us-east-1"
+
+[event_bus]
+backend = "redis"
+url = "redis://redis.internal:6379/0"
+channel_prefix = "canopy:events"
+channel_capacity = 1024
+
+[default_plugins]
+include_shipped = true
+root = "@canopy/plugin-workspace"
+
+[agents]
+allow_stdio = false
+
+[[tenants]]
+slug = "acme"
+
+[tenants.auth]
+type = "oidc"
+issuer_url = "https://idp.example.com/realms/acme"
+client_id = "canopy"
+client_secret = "replace-me"
+redirect_uri = "https://canopy.example.com/t/acme/api/auth/callback"
+```
+
+## Complete reference
+
+All duration values use human-readable strings such as `"250ms"`, `"35s"`, `"5m"`, or `"24h"`.
+
+### Top-level settings
+
+| TOML key | Default | Environment variable | Description |
+| --- | --- | --- | --- |
+| `listen` | `"127.0.0.1:3000"` | `CANOPY_SERVER_LISTEN` | TCP bind address and port for HTTP, WebSocket, and MCP. |
+| `public_origin` | `"https://localhost:3000"` (`http://localhost:<port>` in zero-conf) | `CANOPY_SERVER_PUBLIC_ORIGIN` | Canonical `scheme://host[:port]` for OAuth, WebAuthn, CORS, webhooks, and ACP callbacks. Must be `https://` unless `allow_insecure_loopback = true`. |
+| `allow_insecure_loopback` | `false` (`true` in zero-conf) | `CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK` | Permits `http://` loopback origins (`localhost`, `127.0.0.0/8`, `::1`), relaxes HTTPS cookie/OAuth/ACP checks, and disables plugin asset caching. |
+
+### `[database]`
+
+| TOML key | Default | Environment variable | Description |
+| --- | --- | --- | --- |
+| `database.url` | `"sqlite://canopy.db"` | `CANOPY_SERVER_DATABASE__URL` | Connection URL (`sqlite:`, `postgres://`, or `postgresql://`). |
+| `database.migrate_on_startup` | `true` | `CANOPY_SERVER_DATABASE__MIGRATE_ON_STARTUP` | Runs migrations, registers OAuth clients, syncs default plugins, and bootstraps tenants on startup. Set `false` in multi-replica clusters and run `canopy-server migrate` separately. |
+| `database.sweep_expired` | `true` | `CANOPY_SERVER_DATABASE__SWEEP_EXPIRED` | Enables or disables all periodic cleanup sweepers in the worker runtime. |
+
+### `[session]` & `[oidc_provider_cache]`
+
+| TOML key | Default | Environment variable | Description |
+| --- | --- | --- | --- |
+| `session.lifetime_seconds` | `604800` (7 days) | `CANOPY_SERVER_SESSION__LIFETIME_SECONDS` | Sliding idle timeout for browser sessions. Must be `> 0`. |
+| `session.max_lifetime_seconds` | `2592000` (30 days) | `CANOPY_SERVER_SESSION__MAX_LIFETIME_SECONDS` | Absolute maximum lifetime regardless of activity. Must be `>= lifetime_seconds`. |
+| `session.refresh_interval_seconds` | `3600` (1 hour) | `CANOPY_SERVER_SESSION__REFRESH_INTERVAL_SECONDS` | Minimum elapsed seconds before extending an active session in storage. |
+| `oidc_provider_cache.ttl` | `"5m"` | `CANOPY_SERVER_OIDC_PROVIDER_CACHE__TTL` | Cache TTL for OIDC issuer discovery documents. |
+| `oidc_provider_cache.max_capacity` | `1024` | `CANOPY_SERVER_OIDC_PROVIDER_CACHE__MAX_CAPACITY` | Max number of cached OIDC issuer entries. |
+
+### `[object_storage]`, `[plugin_storage]`, `[plugin_cache]`, & `[user_profile_storage]`
+
+| TOML key | Default | Environment variable | Description |
+| --- | --- | --- | --- |
+| `object_storage.backend` | `"disk"` | `CANOPY_SERVER_OBJECT_STORAGE__BACKEND` | `"disk"` (local filesystem) or `"bucket"` (S3/GCS/Azure via `object_store`). |
+| `object_storage.directory` | `"files"` | `CANOPY_SERVER_OBJECT_STORAGE__DIRECTORY` | Local directory for `backend = "disk"`. |
+| `object_storage.url` | *(required for bucket)* | `CANOPY_SERVER_OBJECT_STORAGE__URL` | Bucket URL (`s3://...`, `gs://...`, `az://...`). |
+| `object_storage.prefix` | *(none)* | `CANOPY_SERVER_OBJECT_STORAGE__PREFIX` | Optional key prefix layered after any bucket URL path. |
+| `object_storage.options` | `{}` | `CANOPY_SERVER_OBJECT_STORAGE__OPTIONS__<KEY>` | Cloud provider options (for example `region = "us-east-1"`, `endpoint`). |
+| `object_storage.multipart_max_concurrency` | `2` | `CANOPY_SERVER_OBJECT_STORAGE__MULTIPART_MAX_CONCURRENCY` | Max concurrent multipart upload parts for `backend = "bucket"`. |
+| `plugin_storage.prefix` | `"plugins"` | `CANOPY_SERVER_PLUGIN_STORAGE__PREFIX` | Object storage prefix for canonical plugin `.tgz` archives. |
+| `plugin_storage.max_archive_bytes` | `67108864` (64 MiB) | `CANOPY_SERVER_PLUGIN_STORAGE__MAX_ARCHIVE_BYTES` | Maximum compressed `.tgz` archive upload size. |
+| `plugin_cache.directory` | `"plugin-cache"` | `CANOPY_SERVER_PLUGIN_CACHE__DIRECTORY` | Local LRU cache directory for uncompressed plugin files. |
+| `plugin_cache.max_bytes` | `1073741824` (1 GiB) | `CANOPY_SERVER_PLUGIN_CACHE__MAX_BYTES` | Maximum byte size of the local plugin cache. |
+| `user_profile_storage.prefix` | `"user-profiles"` | `CANOPY_SERVER_USER_PROFILE_STORAGE__PREFIX` | Object storage prefix for user profile avatars. |
+
+### `[default_plugins]`
+
+| TOML key | Default | Environment variable | Description |
+| --- | --- | --- | --- |
+| `default_plugins.include_shipped` | `true` | `CANOPY_SERVER_DEFAULT_PLUGINS__INCLUDE_SHIPPED` | Loads bundled `.tgz` plugins from `<prefix>/share/canopy/plugins`. |
+| `default_plugins.directory` | *(optional `<data_dir>/plugins`)* | `CANOPY_SERVER_DEFAULT_PLUGINS__DIRECTORY` | Drop-in `.tgz` plugin directory layered over shipped plugins. Must exist if explicitly configured. |
+| `default_plugins.root` | `"@canopy/plugin-workspace"` | `CANOPY_SERVER_DEFAULT_PLUGINS__ROOT` | Default root plugin instantiated for new tenants. Set to `false` or `""` to disable. |
+| `default_plugins.root_config` | `{}` | `CANOPY_SERVER_DEFAULT_PLUGINS__ROOT_CONFIG__<KEY>` | Initial JSON config object passed to newly instantiated root plugins. |
+
+### `[rpc]` & `[plugin_executor]`
+
+| TOML key | Default | Environment variable | Description |
+| --- | --- | --- | --- |
+| `rpc.max_payload_bytes` | `1048576` (1 MiB) | `CANOPY_SERVER_RPC__MAX_PAYLOAD_BYTES` | Max serialized byte size for RPC arguments, responses, events, and errors. |
+| `rpc.max_live_update_bytes` | `262144` (256 KiB) | `CANOPY_SERVER_RPC__MAX_LIVE_UPDATE_BYTES` | Max byte size of a single LiveObject CRDT update written from plugin RPCs. |
+| `rpc.max_live_document_bytes` | `16777216` (16 MiB) | `CANOPY_SERVER_RPC__MAX_LIVE_DOCUMENT_BYTES` | Max total LiveObject document byte size enforced on plugin writes. |
+| `rpc.idempotency.ttl` | `"24h"` | `CANOPY_SERVER_RPC__IDEMPOTENCY__TTL` | Retention duration for cached idempotent RPC responses. |
+| `rpc.idempotency.lease_duration` | `"35s"` | `CANOPY_SERVER_RPC__IDEMPOTENCY__LEASE_DURATION` | In-flight processing lease before a stalled idempotent request can be reclaimed. |
+| `plugin_executor.invocation_timeout` | `"5s"` | `CANOPY_SERVER_PLUGIN_EXECUTOR__INVOCATION_TIMEOUT` | Wall-clock interrupt timeout per QuickJS `describe` or `invoke` call. |
+| `plugin_executor.max_module_bytes` | `16777216` (16 MiB) | `CANOPY_SERVER_PLUGIN_EXECUTOR__MAX_MODULE_BYTES` | Max size of a plugin's bundled `server.js`. |
+| `plugin_executor.max_memory_bytes` | `67108864` (64 MiB) | `CANOPY_SERVER_PLUGIN_EXECUTOR__MAX_MEMORY_BYTES` | Per-invocation QuickJS heap limit. |
+| `plugin_executor.max_stack_bytes` | `1048576` (1 MiB) | `CANOPY_SERVER_PLUGIN_EXECUTOR__MAX_STACK_BYTES` | Per-invocation QuickJS call stack limit. |
+| `plugin_executor.manifest_cache_capacity` | `256` | `CANOPY_SERVER_PLUGIN_EXECUTOR__MANIFEST_CACHE_CAPACITY` | In-memory cache capacity for parsed plugin manifests (`None` disables caching). |
+
+### `[agents]`, `[events]`, `[live]`, & `[event_bus]`
+
+| TOML key | Default | Environment variable | Description |
+| --- | --- | --- | --- |
+| `agents.allow_stdio` | `false` | `CANOPY_SERVER_AGENTS__ALLOW_STDIO` | Allows ACP agents configured with local `stdio` subprocess transport. Keep `false` on untrusted multi-tenant hosts. |
+| `events.max_subscriptions` | `64` | `CANOPY_SERVER_EVENTS__MAX_SUBSCRIPTIONS` | Max concurrent plugin event subscriptions per WebSocket connection. |
+| `live.max_update_bytes` | `262144` (256 KiB) | `CANOPY_SERVER_LIVE__MAX_UPDATE_BYTES` | Max size of a WebSocket LiveObject CRDT update frame. |
+| `live.max_presence_bytes` | `16384` (16 KiB) | `CANOPY_SERVER_LIVE__MAX_PRESENCE_BYTES` | Max size of an ephemeral presence frame. |
+| `live.max_document_bytes` | `16777216` (16 MiB) | `CANOPY_SERVER_LIVE__MAX_DOCUMENT_BYTES` | Max persisted LiveObject document size. |
+| `live.inline_snapshot_limit_bytes` | `524288` (512 KiB) | `CANOPY_SERVER_LIVE__INLINE_SNAPSHOT_LIMIT_BYTES` | Snapshots larger than this switch from inline WebSocket sync to HTTP fetch. |
+| `live.compaction_update_threshold` | `200` | `CANOPY_SERVER_LIVE__COMPACTION_UPDATE_THRESHOLD` | Tail update count that triggers background CRDT compaction. |
+| `live.compaction_bytes_threshold` | `524288` (512 KiB) | `CANOPY_SERVER_LIVE__COMPACTION_BYTES_THRESHOLD` | Document size threshold (with tail updates) that triggers compaction. |
+| `live.max_updates_per_second` | `60` | `CANOPY_SERVER_LIVE__MAX_UPDATES_PER_SECOND` | Per-connection token-bucket limit for CRDT updates. |
+| `live.max_presence_per_second` | `60` | `CANOPY_SERVER_LIVE__MAX_PRESENCE_PER_SECOND` | Per-connection token-bucket limit for presence frames. |
+| `event_bus.backend` | `"local"` | `CANOPY_SERVER_EVENT_BUS__BACKEND` | `"local"` (in-memory) or `"redis"` (RESP3 Pub/Sub for multi-replica scaling). |
+| `event_bus.channel_capacity` | `256` | `CANOPY_SERVER_EVENT_BUS__CHANNEL_CAPACITY` | Per-channel local Tokio broadcast buffer capacity. |
+| `event_bus.url` | *(required for redis)* | `CANOPY_SERVER_EVENT_BUS__URL` | Redis URL (`redis://`, `rediss://`, `redis+unix://`, or `unix://`). |
+| `event_bus.channel_prefix` | `"canopy:events"` | `CANOPY_SERVER_EVENT_BUS__CHANNEL_PREFIX` | Redis Pub/Sub channel prefix. |
+
+### `[worker]` & `[worker.sweeps.*]`
+
+| TOML key | Default | Environment variable | Description |
+| --- | --- | --- | --- |
+| `worker.enabled` | `true` | `CANOPY_SERVER_WORKER__ENABLED` | Runs the background worker inside `canopy-server serve`. Set `false` when running dedicated `canopy-server worker` pods. |
+| `worker.queue.poll_interval` | `"250ms"` | `CANOPY_SERVER_WORKER__QUEUE__POLL_INTERVAL` | Idle polling cadence for claiming durable background jobs. |
+| `worker.queue.concurrency` | `16` | `CANOPY_SERVER_WORKER__QUEUE__CONCURRENCY` | Maximum concurrent background jobs per worker process. |
+| `worker.queue.lease_duration` | `"60s"` | `CANOPY_SERVER_WORKER__QUEUE__LEASE_DURATION` | Claim lease duration for in-flight jobs. |
+| `worker.queue.heartbeat_interval` | `"20s"` | `CANOPY_SERVER_WORKER__QUEUE__HEARTBEAT_INTERVAL` | Heartbeat interval extending active job leases. |
+| `worker.queue.retry_base_delay` | `"2s"` | `CANOPY_SERVER_WORKER__QUEUE__RETRY_BASE_DELAY` | Initial exponential backoff delay for retryable errors. |
+| `worker.queue.retry_max_delay` | `"5m"` | `CANOPY_SERVER_WORKER__QUEUE__RETRY_MAX_DELAY` | Maximum retry backoff delay. |
+| `worker.sweeps.idempotency_keys` | `interval = "60s"`, `batch_size = 1000` | `CANOPY_SERVER_WORKER__SWEEPS__IDEMPOTENCY_KEYS__*` | Cleans up expired RPC idempotency keys. |
+| `worker.sweeps.terminal_tasks` | `interval = "60s"`, `batch_size = 1000`, `retention = "24h"` | `CANOPY_SERVER_WORKER__SWEEPS__TERMINAL_TASKS__*` | Prunes finished/failed background tasks past retention. |
+| `worker.sweeps.sessions` | `interval = "60s"` | `CANOPY_SERVER_WORKER__SWEEPS__SESSIONS__INTERVAL` | Purges expired browser sessions. |
+| `worker.sweeps.oauth_storage` | `interval = "60s"` | `CANOPY_SERVER_WORKER__SWEEPS__OAUTH_STORAGE__INTERVAL` | Purges expired OAuth tokens and authorization codes. |
+| `worker.sweeps.pending_oauth` | `interval = "60s"` | `CANOPY_SERVER_WORKER__SWEEPS__PENDING_OAUTH__INTERVAL` | Purges expired OAuth consent requests. |
+| `worker.sweeps.pending_logins` | `interval = "60s"` | `CANOPY_SERVER_WORKER__SWEEPS__PENDING_LOGINS__INTERVAL` | Purges expired OIDC login transactions. |
+| `worker.sweeps.plugin_blobs` | `interval = "5m"`, `grace_period = "15m"`, `batch_size = 100` | `CANOPY_SERVER_WORKER__SWEEPS__PLUGIN_BLOBS__*` | Garbage-collects unreferenced plugin `.tgz` archives from object storage and DB. |
+
+### `[[tenants]]`
+
+Static tenants declared in `canopy.toml` are created or synchronized during `canopy-server migrate` and on startup (when `database.migrate_on_startup = true`). See [Tenants & Authentication](../../administration/tenants-auth/) for full details on `passkey`, `oidc`, and `disabled` tenant auth modes.
+
+### Additional runtime environment variables
+
+Outside of `canopy.toml`, `canopy-server` also reads:
+
+- `CANOPY_SERVER_CONFIG` — explicit path to a required `canopy.toml`.
+- `CANOPY_SERVER_DATA_DIR` — explicit server data directory.
+- `CANOPY_NSH_WEB_DIR` — overrides the embedded web UI assets with a local directory.
+- `RUST_LOG` — standard `tracing` log filter (for example `RUST_LOG=info,canopy_server=debug`).
+- Standard cloud storage credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `GOOGLE_SERVICE_ACCOUNT`, Azure env vars) when using `object_storage.backend = "bucket"`.

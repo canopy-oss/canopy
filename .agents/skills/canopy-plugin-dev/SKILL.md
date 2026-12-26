@@ -11,13 +11,13 @@ Use this workflow whenever creating or iterating on a Canopy plugin (TypeScript 
 
 ```bash
 # External / published SDK:
-canopy plugin new acme/notes
+canopy plugin new @acme/notes
 
 # Inside the Canopy monorepo (links local canopy-plugin SDK directly):
-canopy plugin new acme/notes --plugin-sdk ./canopy-plugin
+canopy plugin new @acme/notes --plugin-sdk ./canopy-plugin
 ```
 
-This creates `canopy-plugin.toml`, `package.json`, `tsconfig.json`, optional `nsh.json`, `src/service.ts`, and `src/frontend.tsx`.
+This creates `package.json`, `tsconfig.json`, optional `nsh.json`, `src/service.ts`, and `src/frontend.tsx`.
 
 ## 2. Start the Local Hot-Reload Workbench
 
@@ -25,11 +25,10 @@ This creates `canopy-plugin.toml`, `package.json`, `tsconfig.json`, optional `ns
 # Single plugin (uses embedded NSH web runtime in release builds or target/nsh-web in-repo):
 canopy plugin dev ./notes --port 4173 --plugin-sdk ./canopy-plugin
 
-# Composite plugin with local hot-reloading children and/or remote OCI fallback:
+# Composite plugin with local hot-reloading children:
 canopy plugin dev plugins/workspace \
   --child plugins/chat \
   --child plugins/todo \
-  --plugin-source http://127.0.0.1:5000 \
   --seed ./dev-seed.json \
   --plugin-sdk ./canopy-plugin
 ```
@@ -75,7 +74,7 @@ curl -s -X POST http://127.0.0.1:4173/__dev/agents/config \
 # Trigger a scripted RPC call as an agent (e.g., replying in a chat thread)
 curl -s -X POST http://127.0.0.1:4173/__dev/agents/respond \
   -H 'Content-Type: application/json' \
-  -d '{"agentId":"coder","function":"reply","args":["<thread-id>","Done!"]}'
+  -d '{"agentId":"coder","function":"reply","args":["<thread-id>",{"type":"text","body":"Done!"}]}'
 
 # Reset all in-memory objects and logs (re-applies --seed if provided)
 curl -s -X POST http://127.0.0.1:4173/__dev/reset

@@ -1,0 +1,69 @@
+---
+title: Real-Time & Live CRDTs
+description: Collaborative real-time state, ephemeral presence, offline reconciliation, and live AI agent editing powered by Loro CRDTs.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Canopy gives every plugin two complementary real-time primitives out of the box:
+
+1. **Plugin Event Bus (`/api/events`)** — JSON pub/sub for domain events (`todo.created`, `chat.message_created`, custom workflow notifications) and event-driven ACP agent wakeups.
+2. **LiveObjects (`/api/live/{id}/ws`)** — Conflict-free replicated data types (CRDTs) powered by **Loro** for low-latency collaborative editing, rich text, structured trees, remote carets, and ephemeral presence.
+
+## LiveObjects CRDT engine (`canopy-live-crdt`)
+
+Every LiveObject is a Loro document framed with a 1-byte version tag (`ENGINE_TAG_LORO_V1 = 0x01`) supporting six composable container types:
+
+| Container | Schema helper | Typical use |
+| --- | --- | --- |
+| **Map** | `liveMap<T>()` | Key-value metadata, records, nested container graphs |
+| **List** | `liveList<T>()` | Ordered sequences |
+| **Movable List** | `liveMovableList<T>()` | Reorderable boards, columns, playlists |
+| **Tree** | `liveTree<Meta>()` | Hierarchical outlines, org charts, folders (with fractional indexing) |
+| **Text** | `liveText()` | Collaborative rich text / Markdown with inline marks and Myers diff updates |
+| **Counter** | `liveCounter()` | Distributed numeric counters |
+
+### Shared schema across server and clients
+
+Define a schema once in a zero-UI-dependency module using `@canopy/plugin-sdk/live`, then share it between your QuickJS `service.ts` and your NSH `frontend.tsx`:
+
+```ts
+import { liveMap, liveSchema, liveText } from "@canopy/plugin-sdk/live";
+
+export const SpecSchema = liveSchema("spec.v1", {
+  meta: liveMap<{ title: string; status: string }>(),
+  body: liveText(),
+});
+```
+
+- **From the frontend**: Call `useLiveObject(SpecSchema, objectId)` to receive reactive signals (`snapshot()`, `useSelector()`, `status()`, `canUndo()`, `canRedo()`, `presence.peers()`) and apply optimistic transactions with `live.transact((tx) => { ... })`.
+- **From QuickJS RPCs (and AI agents via MCP)**: Call `this.runtime.readLiveObject(id)` and `this.runtime.mutateLiveObject(id, ops)` inside a plugin RPC. When an AI agent invokes an RPC over MCP, its CRDT deltas commit transactionally and stream live into every open human client in milliseconds.
+
+## Binary CBOR sync protocol
+
+LiveObjects sync over a versioned binary WebSocket (`/api/live/{id}/ws`) encoded with CBOR (`LIVE_PROTOCOL_VERSION = 1`):
+
+1. **Version-vector handshake**: On connect (or reconnect), the client sends its Loro `VersionVector`. The server computes a minimal binary delta (`ExportMode::Updates`), or a full snapshot if the peer is new or behind a shallow compaction frontier.
+2. **Inline vs. HTTP snapshot hydration**: Payloads up to `512 KiB` (`live.inline_snapshot_limit_bytes`) stream inline over the WebSocket; larger documents signal `FetchHttp` so the client downloads the snapshot from `GET /api/live/{id}` (`x-canopy-live-seq`) while buffering concurrent updates.
+3. **Offline queue & reconciliation**: Unacknowledged local mutations and undo/redo operations queue in `pending_txs` inside the Rust `LiveObjectClient`. Reconnects use exponential backoff (`1s` → `30s`), automatically replaying pending writes even across shallow snapshot resets.
+4. **Local-only Undo/Redo**: Powered by Loro's `UndoManager` (`500ms` merge window, ignoring `"remote"` origins) with named undo groups for smooth drag/editing gestures.
+
+## Ephemeral presence & awareness
+
+Each LiveObject carries a built-in TTL-based `LiveEphemeralStore` (default `30s` timeout) for cursors, text selections, active collaborators, and viewport state:
+
+- Clients publish throttled presence via `live.presence.set(...)` (default `50ms` throttle).
+- The server keys entries by `peer:<userId>:<connId>`, injects the authoritative `userId`, broadcasts updates to peers, and emits an immediate tombstone when a client disconnects.
+- Built-in SDK helpers (`bindRichEditor`, `bindCodeEditor`, `peerColorForId`) wire NSH editors directly to `liveText()` with remote carets and selection highlights.
+
+## Persistence, compaction & multi-node fanout
+
+LiveObjects persist across three database tables (`live_objects`, append-only `live_object_updates` WAL, and compacted `live_object_snapshots`), all cascade-deleted if their owning plugin instance is removed.
+
+- **Automatic background compaction**: When tail updates exceed `200` (`live.compaction_update_threshold`) or total size exceeds `512 KiB` (`live.compaction_bytes_threshold`), the worker enqueues a deduplicated `live_object.compact` job (switching to state-only shallow snapshots above `2 MiB`).
+- **Rate limits & guardrails**: Default per-connection limits of `60 updates/s`, `60 presence/s`, `256 KiB` max update, `16 KiB` max presence, and `16 MiB` max document size—all tunable in `[live]` inside [Server Configuration](../../configuration/server-config/).
+- **Horizontal scaling**: With `[event_bus] backend = "redis"`, `Ops`, `Presence`, and `Control` (`AccessUpdated`, `Closed`, `Compacted`) channels fan out transparently across all API pods.
+
+<Aside type="note">
+  Plugin events (`/api/events`) obey the same access policies and Redis fanout, with a default limit of `64` concurrent subscriptions per connection (`events.max_subscriptions`).
+</Aside>

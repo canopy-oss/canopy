@@ -1,0 +1,81 @@
+---
+title: CLI Reference
+description: Complete command and flag reference for the canopy CLI and canopy-server binary.
+---
+
+Canopy ships two primary binaries: `canopy` (client, TUI, tenant administration, and plugin toolchain) and `canopy-server` (server, migrations, worker, and passkey setup).
+
+## `canopy` global flags & environment variables
+
+| Flag | Environment variable | Description |
+| --- | --- | --- |
+| `--profile <NAME>` | `CANOPY_CLI_PROFILE` | Saved profile name (default: `default`). |
+| `--server <ORIGIN>` | `CANOPY_CLI_SERVER` | Server origin override (e.g. `https://canopy.example.com`). |
+| `--token <TOKEN>` | `CANOPY_CLI_ACCESS_TOKEN` | Bearer token override (OAuth access token or `cnp_` API token). |
+| — | `CANOPY_CLI_CONFIG_DIR` | Config directory override (default: `<OS config dir>/canopy/cli`). |
+| — | `CANOPY_CLI_CREDENTIAL_STORE` | `file` (default, `0600` `credentials.json`) or `keyring`. |
+
+Passing both `--server` and `--token` connects directly without reading saved profiles.
+
+## Authentication, profiles & TUI
+
+| Command | Flags & arguments | Description |
+| --- | --- | --- |
+| `canopy auth login` | `--server <ORIGIN>` `[--tenant <SLUG>]` `[--no-browser]` `[--admin]` | Browser OAuth 2.1 + PKCE login. `--admin` requests `api:admin:read` and `api:admin:write`. |
+| `canopy auth status` | — | Verify saved credentials and print the signed-in user. |
+| `canopy auth logout` | — | Revoke current CLI credentials. |
+| `canopy whoami` | — | Alias for `canopy auth status`. |
+| `canopy profile list` | — | List saved server profiles. |
+| `canopy group list` | — | List groups in the current tenant. |
+| `canopy tui` | — | Launch the interactive terminal UI (`Alt+Tab` switches focus, `Ctrl+Q` / `Ctrl+C` quits). |
+
+## Plugin development & management (`canopy plugin`)
+
+| Command | Flags & arguments | Description |
+| --- | --- | --- |
+| `canopy plugin new` | `<NAME>` `[--dir <DIR>]` `[--version <SEMVER>]` `[--plugin-sdk <PATH>]` | Scaffold a TypeScript/NSH plugin project (default version `0.1.0`). |
+| `canopy plugin dev` | `[DIR]` `[--port <U16>]` `[--plugin-sdk <PATH>]` `[--web-assets <PATH>]` `[--config <JSON_OR_FILE>]` `[--seed <FILE>]` `[--child <DIR>]...` | Start the local hot-reload plugin workbench (default port `4173`). |
+| `canopy plugin build` | `[--manifest-path <PATH>]` `[-o\|--output <DIR>]` | Bundle NSH frontend (`frontend.js`) and optional QuickJS backend (`server.js`) into `dist/files/`. |
+| `canopy plugin add` | `<TARGET>` | Install/update a plugin from an npm spec or local directory into the current tenant. |
+| `canopy plugin list` | — | List installed plugins (merged server defaults + tenant overrides). |
+| `canopy plugin remove` | `<NAME>` | Remove a tenant plugin or disable a server default plugin. |
+| `canopy plugin enable` | `<NAME>` | Re-enable a server default plugin (removes any tenant override). |
+| `canopy plugin set-root` | `<NAME>` `[--config <JSON_OBJECT>]` | Instantiate an installed plugin as the tenant's root plugin. |
+| `canopy plugin discover` | — | Print the tenant's root plugin instance ID, name, and version. |
+| `canopy plugin describe` | `<INSTANCE_ID>` | Print the plugin instance's RPC manifest JSON. |
+| `canopy plugin invoke` | `<INSTANCE_ID> <FUNCTION>` `[--data <JSON>]` | Invoke an RPC method on a plugin instance (default `--data "{}"`). |
+
+## Agents (`canopy agent`)
+
+| Command | Flags & arguments | Description |
+| --- | --- | --- |
+| `canopy agent create` | `--name <NAME>` `[--description <DESC>]` `[--system-prompt <PROMPT>]` (`--endpoint-url <URL>` `[--bearer-token <TOKEN>]` `[--header <K=V>]...` \| `--command <CMD>` `[--arg <ARG>]...` `[--env <K=V>]...`) `[--mcp-token-ttl-seconds <U64>]` `[--role <member\|admin>]` | Create an ACP agent user (`acp_http` or `acp_stdio`). |
+| `canopy agent list` | — | List tenant agent users. |
+| `canopy agent get` | `<ID>` | Print JSON details for one agent user. |
+| `canopy agent update` | `<ID>` `[--name ...]` `[--description ... \| --clear-description]` `[--system-prompt ... \| --clear-system-prompt]` `[transport flags]` `[--role ...]` `[--status <active\|inactive>]` | Update an agent user. |
+| `canopy agent delete` | `<ID>` | Delete an agent user. |
+
+## Service accounts, tokens & webhooks (`canopy service-account`)
+
+| Command | Flags & arguments | Description |
+| --- | --- | --- |
+| `canopy service-account create` | `--name <NAME>` `[--description <DESC>]` `[--role <member\|admin>]` | Create a service account. |
+| `canopy service-account list` | — | List tenant service accounts. |
+| `canopy service-account get` | `<ID>` | Print JSON details for one service account. |
+| `canopy service-account update` | `<ID>` `[--name ...]` `[--description ... \| --clear-description]` `[--role ...]` `[--status <active\|inactive>]` | Update a service account. |
+| `canopy service-account delete` | `<ID>` | Delete a service account and cascade its tokens/webhooks. |
+| `canopy service-account token create` | `<SA_ID>` `--name <NAME>` `--scope <SCOPE>...` `[--expires-at <RFC3339>]` | Mint a scoped `cnp_` API token. |
+| `canopy service-account token list` | `<SA_ID>` | List API tokens for a service account. |
+| `canopy service-account token revoke` | `<SA_ID> <TOKEN_ID>` | Revoke an API token. |
+| `canopy service-account webhook create` | `<SA_ID>` `--name <NAME>` `--plugin-instance-id <UUID>` `--function <FN>` `[--expires-at <RFC3339>]` | Create a `cwh_` inbound webhook bound to a plugin RPC. |
+| `canopy service-account webhook list` | `<SA_ID>` | List inbound webhooks for a service account. |
+| `canopy service-account webhook delete` | `<SA_ID> <WEBHOOK_ID>` | Delete an inbound webhook. |
+
+## `canopy-server` subcommands
+
+| Command | Description |
+| --- | --- |
+| `canopy-server` / `canopy-server serve` | Run the HTTP, WebSocket, and MCP server (plus in-process worker when `worker.enabled = true`). |
+| `canopy-server migrate` | One-shot migration job: runs SeaORM migrations, syncs default plugins, registers first-party OAuth clients, and ensures static tenants. |
+| `canopy-server worker` | Run the standalone background task queue worker and periodic sweepers. |
+| `canopy-server tenant setup [slug] [--open]` | Mint (and optionally open in browser) a 30-minute one-time passkey setup link. |

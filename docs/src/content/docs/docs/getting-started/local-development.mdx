@@ -1,0 +1,86 @@
+---
+title: Local Development
+description: Run the local Canopy development environment with built-in passkeys and optional custom SSO tenants.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+For developing Canopy itself—building first-party plugins from source, testing local ACP agents, or wiring up your own local OIDC identity provider—the repository includes a single-command development workflow powered by `just dev` (`scripts/dev.sh`).
+
+## Prerequisites
+
+- **Rust** toolchain with `wasm32-unknown-unknown` and `wasm-bindgen-cli` (`0.2.128`)
+- **Node.js** & `npm`
+- **Python 3**, `curl`, and `just`
+
+## Start the dev environment
+
+```bash
+just dev
+```
+
+Pressing `Ctrl-C` cleanly stops `canopy-server` and removes temporary build staging directories.
+
+### What `just dev` sets up
+
+1. Compiles `canopy-server` and the `canopy` CLI in one Cargo pass.
+2. Builds and packs the first-party plugins (`workspace`, `chat`, `todo`, `document`) from source into a temporary staging directory.
+3. Boots `canopy-server` with `allow_insecure_loopback = true`, `agents.allow_stdio = true`, the built-in `default` **passkey** tenant, and any extra tenants/overrides from `dev/canopy.local.toml`.
+
+On first launch, `canopy-server` creates an owner user in the `default` tenant and prints a one-time passkey enrollment link in the terminal. You can generate a new link anytime:
+
+```bash
+./target/debug/canopy-server tenant setup default --open
+```
+
+## Custom dev tenants & SSO (`dev/canopy.local.toml`)
+
+By default, `just dev` runs with zero external dependencies using the local `default` passkey tenant. To test OIDC SSO (for example against your own local Keycloak, Dex, or Authelia instance) or override server settings without modifying tracked files:
+
+1. Copy `dev/canopy.example.toml` to `dev/canopy.local.toml` (git-ignored) — or point `CANOPY_SERVER_CONFIG` at a custom file.
+2. Add your extra `[[tenants]]` blocks (the `default` passkey tenant is still ensured automatically unless you define your own `default` tenant):
+
+```toml
+[[tenants]]
+slug = "acme"
+
+[tenants.auth]
+type = "oidc"
+issuer_url = "http://localhost:8080/realms/canopy-dev"
+client_id = "canopy-web"
+client_secret = "canopy-dev-client-secret"
+# Optional: defaults to <public_origin>/t/<slug>/api/auth/callback
+redirect_uri = "http://localhost:3000/t/acme/api/auth/callback"
+```
+
+Register `http://localhost:3000/t/acme/api/auth/callback` as the allowed redirect URI in your local IdP.
+
+If you want `just dev` to automatically start and stop local dependency containers (such as a local IdP), place a git-ignored Docker Compose file at `dev/compose.local.yaml` — `scripts/dev.sh` runs `docker compose -f dev/compose.local.yaml -p canopy-dev up -d --wait` when present and stops it on `Ctrl-C`.
+
+## Local ACP agents
+
+Because `just dev` enables `agents.allow_stdio = true`, you can register local stdio ACP agents directly with the CLI once signed in (`canopy auth login`):
+
+```bash
+canopy agent create --name "Code Reviewer" --transport stdio --command claude-code-acp
+```
+
+## Useful workspace recipes
+
+```bash
+# List all available just commands
+just
+
+# Regenerate or verify the OpenAPI contract (openapi.json)
+just openapi-generate
+just openapi-check
+
+# Regenerate TypeScript SDK wire types and NSH ambient declarations
+just plugin-sdk-generate
+
+# Launch the native desktop app against your local server
+cargo run -p canopy-app-native
+
+# Launch the iOS Simulator client
+just run ios
+```

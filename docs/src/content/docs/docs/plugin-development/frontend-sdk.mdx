@@ -1,0 +1,122 @@
+---
+title: Frontend SDK Reference
+description: Complete reference for @canopy/plugin-sdk/client, CanopyProvider, useCanopy, PluginSurface, LiveObjects hooks, and NSH UI primitives.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Canopy plugin UIs are written in TypeScript/TSX against **NSH** (`nsh`, `nsh/base`, `nsh-longbridge`) and `@canopy/plugin-sdk/client`. NSH uses fine-grained SolidJS-style reactivity (`signal`, `computed`, `effect`, `cleanup`)—read signals by calling them as functions (`value()`).
+
+## `<CanopyProvider>` & `useCanopy<Service>()`
+
+Wrap your mounted root component in `<CanopyProvider>` so Canopy automatically wires host theme CSS variables, light/dark color scheme, and host push channels with automatic cleanup:
+
+```tsx
+import { mount } from "nsh";
+import { CanopyProvider, useCanopy } from "@canopy/plugin-sdk/client";
+import type MyService from "./service";
+
+function App() {
+  const {
+    rpc,           // Typed proxy calling host `canopy.rpc` for every @rpc method
+    linkState,     // Accessor<"connected" | "disconnected">
+    theme,         // Accessor<CanopyTheme | null>
+    currentUser,   // Accessor<UserProfile | null>
+    tenant,        // Accessor<{ slug: string; name: string } | null>
+    onEvent,       // Strictly typed live event subscription (auto-cleaned)
+    getUsers,      // (ids: readonly string[]) => Promise<Record<string, UserProfile>>
+    listUsers,     // (query?: UserQuery) => Promise<UserPage>
+    useUser,       // (id | Accessor<id>) => Accessor<UserProfile | null>
+    useUsers,      // (ids | Accessor<ids>) => Accessor<Record<string, UserProfile>>
+    useLiveObject, // (schema, objectId, options?) => LiveObjectHandle<S, P>
+    setRailHidden, // (hidden: boolean) => Promise<void>
+  } = useCanopy<MyService>();
+  // ...
+}
+
+mount(() => (
+  <CanopyProvider>
+    <App />
+  </CanopyProvider>
+));
+```
+
+### Subscribing to live events (`onEvent`)
+
+`onEvent` supports both a typed handler map and a discriminated-union callback, automatically unsubscribing on component cleanup:
+
+```ts
+// Handler map
+onEvent({
+  "todo.created": (todo) => items.set([...items(), todo]),
+  "todo.deleted": ({ id }) => items.set(items().filter((t) => t.id !== id)),
+});
+
+// Discriminated union callback
+onEvent((event) => {
+  if (event.name === "todo.updated") {
+    // event.payload is typed from your Events class
+  }
+});
+```
+
+## Reactive LiveObjects (`useLiveObject`)
+
+Open a collaborative Loro CRDT document backed by the Rust host replica:
+
+```ts
+const doc = useLiveObject(DocumentSchema, objectId, {
+  presenceThrottleMs: 50,
+  initialPresence: { cursor: null },
+});
+```
+
+### `LiveObjectHandle` members
+
+| Member | Type / Signature | Purpose |
+| --- | --- | --- |
+| `status` | `Accessor<"loading" \| "synced" \| "offline" \| "error" \| "closed">` | Current sync lifecycle state. |
+| `writable` | `Accessor<boolean>` | Whether the current user has write permission. |
+| `hasPendingWrites` | `Accessor<boolean>` | True while local mutations await server acknowledgement. |
+| `version` | `Accessor<number>` | Monotonic counter incremented on every diff. |
+| `canUndo` / `canRedo` | `Accessor<boolean>` | Local-only CRDT undo/redo availability. |
+| `error` | `Accessor<string \| null>` | Last error message, if any. |
+| `snapshot()` | `InferLiveSnapshot<S>` | Reactive read of the current optimistic mirror snapshot. |
+| `useSelector(fn, eq?)` | `Accessor<R>` | Memoized reactive slice derived from the snapshot. |
+| `transact(fn, opts?)` | `(tx => void, { undoGroup? }) => void` | Applies optimistic ops locally and sends `canopy.live.mutate`. |
+| `undo()` / `redo()` | `Promise<boolean>` | Executes host-managed CRDT undo/redo. |
+| `onDiff(handler)` | `(LiveDiffBatch => void) => () => void` | Low-level CRDT diff stream. |
+| `presence` | `{ peers: Accessor<Record<string, P>>; set(state: P \| null): void }` | Throttled ephemeral presence state. |
+
+### Built-in editor & canvas bindings
+
+- `bindRichEditor(editor, options)` — Two-way Markdown sync between NSH `<RichEditor>` and a `liveText()` root, with remote selection highlights and floating colored remote carets.
+- `bindCodeEditor(options)` — Binds NSH `<Editor>` to `liveText()` with peer selection decorations.
+- `createThrottledTransact(live, intervalMs = 16)` — Batches high-frequency pointer/drag gestures into a single undo group.
+- `peerColorForId(id)`, `screenToWorld(viewport, x, y)`, `worldToScreen(viewport, x, y)`.
+
+## Embedding child plugins (`<PluginSurface>`)
+
+Mount any child plugin instance inline inside your UI. `<PluginSurface>` automatically calls `canopy.mountSurface` on mount and `canopy.unmountSurface` on cleanup or prop change:
+
+```tsx
+import { PluginSurface } from "@canopy/plugin-sdk/client";
+
+<PluginSurface
+  instanceId={child.id}
+  name={child.plugin}
+  class="flex-1"
+/>
+```
+
+## UI primitives & `nsh-longbridge` components
+
+Canopy plugins have full access to:
+
+- **`nsh` core**: `View`, `Text`, `Scroll`, `List` (virtualized), `Image`, `signal`, `computed`, `effect`, `resource`, `cleanup`, `horizontalSizeClass` (`"compact" | "regular"`), `platform.os`, `safeAreaInsets`, `keyboardFrame`.
+- **`nsh/base`**: `SplitView`, `NavStack`, `NavPage`, `RichEditor` (`StarterKit`, `markdown`), `Editor`, `Canvas`.
+- **`nsh-longbridge`**: Neutral, theme-aware native components styled with semantic Tailwind classes (`bg-background`, `bg-card`, `bg-muted`, `text-foreground`, `text-muted-foreground`, `border-border`)—including `Button`, `Input`, `Textarea`, `Select`, `Combobox`, `Checkbox`, `Switch`, `Slider`, `Tabs`, `Card`, `ResizablePanelGroup`, `Dialog`, `AlertDialog`, `Sheet`, `Popover`, `Tooltip`, `DropdownMenu`, `ContextMenu`, `CommandDialog`, `DataTable`, `Badge`, `Avatar`, `Alert`, `Progress`, `Skeleton`, `Empty`, `Icon`, `Kbd`, and `toast`.
+
+<Aside type="tip">
+  Because `nsh-longbridge` components follow semantic theme tokens, your plugin automatically inherits all 7 Canopy color themes, light/dark mode, compact density, corner radius, and font size preferences on every platform.
+</Aside>

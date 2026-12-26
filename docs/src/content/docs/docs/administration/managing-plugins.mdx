@@ -1,0 +1,81 @@
+---
+title: Managing Plugins
+description: Understand Canopy's three-tier plugin resolution model and install, override, disable, or replace a tenant's root plugin.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Canopy gives both server operators and individual tenant administrators fine-grained control over which plugins are available—using standard npm `.tgz` packages.
+
+## Three-tier plugin resolution
+
+When a tenant lists or instantiates plugins, Canopy merges three layers in priority order:
+
+1. **Server default plugins** (`default_plugin` table) — Synced on `migrate` or startup from `<prefix>/share/canopy/plugins/*.tgz` (when `default_plugins.include_shipped = true`) layered beneath `<data_dir>/plugins/*.tgz` (or explicit `default_plugins.directory`).
+2. **Per-tenant disabled defaults** (`disabled_default_plugin` table) — Hides a server default plugin from a specific tenant without affecting other tenants.
+3. **Per-tenant installed plugins** (`installed_plugin` table) — Tenant-specific installations or version overrides that take precedence over server defaults.
+
+All plugin archives are stored content-addressed by SHA-256 digest in object storage (`<plugin_storage.prefix>/<digest>.tgz`) and cached on local disk via `[plugin_cache]`. Unreferenced blobs are automatically garbage-collected by the background worker after a 15-minute grace period.
+
+## Tenant plugin lifecycle commands
+
+All write commands below require an `Owner` or `Admin` login with `--admin` (`api:admin:write`).
+
+### List installed plugins
+
+Available to any active tenant member (`api:read`):
+
+```bash
+canopy plugin list
+```
+
+### Install or update a plugin (`canopy plugin add`)
+
+Install from a published npm package spec **or** directly from a local plugin directory:
+
+```bash
+# Install from npm
+canopy plugin add @acme/incident-board@1.2.0
+
+# Build, pack, and upload directly from a local directory
+canopy plugin add ./my-plugin
+```
+
+When given a local directory, the CLI automatically runs `canopy plugin build`, packages a `.tgz` via `npm pack --ignore-scripts`, and uploads it to `POST /api/plugins`. On the server, Canopy validates the archive (up to `plugin_storage.max_archive_bytes`, default `64 MiB`), extracts its QuickJS manifest (`description` and `config_schema`), and installs or upgrades the tenant override.
+
+### Replace the tenant root plugin (`canopy plugin set-root`)
+
+Swap the top-level plugin mounted by every client for the current tenant:
+
+```bash
+canopy plugin set-root @acme/custom-workspace \
+  --config '{"initial_plugins":[{"name":"@acme/triage","title":"Triage","pinned":true}]}'
+```
+
+This instantiates the new root plugin, updates the tenant's root pointer, and deletes the previous root instance.
+
+### Remove or disable a plugin (`canopy plugin remove`)
+
+```bash
+canopy plugin remove @acme/incident-board
+```
+
+- Fails with `409 Conflict` if active plugin instances in the tenant still reference that plugin.
+- If the plugin was a server default, it is marked disabled for this tenant only.
+
+### Re-enable a server default (`canopy plugin enable`)
+
+Removes any tenant override or disabled flag and reverts the tenant back to the server's default version:
+
+```bash
+canopy plugin enable @canopy/plugin-workspace
+```
+
+<Aside type="tip">
+  You can also inspect and invoke any plugin instance directly from the CLI for debugging or scripting:
+  ```bash
+  canopy plugin discover
+  canopy plugin describe <instance-uuid>
+  canopy plugin invoke <instance-uuid> create --data '{"title":"Hello"}'
+  ```
+</Aside>

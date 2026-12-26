@@ -1,0 +1,122 @@
+---
+title: Local Dev Workbench & AI Workflow
+description: Iterate with sub-second hot reload, multi-user personas, composite child plugins, and the headless /__dev/* JSON API built for AI-assisted plugin development.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`canopy plugin dev` runs a complete local Canopy runtime—including the real **QuickJS executor**, an in-memory object store, a **Loro LiveObjects CRDT** server, a child-surface host, and 5 personas—without Docker, PostgreSQL, Keycloak, or sign-in.
+
+It is built both for interactive human iteration and for **autonomous AI agent coding loops**.
+
+## Starting the workbench
+
+```bash
+# Single plugin (defaults to `.` and port 4173)
+canopy plugin dev ./notes --port 4173
+
+# Composite parent plugin with live hot-reloading children and seed data
+canopy plugin dev plugins/workspace \
+  --child plugins/chat \
+  --child plugins/todo \
+  --child plugins/document \
+  --config '{"initial_plugins":[{"name":"@canopy/plugin-todo","title":"Tasks","pinned":true}]}' \
+  --seed ./dev-seed.json
+```
+
+### Workbench URLs
+
+| URL | Purpose |
+| --- | --- |
+| `http://127.0.0.1:4173/` | Full workbench with persona switcher, theme/mode/radius controls, offline toggle, desktop/tablet/mobile viewports, `+ 2nd User` multiplayer window, and 6-tab Inspector (`RPCs`, `Events`, `Agents`, `Objects`, `Live`, `Errors`). |
+| `http://127.0.0.1:4173/?frameless=1` | Pure plugin viewport with no dev chrome—ideal for automated visual verification and clean screenshots. |
+| `http://127.0.0.1:4173/?user=bob` | Opens a second browser tab authenticated as a different persona so you can watch live events and CRDT edits sync side by side. |
+
+## Built-in personas
+
+Refer to personas by handle, UUID, or case-insensitive display name substring in `/__dev/*` calls:
+
+| Handle | UUID | Kind | Role | Display Name |
+| --- | --- | --- | --- | --- |
+| `alice` *(default)* | `00000000-0000-4000-8000-000000000001` | `human` | `owner` | Alice Anderson |
+| `bob` | `00000000-0000-4000-8000-000000000002` | `human` | `member` | Bob Baker |
+| `charlie` | `00000000-0000-4000-8000-000000000003` | `human` | `member` | Charlie Chen |
+| `coder` | `00000000-0000-4000-8000-000000000010` | `agent` | `member` | Coder |
+| `reviewer` | `00000000-0000-4000-8000-000000000011` | `agent` | `member` | Reviewer |
+
+## Seed fixtures (`--seed`)
+
+Pre-populate objects, child instances, config, and initial shell state on startup and after every `POST /__dev/reset`:
+
+```json
+{
+  "config": { "title": "Seeded Board" },
+  "scenario": {
+    "user": "alice",
+    "theme": "neutral",
+    "appearance": "dark",
+    "density": "default",
+    "radius": "default",
+    "fontSize": 14,
+    "linkState": "connected"
+  },
+  "objects": [
+    {
+      "collectionKey": "tasks",
+      "rangeKey": "task-1",
+      "value": { "id": "task-1", "title": "Ship plugin", "completed": false },
+      "createdBy": "alice"
+    }
+  ],
+  "children": [
+    {
+      "id": "00000000-0000-4000-8000-000000000100",
+      "name": "@canopy/plugin-todo",
+      "config": {},
+      "metadata": { "title": "Tasks", "pinned": true },
+      "objects": []
+    }
+  ]
+}
+```
+
+## Headless JSON control API (`/__dev/*`)
+
+Use the `/__dev/*` HTTP endpoints in CI tests or give them to an AI coding agent so it can verify builds, simulate multi-user and agent interactions, and assert zero runtime errors:
+
+| Method & Path | Request Body | What it does |
+| --- | --- | --- |
+| `GET /__dev/status` | — | Returns compile status, `buildError`, `generation`, `rootInstanceId`, `loadedPlugins`, active `scenario`, and RPC/error/agent counts. |
+| `POST /__dev/rpc` | `{ user?, instanceId?, function, args? }` | Invokes any QuickJS `@rpc` directly as `user` and broadcasts emitted events to connected browser tabs. |
+| `POST /__dev/scenario` | `{ user?, theme?, appearance?, radius?, linkState? }` | Switches active persona, theme (`forest`/`neutral`/`ocean`/`indigo`/`rose`/`amber`), appearance (`dark`/`light`/`system`), radius (`default`/`sharp`/`rounded`), or link state live. |
+| `GET /__dev/state` | — | Full snapshot of `instances`, `objects`, `liveObjects`, `personas`, and `agentSessions`. |
+| `GET /__dev/logs` | — | Ring buffers (up to 200 entries each) of `rpcs`, `events`, and `errors` (build, QuickJS, and browser runtime errors). |
+| `GET /__dev/agents` | — | Returns `{ autoReply, sessions }` for captured ACP agent sessions. |
+| `POST /__dev/agents/config` | `{ autoReply: boolean }` | Toggles simulated auto-reply for captured thread agent sessions. |
+| `POST /__dev/agents/respond` | `{ sessionId?, instanceId?, agentId?, function, args? }` | Executes a scripted RPC call as a simulated agent (defaults to `"coder"`). |
+| `POST /__dev/reset` | — | Clears state, logs, and child instances and re-applies `--seed`. |
+
+### Example verification flow
+
+```bash
+# Confirm clean compile and zero errors
+curl -sf http://127.0.0.1:4173/__dev/status
+
+# Create an item as Alice
+curl -sf -X POST http://127.0.0.1:4173/__dev/rpc \
+  -H 'Content-Type: application/json' \
+  -d '{"user":"alice","function":"create","args":["Review Q4 roadmap"]}'
+
+# Switch the viewport to Bob in light mode for visual inspection
+curl -sf -X POST http://127.0.0.1:4173/__dev/scenario \
+  -H 'Content-Type: application/json' \
+  -d '{"user":"bob","appearance":"light","linkState":"connected"}'
+
+# Verify persisted state and confirm `errors` is empty
+curl -sf http://127.0.0.1:4173/__dev/state
+curl -sf http://127.0.0.1:4173/__dev/logs
+```
+
+<Aside type="tip">
+  Inside this repository, `.agents/skills/canopy-plugin-dev/SKILL.md` teaches AI coding agents this exact workflow automatically.
+</Aside>

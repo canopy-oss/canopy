@@ -1,0 +1,88 @@
+---
+title: Docker
+description: Build and run the official multi-stage canopy-server container image with custom plugins and persistent storage.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Canopy ships a multi-stage `Dockerfile` that compiles `canopy-server` (including the embedded NSH WebAssembly frontend) and bundles the starter plugins into a minimal `debian:bookworm-slim` runtime image running as non-root user `10001:10001`.
+
+## Container defaults
+
+The image pre-configures these paths and environment variables:
+
+| Environment variable | Value in image | Purpose |
+| --- | --- | --- |
+| `CANOPY_SERVER_LISTEN` | `0.0.0.0:3000` | Exposes port `3000` inside the container. |
+| `CANOPY_SERVER_DATA_DIR` | `/var/lib/canopy` | Mount a persistent volume here for SQLite/disk storage. |
+| `CANOPY_SERVER_PLUGIN_CACHE__DIRECTORY` | `/var/cache/canopy/plugins` | Ephemeral local cache for unpacked plugin bundles. |
+| `CANOPY_SERVER_DEFAULT_PLUGINS__DIRECTORY` | `/etc/canopy/plugins` | Drop-in directory for custom `.tgz` default plugins. |
+
+Shipped starter `.tgz` bundles live in `/usr/local/share/canopy/plugins`.
+
+<Aside type="caution" title="Zero-conf mode does not auto-enable in Docker">
+  Because the container binds to `0.0.0.0:3000` (a non-loopback address), zero-conf local mode stays disabled. Always provide `CANOPY_SERVER_PUBLIC_ORIGIN` (with `https://`) or a `canopy.toml`, or explicitly opt in to `CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK=true` with `CANOPY_SERVER_PUBLIC_ORIGIN=http://localhost:3000` for local testing.
+</Aside>
+
+## Building the image
+
+Use the `just docker-build` helper from the repository root:
+
+```bash
+# Build and load locally
+just docker-build
+
+# Build and push a multi-arch image (linux/amd64 + linux/arm64)
+just docker-build \
+  image="ghcr.io/canopy/canopy-server" \
+  tag="0.1.0" \
+  platform="linux/amd64,linux/arm64" \
+  push="true"
+```
+
+## Running a single container
+
+### Local evaluation (passkey auth on `localhost`)
+
+```bash
+docker run --rm -it \
+  -p 3000:3000 \
+  -v canopy-data:/var/lib/canopy \
+  -e CANOPY_SERVER_PUBLIC_ORIGIN="http://localhost:3000" \
+  -e CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK="true" \
+  -e CANOPY_SERVER_TENANTS__0__SLUG="default" \
+  -e CANOPY_SERVER_TENANTS__0__AUTH__TYPE="passkey" \
+  canopy/canopy-server:latest
+```
+
+Then mint a passkey setup link inside the running container:
+
+```bash
+docker exec -it <container-id> canopy-server tenant setup default
+```
+
+### Production with `canopy.toml`
+
+Mount your configuration file and persistent data volume (or point to external PostgreSQL, Redis, and S3):
+
+```bash
+docker run -d --name canopy \
+  -p 3000:3000 \
+  -v ./canopy.toml:/etc/canopy/canopy.toml:ro \
+  -v canopy-data:/var/lib/canopy \
+  -e CANOPY_SERVER_CONFIG="/etc/canopy/canopy.toml" \
+  canopy/canopy-server:latest serve
+```
+
+## Baking custom default plugins into an image
+
+To ship your team's custom plugins out of the box, copy their packaged `.tgz` archives into `/etc/canopy/plugins/`:
+
+```dockerfile
+FROM canopy/canopy-server:latest
+
+COPY ./dist/acme-incident-board-0.1.0.tgz /etc/canopy/plugins/
+COPY ./dist/acme-workspace-1.0.0.tgz /etc/canopy/plugins/
+```
+
+Archives in `/etc/canopy/plugins/` layer on top of `/usr/local/share/canopy/plugins/` and override any shipped plugin with the same package name.

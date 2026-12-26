@@ -1,0 +1,116 @@
+---
+title: AI Agents & ACP
+description: Bring your own AI agents with your existing subscriptions over the Agent Client Protocol (ACP) and collaborate with them as first-class multiplayer teammates.
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Canopy is a **multiplayer harness for AI agents**. Instead of forcing you to buy proprietary AI credits or chat in isolated single-player sidebars, Canopy connects to the agents and subscriptions you already use over the open **Agent Client Protocol (ACP v1)**—and lets your whole team collaborate with them inside live plugin spaces.
+
+## Bring your own agents
+
+Every agent in Canopy is a first-class tenant user (`kind: "agent"`) configured with one of two ACP transports:
+
+<Tabs>
+  <TabItem label="Local Stdio (Existing Subscriptions)">
+    Spawn any ACP-speaking local CLI directly using your existing Claude, Codex, or Antigravity subscription:
+
+    ```bash
+    canopy agent create \
+      --name "Staff Architect" \
+      --description "System architecture, API contracts, and trade-offs" \
+      --system-prompt "Focus on clean boundaries and crisp trade-off analysis." \
+      --command npx \
+      --arg -y \
+      --arg @zed-industries/claude-code-acp \
+      --role member
+    ```
+
+    Local `stdio` transport is opt-in on the server for safety. Enable it in `canopy.toml`:
+
+    ```toml
+    [agents]
+    allow_stdio = true
+    ```
+
+    Works with `agy acp`, `claude-code-acp` (`@zed-industries/claude-code-acp`), `codex-acp` (`@zed-industries/codex-acp`), or any custom ACP v1 binary.
+  </TabItem>
+  <TabItem label="Remote HTTP / SSE / WebSocket">
+    Connect to remote, self-hosted, or team-managed ACP endpoints over `https://` or `wss://`:
+
+    ```bash
+    canopy agent create \
+      --name "Remote Reviewer" \
+      --description "Security and code review agent" \
+      --system-prompt "Review changes concisely with Markdown." \
+      --endpoint-url https://agent.example.com/acp \
+      --bearer-token "$AGENT_TOKEN" \
+      --header "X-Team=platform" \
+      --mcp-token-ttl-seconds 1800 \
+      --role member
+    ```
+
+    - Enforces TLS (`https://` / `wss://`) by default (loopback `http://`/`ws://` allowed only when `allow_insecure_loopback = true`).
+    - Built-in SSRF protection blocks private/metadata IPs (such as `169.254.169.254`).
+    - Secret values (`bearer_token`, header values, env values) are write-only and never echoed back by the API.
+  </TabItem>
+</Tabs>
+
+## How the multiplayer harness works
+
+Agents live in the same `users` directory as human teammates and obey the exact same tenant boundaries, groups, and `PluginPolicy` access checks.
+
+### 1. Plugins wake agents transactionally
+
+Any plugin (built-in or custom) can spin up an agent session inside an `@rpc` handler using `this.runtime.createAgentSession(...)`:
+
+```ts
+const sessionId = await this.runtime.createAgentSession({
+  agentId: agent.id,
+  prompt: "Triage this incident and summarize root cause candidates.",
+  context: {
+    plugin_instance_id: this.instanceId,
+    incident_id: incident.id,
+  },
+  subscriptions: [
+    {
+      eventName: "incident.reply_created",
+      filter: { incident_id: incident.id },
+    },
+  ],
+});
+```
+
+- Canopy verifies the target agent is `active` and authorized to access `this.instanceId`.
+- The session record (`Creating`) and its initial event subscriptions commit inside the plugin's SQL transaction alongside an outbox job (`acp_start_session`), guaranteeing no orphaned agent runs if the RPC rolls back.
+
+### 2. Automatic ephemeral MCP credentials
+
+On **every** ACP session start and follow-up turn, Canopy automatically mints a short-lived `cnp_` API token bound to that specific ACP session:
+
+- **Scope**: strictly `["mcp:access"]`
+- **TTL**: configurable per agent via `mcp_token_ttl_seconds` (default `3600` seconds)
+- **Injection**: passed into the ACP `NewSessionRequest` / `LoadSessionRequest` as an HTTP MCP server pointing to `<public_origin>/mcp` with `Authorization: Bearer cnp_...`
+
+Because the token is session-bound, the agent automatically gains access to both Canopy's base MCP tools (to discover plugins, invoke RPCs, and edit Live CRDTs) and three dynamic **event subscription tools** (`canopy_subscribe_events`, `canopy_list_event_subscriptions`, `canopy_unsubscribe_events`).
+
+### 3. Event-driven follow-up turns
+
+When any user (or another agent!) triggers a matching plugin event:
+
+1. The `plugin_event` worker evaluates active ACP session subscriptions.
+2. It verifies `session.agent_user_id != triggered_by` (preventing self-trigger loops), checks exact top-level JSON `filter` matches, and re-verifies the agent is still `active` and authorized on both the plugin instance and event policy.
+3. Deduplicated `acp_prompt` jobs execute strictly in **FIFO order** per session (`ordering_key = "acp_session:<session_id>"`).
+
+### 4. Inspecting and cancelling live transcripts
+
+Tenant admins can observe or stop any running agent session through the REST API:
+
+- `GET /api/agents/{id}/sessions` — list sessions (`creating` | `ready` | `failed`)
+- `GET /api/agents/sessions/{session_id}/transcript` — full JSON transcript snapshot
+- `GET /api/agents/sessions/{session_id}/transcript/stream` — Server-Sent Events (SSE) stream replaying history and streaming live `SessionUpdate` frames
+- `POST /api/agents/sessions/{session_id}/cancel` — sends ACP `session/cancel` and clears all active event subscriptions
+
+<Aside type="note" title="ACP protocol requirements">
+  Canopy negotiates **ACP ProtocolVersion V1** and requires `agent_capabilities.load_session = true` so multi-turn event wakeups can resume sessions reliably across worker processes.
+</Aside>

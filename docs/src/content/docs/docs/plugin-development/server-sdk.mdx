@@ -1,0 +1,106 @@
+---
+title: Server SDK Reference
+description: Complete reference for @canopy/plugin-sdk/server and @canopy/plugin-sdk/live decorators, errors, and transactional runtime APIs.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Import backend primitives from `@canopy/plugin-sdk/server` and CRDT schema builders from `@canopy/plugin-sdk/live`.
+
+## Decorators & schema generation
+
+`@canopy/plugin-sdk/server` includes a zero-dependency `Reflect.metadata` shim so legacy TypeScript decorators work natively inside QuickJS.
+
+| Decorator | Target | Purpose |
+| --- | --- | --- |
+| `@service(description?, { config?, events? })` | Class (`extends CanopyPlugin`) | Declares plugin description, optional config DTO class (`config_schema`), and events class. |
+| `@rpc(description?)` | Method | Exposes a method as an RPC endpoint and MCP-discoverable tool. Accepts both positional arrays and named JSON objects. |
+| `@param(description?, options?)` | Parameter | Documents a parameter and overrides JSON Schema constraints (`optional`, `integer`, `items`, `format`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, `enum`, `type`). |
+| `@field(description?, options?)` | DTO / Config property | Declares a required JSON Schema property. |
+| `@optional(description?, options?)` | DTO / Config property | Declares an optional JSON Schema property. |
+| `@event(description?)` | Events class property | Declares a strongly typed event emitted via `this.emitEvent(...)`. |
+
+## `CanopyPlugin` base class
+
+```ts
+export abstract class CanopyPlugin<
+  Spec extends { config?: object; events?: object } = {},
+> {
+  protected readonly tenantId: string;
+  protected readonly userId: string;
+  protected readonly instanceId: string;
+  protected readonly config: PluginConfig<Spec>;
+  protected readonly runtime: CanopyRuntime;
+
+  protected emitEvent<K extends keyof PluginEvents<Spec> & string>(
+    name: K,
+    payload: PluginEvents<Spec>[K],
+    access?: AccessPolicy,
+  ): void;
+}
+```
+
+Events passed to `this.emitEvent` are buffered and published **only when the RPC transaction commits**. The optional `access` policy defaults to `{ type: "inherited" }` and also supports `{ type: "public" }` or `{ type: "membership", users?: string[], groups?: string[] }`.
+
+## Structured errors (`CanopyError`)
+
+Throw `CanopyError` to roll back the transaction and return a structured `PluginStatus` error (instead of an opaque `PluginFault`):
+
+- `CanopyError.invalidArgument(message, details?)` (`"invalid_argument"`)
+- `CanopyError.notFound(message, details?)` (`"not_found"`)
+- `CanopyError.conflict(message, details?)` (`"conflict"`)
+- `CanopyError.permissionDenied(message, details?)` (`"permission_denied"`)
+- `CanopyError.unimplemented(message, details?)` (`"unimplemented"`)
+- `CanopyError.internal(message, details?)` (`"internal"`)
+
+## `this.runtime` (`CanopyRuntime`)
+
+Every runtime call executes inside the RPC's single SQL transaction and is strictly scoped to `this.tenantId`, `this.instanceId`, and `this.userId`.
+
+### Object storage
+
+Composite keys use `{ collectionKey: string; rangeKey?: string }`. Returned records include `{ key, revision, createdAt, updatedAt, createdBy, updatedBy, value }`.
+
+- `putObject<T>({ key, value })` — Upserts an object and increments `revision`.
+- `getObject<T>(key)` — Fetches one object or `null`.
+- `queryObjects<T>({ collectionKey, range?, after?, limit, direction? })` — Half-open range `[start, end)` and cursor pagination (`direction: "asc" | "desc"`, `limit > 0`).
+- `deleteObject<T>(key)` — Deletes and returns the previous object or `null`.
+
+### LiveObjects (CRDTs)
+
+Define schemas with `liveSchema(kind, roots)` using `liveMap`, `liveList`, `liveMovableList`, `liveTree`, `liveText`, and `liveCounter`, and construct operations with `buildLiveOps(schema, (tx) => { ... })`:
+
+- `createLiveObject({ name?, kind, initial?: LiveOp[] })`
+- `getOrCreateLiveObject({ name, kind, initial?: LiveOp[] })`
+- `getLiveObject({ id } | { name })`
+- `listLiveObjects({ kind?, after?, limit })`
+- `deleteLiveObject(id)`
+- `readLiveObject<T>(id)` → `{ id, seq, value } | null`
+- `mutateLiveObject(id, ops)` → `{ seq, createdTreeNodes }` (broadcasts CRDT updates post-commit)
+
+### Child plugin composition
+
+- `listInstalledPlugins()` — Installed tenant plugins with `name`, `version`, `displayName`, `description`, and `configSchema`.
+- `describePlugin(name)` — Returns `{ description?, config_schema? }` for an installed plugin.
+- `createInstance({ plugin, config?, metadata? })` — Spawns a direct child instance parented to `this.instanceId`.
+- `listChildren({ plugin?, after?, limit })` — Lists direct child instances.
+- `getChildInstance(id)` / `deleteChildInstance(id)` — Inspects or removes a direct child (deleting propagates `LiveObjectControlEvent::Deleted` across its subtree).
+- `updateMetadata(patch)` — Merges metadata onto the current instance (`null` removes keys).
+- `updateChildConfig(id, patch)` — Updates a direct child's `config`.
+- `updateChildAccessPolicy(id, policy)` — Sets a direct child's `AccessPolicy` (`inherited` | `public` | `membership`).
+
+### ACP agent sessions
+
+- `createAgentSession({ agentId, prompt, context?, subscriptions? })` → `Promise<string>` (`AcpSessionId`)
+  - Verifies `agentId` is an `active` `agent` user authorized to access `this.instanceId`.
+  - Atomically stores initial event subscriptions (`{ eventName?, filter? }`) and enqueues the ACP session start on commit.
+
+### User directory
+
+- `getUser(id)` → `Promise<UserProfile | null>`
+- `getUsers(ids)` → `Promise<UserProfile[]>`
+- `listUsers({ query?, kinds?, includeInactive?, after?, limit? })` → `Promise<UserPage>` (`kinds`: `"human" | "service_account" | "agent"`).
+
+<Aside type="note">
+  Idempotency (`Idempotency-Key`), ancestor access enforcement, MCP tool introspection, and inbound webhook dispatch are all handled automatically by Canopy's server layer—no plugin boilerplate required.
+</Aside>

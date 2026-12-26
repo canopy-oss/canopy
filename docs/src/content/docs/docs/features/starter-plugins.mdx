@@ -1,0 +1,49 @@
+---
+title: Starter Plugins
+description: Open-source reference plugins bundled with Canopy that demonstrate composition, real-time events, Live CRDTs, and ACP agent collaboration.
+---
+
+import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+
+Canopy ships four small, open-source starter plugins under `plugins/` so a fresh server boots into a working workspace immediately. Think of them as **starting points and reference blueprints**—not the boundaries of what Canopy can do.
+
+Every one of them is built strictly on the public `@canopy/plugin-sdk`. You can fork them, disable them per tenant (`canopy plugin remove`), swap out the root workspace (`canopy plugin set-root`), or let your AI coding agent use them as patterns to build bespoke tools for your team.
+
+## Reference blueprints included
+
+<CardGrid>
+  <Card title="@canopy/plugin-workspace" icon="seti:folder">
+    **Demonstrates**: Root plugin composition, dynamic `config_schema` forms, folders, pinned entries, and child `PluginPolicy` access control.
+
+    Mounted as the default tenant root plugin. Spawns arbitrary child plugins into a split-view sidebar and embeds them via `<PluginSurface />`.
+  </Card>
+  <Card title="@canopy/plugin-chat" icon="comment">
+    **Demonstrates**: Multi-level surface nesting (child plugin tabs inside a channel), cursor-paginated object storage, `@mention` ACP agent wakeups, and live agent status indicators.
+
+    Multiple humans and ACP agents can collaborate in the same thread simultaneously.
+  </Card>
+  <Card title="@canopy/plugin-document" icon="document">
+    **Demonstrates**: Real-time Loro CRDT editing (`useLiveObject` + `bindRichEditor`), remote collaborator carets, text-anchored comments, and live server-side CRDT mutations triggered by AI agents via MCP.
+  </Card>
+  <Card title="@canopy/plugin-todo" icon="approve-check">
+    **Demonstrates**: Minimal full-stack CRUD plugin (`service.ts` + `frontend.tsx`), optimistic event-bus sync with revision guards, and triggering an ACP agent automatically on task assignment.
+  </Card>
+</CardGrid>
+
+## What to borrow when building your own plugins
+
+| Pattern you need | Best starter to study |
+| --- | --- |
+| Simple object-store CRUD + events | `plugins/todo/src/service.ts` & `frontend.tsx` |
+| Spawning & embedding child `<PluginSurface />` plugins | `plugins/workspace/src/service.ts` & `CreateSpaceDialog.tsx` |
+| Collaborative Live CRDT rich text + remote carets | `plugins/document/src/schema.ts`, `service.ts`, & `frontend.tsx` |
+| Waking ACP agents on `@mention` + live status updates | `plugins/chat/src/service.ts` |
+
+## Replacing or layering your own defaults
+
+- **Per-tenant override**: Install any custom plugin via `canopy plugin add` and replace the workspace shell with `canopy plugin set-root @acme/my-workspace`.
+- **Server-wide defaults**: Drop `.tgz` archives into `<data_dir>/plugins` (or `/etc/canopy/plugins` in Docker / Helm) to layer your team's plugins on top of—or override—shipped plugins, and point `[default_plugins] root` in `canopy.toml` at your own root plugin.
+
+<Aside type="tip">
+  Want to create a custom workflow plugin from scratch with AI in minutes? Head to [Build Your First Plugin](../../plugin-development/tutorial/) and the [Local Dev Workbench](../../plugin-development/workbench/).
+</Aside>

@@ -1,0 +1,81 @@
+---
+title: Sandbox, Security & Packaging
+description: Learn how Canopy isolates plugin code in QuickJS and NSH capabilities, and how to package and share plugins with your team or community.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Canopy is designed so teams can safely install community plugins and AI-generated tools without giving untrusted code ambient access to servers, databases, or user credentials.
+
+## QuickJS backend sandbox (`canopy-plugin-executor-quickjs`)
+
+Every backend `describe()` and `invoke()` runs inside a **brand-new ephemeral QuickJS VM** on an isolated thread:
+
+- **Zero cross-call state leaks**: No global JS state persists between RPC calls or across tenants and users.
+- **Zero ambient host access**: Only ES2023 + Web Crypto (`crypto.randomUUID()`, `crypto.getRandomValues()`, `crypto.subtle.digest()`) are available. Plugins have **no filesystem access, no raw network/`fetch`, no environment variables, and no subprocess execution**.
+- **Capability-scoped `ctx.runtime`**: Every database, LiveObject, child-plugin, user, and agent call crosses a strict JSON serialization boundary into Rust, bound to `this.tenantId`, `this.instanceId`, and `this.userId`.
+- **Full transactional atomicity**: Throwing a `CanopyError`, hitting an uncaught exception, exceeding memory/payload limits, or timing out rolls back the entire SQL transaction—emitting zero events, agent sessions, or CRDT broadcasts.
+
+### Default execution limits
+
+All limits are configurable under `[plugin_executor]` and `[rpc]` in [Server Configuration](../../configuration/server-config/):
+
+| Limit | Default | Enforcement |
+| --- | --- | --- |
+| `plugin_executor.invocation_timeout` | `5s` | Tokio timeout + QuickJS interrupt handler (safely aborts infinite loops). |
+| `plugin_executor.max_memory_bytes` | `64 MiB` | QuickJS runtime heap cap (`set_memory_limit`). |
+| `plugin_executor.max_stack_bytes` | `1 MiB` | QuickJS stack cap (`set_max_stack_size`). |
+| `plugin_executor.max_module_bytes` | `16 MiB` | Checked while streaming `server.js`. |
+| `rpc.max_payload_bytes` | `1 MiB` | Enforced on RPC input args, return payloads, events, and errors. |
+| `plugin_storage.max_archive_bytes` | `64 MiB` | Max compressed `.tgz` upload size. |
+
+## Frontend capability sandbox
+
+Untrusted plugin UIs mounted inside `canopy-host-nsh` are granted only `DEFAULT_PLUGIN_CAPABILITIES`:
+
+- `canopy.rpc`
+- `canopy.mountSurface`, `canopy.unmountSurface`
+- `canopy.users.get`, `canopy.users.list`
+- `canopy.live.open`, `canopy.live.close`, `canopy.live.mutate`, `canopy.live.undo`, `canopy.live.redo`, `canopy.live.presence`
+
+Shell-level capabilities (`canopy.shell.login`, `canopy.shell.logout`, `canopy.shell.consent`, `canopy.shell.setTheme`, `canopy.shell.selectProfile`, `canopy.shell.addProfile`) are never exposed to plugin frontends. On the web, plugin static assets are served with `Content-Security-Policy: sandbox; default-src 'none'`, and `_server*` paths are blocked from HTTP download.
+
+## Building, packing & sharing with the community
+
+### Build locally
+
+```bash
+# Typecheck
+npx tsc -p ./my-plugin/tsconfig.json --noEmit
+
+# Compile dist/files/frontend.js, dist/files/server.js, and static assets
+canopy plugin build --manifest-path ./my-plugin
+```
+
+### Install directly into a tenant
+
+```bash
+# Builds, runs `npm pack --ignore-scripts`, and uploads the .tgz
+canopy plugin add ./my-plugin
+```
+
+### Publish as an npm package
+
+Because Canopy plugins are standard npm packages (`"files": ["dist"]`, `"prepack": "canopy plugin build"`), sharing a plugin with your organization or the open-source community works with standard npm registries:
+
+```bash
+cd ./my-plugin
+npm publish --access public
+```
+
+Any Canopy tenant administrator can then install it with one command:
+
+```bash
+canopy plugin add @acme/incident-board@0.1.0
+```
+
+Or bundle the `.tgz` into your server's drop-in directory (`<data_dir>/plugins`, Docker `/etc/canopy/plugins/`, or Helm `customPlugins`) so every tenant gets it by default.
+
+<Aside type="tip">
+  On macOS, `canopy` and `canopy-server` binaries include the `com.apple.security.cs.allow-jit` entitlement so QuickJS JIT runs seamlessly under Apple Hardened Runtime.
+</Aside>

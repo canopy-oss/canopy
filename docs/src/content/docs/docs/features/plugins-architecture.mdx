@@ -1,0 +1,74 @@
+---
+title: "Everything's a Plugin"
+description: How Canopy's recursive plugin model, QuickJS services, NSH surfaces, and schema-driven composition give teams unlimited flexibility.
+---
+
+import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+
+Most collaborative workspaces hard-code their navigation, channels, documents, and boards into a monolith—and offer plugins only as narrow sidebar widgets or webhooks.
+
+Canopy inverts that model completely: **the host shell owns zero product UI.** Everything a user interacts with—from the top-level workspace navigator down to individual spaces, tabs, and custom internal tools—is a hot-swappable, sandboxed TypeScript plugin.
+
+## The root plugin model
+
+Every Canopy tenant points to a single **root plugin instance**:
+
+```text
+Host Shell (`canopy-host-nsh` — auth, profile rail, theming, capabilities)
+ └── Root Plugin Instance (e.g. `@canopy/plugin-workspace`, or your own)
+      ├── Child Plugin Instance (e.g. custom Incident Board)
+      ├── Child Plugin Instance (e.g. `@canopy/plugin-chat`)
+      │    └── Nested Child Tab (e.g. `@canopy/plugin-document` or custom Runbook)
+      └── Child Plugin Instance (e.g. custom Deploy Tracker)
+```
+
+1. On startup, the client calls `GET /api/client/bootstrap` to discover the tenant's `root_plugin` (`instance_id`, `name`, `version`).
+2. The host downloads the plugin's compiled `frontend.js` and mounts it inside an isolated NSH surface (`canopy.plugin-surface`) with a capability-restricted `HostChannel`.
+3. Any plugin can spawn child instances on the server via `this.runtime.createInstance(...)` and embed their live native UIs inline with `<PluginSurface instanceId={...} name={...} />`.
+4. Tenant administrators can replace the root plugin anytime with `canopy plugin set-root <name>`—meaning you can completely reimagine the top-level workspace experience without touching Rust or forking Canopy.
+
+## Schema-driven composition
+
+When a plugin is installed (`canopy plugin add`), `canopy-server` inspects its QuickJS `server.js` module and caches its `PluginApiManifest`:
+
+- `description` — human- and agent-readable summary
+- `config_schema` — JSON Schema derived from `@field` / `@optional` decorators on the plugin's config class
+- `methods` — every `@rpc` endpoint with parameter names, descriptions, and JSON Schema `input_schema`
+- `events` — declared domain events emitted by the plugin
+
+Because manifests are introspected automatically:
+- **Parent plugins adapt dynamically**: A container plugin (like a workspace navigator or tabbed channel) calls `this.runtime.listInstalledPlugins()` and renders configuration forms directly from each plugin's `config_schema`—no hard-coded knowledge of child plugins required.
+- **AI agents self-discover capabilities**: External and ACP agents call `canopy_describe_plugin_rpc` on `/mcp` and immediately learn every RPC method and argument schema exposed by any custom plugin your team writes.
+
+## Built for AI-assisted authoring & community sharing
+
+Canopy plugins are intentionally small, self-contained TypeScript packages designed to be authored rapidly—by hand or by an AI coding agent:
+
+<CardGrid>
+  <Card title="Two TypeScript entrypoints" icon="document">
+    `src/service.ts` runs in an embedded QuickJS sandbox with transactional storage, LiveObjects, events, and agent sessions. `src/frontend.tsx` renders native cross-platform UI with NSH, Tailwind classes, and `nsh-longbridge` components.
+  </Card>
+  <Card title="Zero-infra AI dev loop" icon="laptop">
+    `canopy plugin dev` runs a local hot-reload workbench with 5 simulated personas (`alice`, `bob`, `charlie`, `coder`, `reviewer`) and a `/__dev/*` JSON control API so coding agents can scaffold, invoke RPCs, check logs, and visually verify UIs autonomously.
+  </Card>
+  <Card title="Standard npm packages" icon="open-book">
+    Plugins package cleanly with `canopy plugin build` + `npm pack`. Share them internally or publish to npm so any Canopy tenant can install them with `canopy plugin add <package>`.
+  </Card>
+  <Card title="Isolated & content-addressed" icon="approve-check">
+    Archives are SHA-256 content-addressed in object storage, served with `Content-Security-Policy: sandbox; default-src 'none'`, and granted only explicit capability channels (`canopy.rpc`, `canopy.mountSurface`, `canopy.live.*`, `canopy.users.*`).
+  </Card>
+</CardGrid>
+
+## Access control across the plugin tree
+
+Every plugin instance carries an access policy (`PluginPolicy`):
+
+- `inherited` *(default)* — inherits access from its parent instance up the tree
+- `public` — accessible to every active member of the tenant
+- `membership` — restricted to explicit lists of `users` (humans, service accounts, or AI agents) and tenant `groups`
+
+Whenever a parent updates a child's policy (`updateChildAccessPolicy`) or deletes a child instance (`deleteChildInstance`), Canopy automatically propagates `AccessChanged` or `Deleted` control events to every connected WebSocket and LiveObject CRDT subscriber in that subtree.
+
+<Aside type="tip">
+  Ready to build a custom plugin for your team? Jump straight to [Build Your First Plugin](../../plugin-development/tutorial/) or explore the [Local Dev Workbench](../../plugin-development/workbench/).
+</Aside>

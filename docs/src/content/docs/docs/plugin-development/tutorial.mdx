@@ -1,0 +1,178 @@
+---
+title: Build Your First Plugin
+description: Scaffold, iterate with hot reload, add live events and AI agents, and install a custom Canopy plugin in minutes.
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+You do not need Docker, Keycloak, or even a running Canopy server to create a plugin. This walkthrough takes you from zero to a real-time multiplayer plugin ready to install into any Canopy workspace.
+
+<Steps>
+
+1. **Scaffold a new plugin project**
+
+   ```bash
+   canopy plugin new @acme/notes
+   ```
+
+   *(Developing inside the Canopy monorepo? Pass `--plugin-sdk ./canopy-plugin` to link the local SDK via `nsh.json`.)*
+
+   This creates `./notes` with `package.json`, `tsconfig.json`, `src/service.ts`, and `src/frontend.tsx`.
+
+2. **Start the local hot-reload workbench**
+
+   ```bash
+   canopy plugin dev ./notes
+   ```
+
+   Open `http://127.0.0.1:4173/` in your browser. You get a real QuickJS backend, in-memory object store, LiveObjects CRDT runtime, 5 built-in personas (`alice`, `bob`, `charlie`, `coder`, `reviewer`), theme switcher, responsive viewport switcher, and an inspector for RPCs, Events, Agents, Objects, Live CRDTs, and Errors.
+
+   - Editing `src/service.ts` hot-swaps `server.js` in place while **preserving all stored objects and mounted UI state**.
+   - Editing `src/frontend.tsx` rebuilds and remounts the NSH web player while **preserving all stored objects**.
+
+3. **Define your QuickJS backend (`src/service.ts`)**
+
+   Subclass `CanopyPlugin` and decorate your methods with `@rpc`. Canopy automatically generates JSON Schemas for both typed client calls and MCP agent discovery:
+
+   ```ts
+   import {
+     CanopyError,
+     CanopyPlugin,
+     event,
+     param,
+     rpc,
+     service,
+   } from "@canopy/plugin-sdk/server";
+
+   export interface Note {
+     id: string;
+     title: string;
+     body: string;
+     created_by: string;
+   }
+
+   export class NoteEvents {
+     @event("Emitted when a note is created")
+     "note.created"!: Note;
+   }
+
+   @service("Shared team notes", { events: NoteEvents })
+   export default class NotesService extends CanopyPlugin<{ events: NoteEvents }> {
+     @rpc("List recent notes")
+     async list(): Promise<Note[]> {
+       const page = await this.runtime.queryObjects<Note>({
+         collectionKey: "notes",
+         limit: 100,
+         direction: "desc",
+       });
+       return page.objects.map((o) => o.value);
+     }
+
+     @rpc("Create a shared note")
+     async create(
+       @param("Note title") title: string,
+       @param("Markdown body", { optional: true }) body?: string,
+     ): Promise<Note> {
+       const trimmed = title.trim();
+       if (!trimmed) {
+         throw CanopyError.invalidArgument("title cannot be empty");
+       }
+
+       const id = crypto.randomUUID();
+       const note: Note = {
+         id,
+         title: trimmed,
+         body: body?.trim() ?? "",
+         created_by: this.userId,
+       };
+
+       await this.runtime.putObject({
+         key: { collectionKey: "notes", rangeKey: id },
+         value: note,
+       });
+
+       this.emitEvent("note.created", note);
+       return note;
+     }
+   }
+   ```
+
+4. **Build the native cross-platform UI (`src/frontend.tsx`)**
+
+   Wrap your app in `<CanopyProvider>` and call `useCanopy<NotesService>()` for strictly typed `rpc.*` calls and `onEvent(...)` subscriptions. NSH uses fine-grained signals (call `notes()` to read):
+
+   ```tsx
+   import { mount, signal, Text, View } from "nsh";
+   import { Button, Card, CardContent, Input } from "nsh-longbridge";
+   import { CanopyProvider, useCanopy } from "@canopy/plugin-sdk/client";
+   import type NotesService from "./service";
+   import type { Note } from "./service";
+
+   function NotesApp() {
+     const { rpc, onEvent } = useCanopy<NotesService>();
+     const notes = signal<Note[]>([]);
+     const draft = signal("");
+
+     rpc.list().then((items) => notes.set(items));
+
+     onEvent({
+       "note.created": (note) => notes.set([note, ...notes()]),
+     });
+
+     async function addNote() {
+       const title = draft().trim();
+       if (!title) return;
+       draft.set("");
+       await rpc.create(title);
+     }
+
+     return (
+       <View class="flex-1 gap-4 p-6 bg-background">
+         <View class="flex-row gap-2">
+           <Input
+             class="flex-1"
+             value={draft()}
+             onChange={({ value }) => draft.set(value)}
+             onSubmit={addNote}
+             placeholder="Add a note..."
+           />
+           <Button onPress={addNote}>Add</Button>
+         </View>
+
+         <View class="gap-2">
+           {notes().map((note) => (
+             <Card>
+               <CardContent class="p-4">
+                 <Text class="text-sm font-medium text-foreground">{note.title}</Text>
+               </CardContent>
+             </Card>
+           ))}
+         </View>
+       </View>
+     );
+   }
+
+   mount(() => (
+     <CanopyProvider>
+       <NotesApp />
+     </CanopyProvider>
+   ));
+   ```
+
+5. **Typecheck, build, and install into a tenant**
+
+   ```bash
+   npx tsc -p ./notes/tsconfig.json --noEmit
+   canopy plugin build --manifest-path ./notes
+
+   # Upload directly to your Canopy server (requires admin login)
+   canopy plugin add ./notes
+   ```
+
+   Or publish to npm (`npm publish`) so anyone in the community can run `canopy plugin add @acme/notes`!
+
+</Steps>
+
+<Aside type="tip" title="Building plugins with AI coding agents">
+  Point your coding agent (Claude Code, Codex, Antigravity) at `canopy plugin new`, `canopy plugin dev`, and the `/__dev/*` JSON API documented in [Local Dev Workbench](../workbench/). Your agent can write `service.ts` and `frontend.tsx`, exercise multi-user RPCs, verify zero runtime errors via `/__dev/logs`, and take screenshots of `/?frameless=1` autonomously.
+</Aside>

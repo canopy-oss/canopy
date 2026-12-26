@@ -1,0 +1,83 @@
+---
+title: Clients & Platforms
+description: Run Canopy natively across macOS, Linux, Windows, iOS, Android, Web, and Terminal from one shared host and plugin codebase.
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Every Canopy client renders the exact same shared host shell (`canopy-host-nsh`) and the exact same TypeScript/NSH plugin bundles. Only the platform rendering backend, OAuth browser adapter, and local credential store vary by target.
+
+## Platform matrix
+
+| Platform | Client / Binary | NSH Backend | Auth Client | Credential Store | Status |
+| --- | --- | --- | --- | --- | --- |
+| **Web** | Embedded in `canopy-server` | WASM QuickJS + HTML (`canopy-app-web`) | Path-scoped `HttpOnly` cookies (`/t/{tenant}/`) | Browser cookies | Production-ready |
+| **macOS** | `Canopy.app` (`canopy-app-native`) | AppKit / `NSView` (macOS 13+) | OAuth 2.1 PKCE (`canopy-desktop`, loopback) | macOS Keychain (`dev.canopy.app`) | Packaged `.app` / `.dmg` & Homebrew Cask |
+| **Terminal (TUI)** | `canopy tui` (`canopy-cli`) | Ratatui + Crossterm (`nsh-platform-tui`) | OAuth 2.1 PKCE (`canopy-cli`, loopback) | `credentials.json` (`0600`) or OS keyring | Production-ready |
+| **iOS** | `Canopy.app` (`canopy-app-native`) | UIKit / `UIView` (iOS 16+) | OAuth 2.1 PKCE (`canopy-mobile`, `ASWebAuthenticationSession`, `canopy://callback`) | iOS Keychain or file (Simulator) | Simulator workflow via `just run ios` |
+| **Linux Desktop** | `canopy-app-native` | GTK 4 (`nsh-platform-linux`) | OAuth 2.1 PKCE (`canopy-desktop`, loopback) | System keyring or file | Runs from source (`cargo run -p canopy-app-native`) |
+| **Windows Desktop** | `canopy-app-native` | Win32 / Direct2D (`nsh-platform-windows`) | OAuth 2.1 PKCE (`canopy-desktop`, loopback) | Windows Credential Manager or file | Runs from source (`cargo run -p canopy-app-native`) |
+| **Android** | `canopy_app_native::android` | `NshView` via JNI (`nsh-platform-android`) | OAuth 2.1 PKCE (`canopy-mobile`, `canopy://callback`) | App-private `SharedPreferences` | Rust JNI host module ready (no Gradle wrapper project yet) |
+
+## Using each client
+
+<Tabs>
+  <TabItem label="Web">
+    The web client is compiled directly into `canopy-server` and served at `/` (override local assets during web shell development with `CANOPY_NSH_WEB_DIR`).
+
+    - **Fixed-server multi-tenant**: Web locks to `window.location.origin` and prompts only for your workspace slug (`default`, `acme`, `beta`).
+    - **Simultaneous workspaces**: Because session cookies are scoped to `/t/{tenant}/`, you can stay signed into multiple tenants on the same server at once and switch between them instantaneously from the left profile rail.
+  </TabItem>
+  <TabItem label="macOS / Linux / Windows">
+    Run from source on macOS, Linux (requires GTK 4 dev libraries), or Windows:
+
+    ```bash
+    cargo run -p canopy-app-native
+    ```
+
+    Or install on macOS via Homebrew Cask (`brew install --cask canopy`) or build a `.dmg` with `just package-macos-app`.
+
+    - **Multi-server & multi-tenant**: Click `+` in the profile rail to connect to any number of Canopy servers and tenants.
+    - **Zero-friction OAuth**: Uses first-party client `canopy-desktop` (`requires_consent: false`) over an ephemeral loopback listener (`127.0.0.1:0`).
+    - **Storage**: Profiles live in `<OS data dir>/dev.canopy.app/profiles.json` (override with `CANOPY_APP_DATA_DIR`). Set `CANOPY_APP_CREDENTIAL_STORE=file` to store tokens on disk instead of the OS keychain.
+  </TabItem>
+  <TabItem label="Terminal (TUI)">
+    Launch the full interactive terminal interface from the `canopy` CLI:
+
+    ```bash
+    canopy tui
+    ```
+
+    **Controls**:
+    - `Alt+Tab` — Cycle keyboard focus between the shell chrome (profile rail, login, settings) and mounted plugin surfaces.
+    - **Mouse click & scroll** — Focus and interact directly with nested plugin surfaces.
+    - `Ctrl+Q` / `Ctrl+C` — Exit cleanly and restore terminal state.
+
+    `canopy tui` shares profiles and credentials with the CLI under `<OS config dir>/canopy/cli/` (`CANOPY_CLI_CONFIG_DIR`). Set `CANOPY_CLI_CREDENTIAL_STORE=keyring` to store tokens in the OS keyring instead of `credentials.json`.
+  </TabItem>
+  <TabItem label="iOS Simulator">
+    On macOS with Xcode and an iOS Simulator runtime installed:
+
+    ```bash
+    # Boots or attaches to an available iPhone simulator
+    just run ios
+
+    # Target a specific simulator by name or UDID
+    just run ios "iPhone 17"
+    ```
+
+    `scripts/run-ios.sh` builds `canopy-app-native` for `aarch64-apple-ios-sim`, packages `target/ios-sim/Canopy.app` with the `canopy://` URL scheme and `NSAllowsLocalNetworking`, ad-hoc signs it, and launches it against `http://localhost:3000`.
+  </TabItem>
+</Tabs>
+
+## Appearance, themes & multi-profile switching
+
+All Canopy clients share a unified appearance system accessible via **Settings → Look & Feel** and synchronized live to every mounted plugin surface via the `canopy.theme` host channel:
+
+- **7 color presets**: `Neutral`, `Green`, `Violet`, `Indigo`, `Blue`, `Amber`, `Rose` (paired OKLCH light & dark palettes)
+- **Appearance mode**: `system`, `light`, or `dark`
+- **Density**: `default` or `compact`
+- **Corner radius**: `sharp` (`4px`), `default` (`10px`), or `rounded` (`16px`)
+- **Typography scale**: `12px`–`20px` base font size (default `16px`)
+
+Each workspace in the left profile rail runs its own isolated `CanopyClient`, token refresh lifecycle, and nested surface tree—switching profiles swaps the active root surface immediately without tearing down background sessions.

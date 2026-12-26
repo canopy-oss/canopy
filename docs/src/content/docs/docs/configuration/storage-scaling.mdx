@@ -1,0 +1,133 @@
+---
+title: Storage & Scaling
+description: Scale Canopy from a single zero-config SQLite node to a horizontally scaled multi-replica deployment on PostgreSQL, Redis, and object storage.
+---
+
+import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+
+Canopy runs the exact same binary (`canopy-server`) on a laptop with zero external dependencies and across a multi-replica Kubernetes cluster. Every stateful subsystem is swappable via `canopy.toml`.
+
+## Single-node vs. High-Availability
+
+<CardGrid>
+  <Card title="Single-Node / Local" icon="laptop">
+    - **Database**: SQLite (`sqlite://canopy.db`)
+    - **Object Storage**: Local disk (`backend = "disk"`)
+    - **Event Bus**: In-memory (`backend = "local"`)
+    - **Process model**: Single `canopy-server` with `migrate_on_startup = true` and `worker.enabled = true`
+  </Card>
+  <Card title="Multi-Replica HA" icon="rocket">
+    - **Database**: PostgreSQL (`postgres://...`)
+    - **Object Storage**: S3 / GCS / Azure (`backend = "bucket"`)
+    - **Event Bus**: Redis RESP3 (`backend = "redis"`)
+    - **Process model**: One-shot `canopy-server migrate` + stateless `serve` replicas + dedicated `worker` replicas
+  </Card>
+</CardGrid>
+
+## Database backends
+
+### SQLite (default)
+
+Ideal for personal workspaces, local development, and single-server team deployments.
+
+```toml
+[database]
+url = "sqlite://canopy.db"
+```
+
+- Relative SQLite paths resolve inside `CANOPY_SERVER_DATA_DIR`.
+- Canopy automatically creates parent directories, enables `foreign_keys(true)`, sets `busy_timeout(5s)`, and uses a serialized single-connection pool (`max_connections = 1`) to avoid lock contention.
+
+### PostgreSQL
+
+Required whenever running more than one `canopy-server` or `worker` instance.
+
+```toml
+[database]
+url = "postgres://canopy:password@db.internal:5432/canopy"
+migrate_on_startup = false
+```
+
+- Connects with a pool of up to `10` connections (`acquire_timeout = 10s`) and uses `REPEATABLE READ` transaction isolation.
+- In clustered deployments, set `database.migrate_on_startup = false` and run `canopy-server migrate` once per release before rolling out pods. Both `serve` and `worker` validate schema compatibility at boot and fail fast if migrations are pending.
+
+## Object storage backends
+
+Canopy stores canonical plugin `.tgz` archives (`plugins/<digest>.tgz`) and user profile avatars (`user-profiles/<tenant_id>/<user_id>`) in object storage.
+
+### Local disk (default)
+
+```toml
+[object_storage]
+backend = "disk"
+directory = "files"
+```
+
+Writes atomically via temporary files with `.meta.json` content-type sidecars.
+
+### Cloud buckets (S3, GCS, Azure)
+
+Backed by Rust's `object_store` crate with AWS S3, Google Cloud Storage, and Azure Blob Storage support:
+
+```toml
+[object_storage]
+backend = "bucket"
+url = "s3://my-canopy-bucket"
+prefix = "prod"
+multipart_max_concurrency = 4
+
+[object_storage.options]
+region = "us-east-1"
+```
+
+For S3-compatible stores (MinIO, Cloudflare R2, Tigris), pass `endpoint` and any additional provider options under `[object_storage.options]`, and provide credentials through standard environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, or IAM/IRSA).
+
+### Per-node plugin cache
+
+Every `canopy-server` node maintains a bounded local disk LRU cache (`[plugin_cache]`, default `1 GiB`) of unpacked plugin files read-through from object storage. In Kubernetes, mount this on an ephemeral `emptyDir` volume rather than shared network storage.
+
+## Event bus backends
+
+The event bus fans out both **plugin events** and **LiveObject CRDT operations, presence frames, and compaction control messages**.
+
+### Local in-memory (default)
+
+```toml
+[event_bus]
+backend = "local"
+channel_capacity = 256
+```
+
+Zero external infrastructure; broadcasts within a single `canopy-server` process via Tokio broadcast channels.
+
+### Redis Pub/Sub (RESP3)
+
+Required for multi-replica deployments so WebSocket clients connected to different API pods stay in sync in real time:
+
+```toml
+[event_bus]
+backend = "redis"
+url = "redis://redis.internal:6379/0"
+channel_prefix = "canopy:events"
+channel_capacity = 1024
+```
+
+Canopy connects over **RESP3** and supports `redis://`, `rediss://`, `redis+unix://`, and `unix://`. Channels are namespaced cleanly under your configured prefix:
+
+- Plugin events: `{channel_prefix}:tenant:{tenant_id}:plugin_instance:{instance_id}`
+- Live CRDT streams: `{channel_prefix}:live:{tenant_id}:{live_object_id}:{ops|presence|ctrl}`
+
+## Splitting API and worker processes
+
+`canopy-server` ships four subcommands:
+
+| Subcommand | Purpose |
+| --- | --- |
+| `canopy-server` / `canopy-server serve` | Runs the HTTP, WebSocket, and MCP API server (plus embedded web UI). Runs the worker in-process when `worker.enabled = true`. |
+| `canopy-server migrate` | One-shot job: runs SeaORM migrations, syncs default plugins into object storage & DB, registers first-party OAuth clients, and ensures static tenants. |
+| `canopy-server worker` | Dedicated background worker processing durable queue jobs (plugin events, ACP agent sessions/prompts, LiveObject effects, CRDT compaction) and periodic sweepers. |
+| `canopy-server tenant setup [slug] [--open]` | Mints a one-time passkey enrollment link for a passkey-authenticated tenant. |
+
+<Aside type="tip">
+  In production HA clusters, run `worker.enabled = false` on your `serve` deployment so HTTP latency stays isolated from ACP agent execution and CRDT compaction workloads, then scale `canopy-server worker` replicas independently.
+</Aside>

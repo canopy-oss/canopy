@@ -1,0 +1,91 @@
+---
+title: Tenants & Authentication
+description: Configure multi-tenant isolation, local WebAuthn passkeys, enterprise OIDC SSO, and OAuth 2.1 CLI/native login.
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Canopy is multi-tenant by design. Every tenant gets isolated users, groups, service accounts, AI agents, plugins, LiveObjects, and browser sessions—all backed by one `canopy-server` deployment.
+
+## Defining tenants in `canopy.toml`
+
+Declare static tenants with `[[tenants]]` blocks. Slugs are normalized to ASCII lowercase DNS labels (`1–63` chars, `[a-z0-9-]`, cannot start or end with `-`):
+
+```toml
+[[tenants]]
+slug = "personal"
+# Optional per-tenant override of [default_plugins].root (use false or "" to disable)
+root_plugin = "@canopy/plugin-workspace"
+
+[tenants.auth]
+type = "passkey"
+
+[[tenants]]
+slug = "acme"
+
+[tenants.auth]
+type = "oidc"
+issuer_url = "https://idp.example.com/realms/acme"
+client_id = "canopy-web"
+client_secret = "replace-me"
+# Optional: defaults to <public_origin>/t/<slug>/api/auth/callback
+redirect_uri = "https://canopy.example.com/t/acme/api/auth/callback"
+# Optional: require fresh IdP auth (0 = always force re-authentication)
+max_age_seconds = 3600
+```
+
+Missing tenants are created during `canopy-server migrate` or on startup when `database.migrate_on_startup = true` (existing tenants in the database are never overwritten).
+
+## Authentication modes
+
+<Tabs>
+  <TabItem label="Passkey (WebAuthn)">
+    Built-in passwordless WebAuthn authentication hosted directly by `canopy-server` with zero external identity provider required.
+
+    - **Relying party**: `rp_id` derives from `public_origin` host (`rp_name = "Canopy"`).
+    - **Enroll a device**: Mint a single-use, 30-minute setup link for any passkey tenant:
+      ```bash
+      canopy-server tenant setup [slug] [--open]
+      ```
+    - **Sign-in**: Users enter their workspace slug on the web or native login screen, complete the WebAuthn assertion via Touch ID / Face ID / hardware key, and receive a tenant-scoped session or OAuth token.
+  </TabItem>
+  <TabItem label="Enterprise OIDC SSO">
+    Connect any OpenID Connect provider supporting Authorization Code + PKCE (`S256`) and `RS256` / `PS256` / `ES256` / `ES384` / `EdDSA` ID token signing (Keycloak, Okta, Auth0, Entra ID, Google Workspace, etc.).
+
+    - **Redirect URI**: Register `https://<your-host>/t/<slug>/api/auth/callback` with your IdP (no query parameters or wildcards required). If `redirect_uri` is omitted in `canopy.toml`, Canopy derives it automatically from `public_origin` and the tenant `slug`.
+    - **Account linking**: Canopy looks up `(issuer, sub)` first. On first sign-in, it requires `email_verified = true` to link to an existing user by email or provision a new human user.
+    - **Roles & groups**: Newly provisioned OIDC users start with the `Member` role. Canopy does not map IdP groups or roles automatically; tenant groups are managed inside Canopy via `/api/groups`.
+  </TabItem>
+  <TabItem label="Disabled">
+    Setting `type = "disabled"` immediately locks down a tenant:
+
+    - Rejects all new logins (`403 Forbidden`).
+    - Immediately invalidates all active browser sessions, OAuth tokens, `cnp_` API tokens, and `cwh_` inbound webhooks for that tenant.
+  </TabItem>
+</Tabs>
+
+## Isolation boundaries & browser sessions
+
+- **Path-scoped cookies**: Browser sessions use `__Secure-canopy_session` (HTTPS) or `canopy_session` (insecure loopback) with `HttpOnly`, `SameSite=Lax`, and `Path=/t/<tenant_slug>/`.
+- **Strict CSRF & origin verification**: Unsafe HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`) and browser WebSocket upgrades authenticated by session cookie verify the `Origin` header against `public_origin`.
+- **No silent cookie fallback**: Requests with an `Authorization: Bearer ...` header never fall back to cookies, and session-only routes (such as personal access tokens and logout) reject bearer tokens.
+- **Session lifetimes**: Default `7`-day sliding idle timeout (`session.lifetime_seconds = 604800`), `30`-day absolute max (`session.max_lifetime_seconds = 2592000`), refreshed at most once per hour. Use `POST /api/auth/logout-everywhere` to revoke all sessions and active OAuth grants at once.
+
+## Admin CLI login (OAuth 2.1 + PKCE)
+
+Tenant administration commands (`plugin add/remove/set-root`, `agent`, `service-account`) require an active `Owner` or `Admin` account with `api:admin:read` and `api:admin:write` scopes.
+
+Sign in with the `--admin` flag (always prompts for explicit browser consent):
+
+```bash
+canopy auth login \
+  --server https://canopy.example.com \
+  --tenant acme \
+  --admin
+```
+
+For SSH or headless hosts, pass `--no-browser` to print the authorization URL instead of launching a local browser.
+
+<Aside type="tip">
+  Use `--profile <name>` (or `CANOPY_CLI_PROFILE`) to maintain separate CLI logins across multiple servers or tenants, or pass `--server` + `--token` (`CANOPY_CLI_SERVER` + `CANOPY_CLI_ACCESS_TOKEN`) in CI pipelines with a service account `cnp_` token.
+</Aside>

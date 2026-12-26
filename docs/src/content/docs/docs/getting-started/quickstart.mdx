@@ -1,0 +1,156 @@
+---
+title: Quickstart
+description: Start a local zero-config Canopy server with passkeys, connect the CLI, and plug in your MCP client.
+---
+
+import { Aside, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+When started on localhost without a `canopy.toml`, `canopy-server` automatically enters **zero-conf local mode**: it creates an embedded SQLite database, enables local disk storage, initializes a `default` workspace secured by WebAuthn passkeys, and serves the embedded web client at `http://localhost:3000`.
+
+## Start Canopy locally
+
+<Tabs>
+  <TabItem label="Homebrew (macOS / Linux)">
+    <Steps>
+
+    1. **Install `canopy-server` (also installs the `canopy` CLI)**
+
+       ```bash
+       brew install canopy-server
+       ```
+
+       Optional native macOS desktop app:
+
+       ```bash
+       brew install --cask canopy
+       ```
+
+    2. **Start the server**
+
+       Run in the foreground:
+
+       ```bash
+       canopy-server
+       ```
+
+       Or run as a background service:
+
+       ```bash
+       brew services start canopy-server
+       ```
+
+    3. **Register your passkey**
+
+       On first foreground launch, `canopy-server` prints a 30-minute one-time setup URL. If running via `brew services` (or to register another device anytime), run:
+
+       ```bash
+       canopy-server tenant setup --open
+       ```
+
+       Open the link, click **Register Passkey** to enroll Touch ID / Face ID / your security key, and you will land directly in `/t/default/`.
+
+    </Steps>
+  </TabItem>
+  <TabItem label="From Source">
+    **Prerequisites**: Rust toolchain (edition 2024), `wasm32-unknown-unknown` target, `wasm-bindgen-cli` (`0.2.128`), and Node.js/`npm`.
+
+    ```bash
+    rustup target add wasm32-unknown-unknown
+    cargo install --locked wasm-bindgen-cli --version 0.2.128
+    ```
+
+    <Steps>
+
+    1. **Build the server and CLI**
+
+       ```bash
+       cargo build -p canopy-server --bin canopy-server -p canopy-cli --bin canopy
+       ```
+
+    2. **Build and pack the starter plugins**
+
+       When running from `target/debug/`, pack the starter plugins into a directory so `canopy-server` can seed the default root plugin:
+
+       ```bash
+       mkdir -p ./target/dev-plugins
+       for plugin in workspace chat todo document; do
+         ./target/debug/canopy plugin build --manifest-path "plugins/${plugin}"
+         npm pack --ignore-scripts --silent --pack-destination ./target/dev-plugins "$PWD/plugins/${plugin}" >/dev/null
+       done
+       ```
+
+    3. **Start in zero-conf local mode**
+
+       ```bash
+       CANOPY_SERVER_DEFAULT_PLUGINS__DIRECTORY="$PWD/target/dev-plugins" \
+         ./target/debug/canopy-server
+       ```
+
+       Open the printed `http://localhost:3000/auth/passkey/setup?token=...` URL to register your passkey.
+
+    </Steps>
+  </TabItem>
+  <TabItem label="Plugin Workbench Only (Fastest)">
+    Want to build and test a custom plugin immediately without running a server or signing in?
+
+    ```bash
+    canopy plugin new @acme/notes
+    canopy plugin dev ./notes
+    ```
+
+    Open `http://127.0.0.1:4173/` for the live hot-reload workbench with 5 built-in human/agent personas, theme controls, and an inspector. See [Local Dev Workbench](../../plugin-development/workbench/).
+  </TabItem>
+</Tabs>
+
+<Aside type="tip">
+  Always open `http://localhost:3000` (not `127.0.0.1:3000`) when registering or signing in with passkeys so the WebAuthn relying party ID matches.
+</Aside>
+
+## Verify the server & sign in with the CLI
+
+Check server health:
+
+```bash
+curl -fsS http://localhost:3000/api/health
+```
+
+Sign in with the `canopy` CLI (opens your browser for OAuth 2.1 + PKCE login):
+
+```bash
+canopy auth login --server http://localhost:3000 --tenant default --admin
+```
+
+Verify your identity and inspect installed plugins:
+
+```bash
+canopy whoami
+canopy plugin discover
+canopy plugin list
+```
+
+Launch the interactive terminal UI:
+
+```bash
+canopy tui
+```
+
+## Connect your AI tools via MCP
+
+Canopy exposes a built-in Streamable HTTP MCP server at `/mcp` secured with OAuth 2.1:
+
+```bash
+# Claude Code
+claude mcp add --transport http canopy http://localhost:3000/mcp
+
+# Codex CLI
+codex mcp add canopy --url http://localhost:3000/mcp
+
+# Antigravity
+agy mcp add canopy http://localhost:3000/mcp
+```
+
+## Where to go next
+
+- Developing Canopy itself with local plugin builds, auto-detected ACP agents, and optional custom SSO tenants? Run [`just dev`](../local-development/).
+- Ready to build a custom plugin for your team? Jump into [Build Your First Plugin](../../plugin-development/tutorial/).
+- Deploying for a team? Check [Server Configuration](../../configuration/server-config/) and [Kubernetes (Helm)](../../deployment/kubernetes-helm/).

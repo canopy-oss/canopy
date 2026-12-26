@@ -1,0 +1,92 @@
+---
+title: Automation, Webhooks & Background Worker
+description: Integrate external systems with Canopy using service accounts, scoped API tokens, inbound webhooks, and the durable background task worker.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Beyond interactive users and AI agents, Canopy provides clean primitives for CI/CD pipelines, external SaaS webhooks, and durable asynchronous processing.
+
+## Service accounts & scoped API tokens
+
+Service accounts (`kind: "service_account"`) are non-human tenant users that can hold either `member` or `admin` roles, belong to tenant groups, and be granted access to specific plugin instances.
+
+API tokens use the prefix `cnp_`, are stored SHA-256 hashed at rest, and display their plaintext value once at creation. Every token must specify one or more explicit scopes:
+
+| Scope | Grants access to |
+| --- | --- |
+| `api:read` | Standard REST API read endpoints, plugin discovery, and LiveObject reads |
+| `api:write` | Standard REST API write endpoints, plugin RPC execution, and LiveObject writes |
+| `api:admin:read` | Tenant administration reads (requires `Admin` or `Owner` role) |
+| `api:admin:write` | Tenant administration writes (requires `Admin` or `Owner` role) |
+| `mcp:access` | Built-in `/mcp` Streamable HTTP endpoint |
+
+```bash
+# Create a service account and mint a scoped token
+canopy service-account create --name "CI Bot" --description "Release automation" --role member
+
+canopy service-account token create <service-account-id> \
+  --name "github-actions" \
+  --scope api:read \
+  --scope api:write \
+  --expires-at 2027-01-01T00:00:00Z
+```
+
+Human users can also mint and revoke **Personal Access Tokens** (`GET/POST /api/user/me/tokens`, `DELETE /api/user/me/tokens/{id}`), strictly gated to interactive browser sessions.
+
+## Inbound webhooks
+
+Inbound webhooks let external tools (GitHub, GitLab, Linear, Slack, Stripe, Shopify, Jira, Twilio, or custom scripts) invoke a specific plugin `@rpc` method via a secret URL—without exposing OAuth or bearer tokens.
+
+### Creating a webhook
+
+Each webhook is owned by an active **service account** and pinned to one `(plugin_instance_id, function)` target. Canopy verifies at creation time that the service account can access the plugin instance and that `function` exists in the plugin's manifest:
+
+```bash
+canopy service-account webhook create <service-account-id> \
+  --name "GitHub Releases" \
+  --plugin-instance-id <instance-uuid> \
+  --function record_release \
+  --expires-at 2027-01-01T00:00:00Z
+```
+
+Creation returns a one-time secret token (`cwh_...`) and trigger URL:
+
+```text
+https://canopy.example.com/webhooks/cwh_<secret>
+```
+
+### Triggering & automatic provider deduplication
+
+Send an HTTP `POST` with `Content-Type: application/json` (empty bodies default to `{}`). Canopy executes the bound RPC under the owning service account's identity and automatically derives an `Idempotency-Key` in this priority order:
+
+1. Explicit `Idempotency-Key` header
+2. Known provider delivery headers: `webhook-id`, `svix-id`, `x-github-delivery`, `x-gitlab-event-uuid`, `linear-delivery`, `x-shopify-webhook-id`, `x-atlassian-webhook-identifier`, `i-twilio-idempotency-token`
+3. Slack top-level JSON `event_id` (when `x-slack-signature` or `x-slack-request-timestamp` is present)
+4. Fresh generated key
+
+<Aside type="note">
+  HTTP traces automatically redact webhook paths to `/webhooks/[redacted]`, and invalid, expired, or unauthorized webhook tokens uniformly return `404 Not Found`.
+</Aside>
+
+## Durable background task worker
+
+Canopy uses a SQL-backed transactional outbox (`canopy-task-worker`) so plugin events, ACP turns, and CRDT side effects never get lost if a process crashes.
+
+- **In-process by default** (`worker.enabled = true`) inside `canopy-server serve`.
+- **Standalone worker** (`canopy-server worker` or `canopy-task-worker`) for horizontally scaled deployments.
+- **Leasing & retries**: Claims jobs with per-`ordering_key` FIFO guarantees, heartbeats active leases (`20s` interval / `60s` lease), and retries transient failures with jittered exponential backoff (`2s` → `5m`, up to `5` attempts).
+
+### Built-in task kinds
+
+| Task kind | Purpose |
+| --- | --- |
+| `plugin_event` | Broadcasts committed plugin events on the EventBus and fans out deduplicated `acp_prompt` wakeups. |
+| `acp_start_session` | Mints an ephemeral MCP token, opens a remote ACP session, and sends the initial prompt. |
+| `acp_prompt` | Mints a fresh ephemeral MCP token and delivers a follow-up event turn in FIFO order. |
+| `live_object.effect` | Broadcasts committed server-side CRDT updates or control invalidations (`Deleted`, `AccessChanged`). |
+| `live_object.compact` | Compacts LiveObject WAL updates into periodic snapshots. |
+
+### Periodic cleanup sweepers
+
+When `database.sweep_expired = true` (default), the worker automatically schedules seven background sweepers for expired `idempotency_keys`, `terminal_tasks`, `sessions`, `oauth_storage`, `pending_oauth`, `pending_logins`, and unreferenced `plugin_blobs` (after a 15-minute grace period). All cadences and batch sizes are configurable under `[worker.sweeps.*]` in [Server Configuration](../../configuration/server-config/).

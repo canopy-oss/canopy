@@ -1,0 +1,988 @@
+---
+import '../styles/landing.css';
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const href = (path: string) => `${base}${path.replace(/^\//, '')}`;
+const repoUrl = process.env.REPO_URL || 'https://github.com/tomleavy/canopy';
+
+const platforms = [
+  { name: 'macOS', detail: 'AppKit' },
+  { name: 'Linux', detail: 'GTK 4' },
+  { name: 'Windows', detail: 'Win32' },
+  { name: 'iOS', detail: 'UIKit' },
+  { name: 'Android', detail: 'Native JNI' },
+  { name: 'Terminal', detail: 'Ratatui TUI' },
+  { name: 'Web', detail: 'WASM + HTML' },
+];
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Canopy — Build any collaborative space, work with your agents, connect everywhere.</title>
+    <meta
+      name="description"
+      content="Free and open-source AI-native workspace powered by Rust and Native Shell. Build custom collaborative plugin spaces, work alongside your own ACP agents, and connect from every device, terminal, or MCP client."
+    />
+    <link rel="icon" type="image/svg+xml" href={href('favicon.svg')} />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+    />
+    <script is:inline>
+      (() => {
+        const stored = localStorage.getItem('starlight-theme');
+        const prefersLight = window.matchMedia('(prefers-color-scheme: light)').matches;
+        const theme = stored === 'light' || stored === 'dark' ? stored : (prefersLight ? 'light' : 'dark');
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+  </head>
+  <body class="min-h-screen overflow-x-hidden antialiased selection:bg-emerald-400/25">
+    <!-- Top Navigation (clean VS Code rhythm) -->
+    <header
+      class="sticky top-0 z-50 border-b backdrop-blur-xl"
+      style="border-color: var(--canopy-border); background: color-mix(in srgb, var(--canopy-bg) 86%, transparent);"
+    >
+      <div class="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
+        <div class="flex items-center gap-8">
+          <a href={href('')} class="flex items-center gap-2.5 text-base font-semibold tracking-tight">
+            <img src={href('favicon.svg')} alt="Canopy" width="28" height="28" class="rounded-[7px]" />
+            <span>Canopy</span>
+          </a>
+
+          <nav class="hidden items-center gap-6 text-sm md:flex" style="color: var(--canopy-muted);">
+            <a href="#build" class="hover:text-[var(--canopy-text)]">Plugins</a>
+            <a href="#collaborate" class="hover:text-[var(--canopy-text)]">Agents</a>
+            <a href="#connect" class="hover:text-[var(--canopy-text)]">Surfaces &amp; MCP</a>
+            <a href={href('docs/getting-started/overview/')} class="hover:text-[var(--canopy-text)]">Docs</a>
+          </nav>
+        </div>
+
+        <div class="flex items-center gap-2.5">
+          <button
+            id="theme-toggle"
+            type="button"
+            aria-label="Toggle color theme"
+            class="flex h-9 w-9 items-center justify-center rounded-full border hover:border-[var(--canopy-border-strong)]"
+            style="border-color: var(--canopy-border); color: var(--canopy-muted);"
+          >
+            <svg class="theme-icon-sun hidden h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+            <svg class="theme-icon-moon h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+          </button>
+
+          <a
+            href={repoUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="hidden h-9 items-center gap-2 rounded-full border px-3.5 text-sm font-medium hover:border-[var(--canopy-border-strong)] sm:inline-flex"
+            style="border-color: var(--canopy-border); color: var(--canopy-text);"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+            </svg>
+            <span>GitHub</span>
+          </a>
+
+          <a
+            href={href('docs/getting-started/quickstart/')}
+            class="inline-flex h-9 items-center rounded-full px-4 text-sm font-semibold hover:opacity-90"
+            style="background: var(--canopy-pill-bg); color: var(--canopy-pill-text);"
+          >
+            Get Started
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- HERO: VS Code–inspired 3-pillar statement + Interactive Canopy Workspace -->
+      <section class="canopy-hero-glow relative pt-16 pb-20 sm:pt-20 sm:pb-24">
+        <div class="mx-auto max-w-5xl px-6">
+          <div class="max-w-4xl">
+            <h1 class="text-4xl font-bold tracking-tight sm:text-5xl">
+              Canopy
+            </h1>
+
+            <p class="mt-4 text-2xl font-medium leading-[1.3] tracking-tight sm:text-4xl" style="color: var(--canopy-text);">
+              <a href="#build" class="font-semibold hover:underline" style="color: var(--canopy-accent);">Build</a> any collaborative space you can imagine,{' '}
+              <a href="#collaborate" class="font-semibold hover:underline" style="color: var(--canopy-accent);">collaborate</a> alongside your own AI agents, and{' '}
+              <a href="#connect" class="font-semibold hover:underline" style="color: var(--canopy-accent);">connect</a> from every device, terminal, or MCP client.
+            </p>
+
+            <div class="mt-6 flex flex-wrap items-center gap-x-5 gap-y-3 text-sm" style="color: var(--canopy-muted);">
+              <span>Free and open source (MIT)</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Powered by <strong style="color: var(--canopy-text);">Rust</strong> and{' '}
+                <a
+                  href="https://nsh.dev"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="underline decoration-emerald-400/50 underline-offset-4 hover:text-[var(--canopy-text)]"
+                >
+                  Native Shell
+                </a>
+              </span>
+              <span aria-hidden="true">·</span>
+              <a href={href('docs/getting-started/quickstart/')} class="font-medium hover:underline" style="color: var(--canopy-accent);">
+                Install with Homebrew or Docker &rarr;
+              </a>
+            </div>
+          </div>
+
+          <!-- Leading Hero Showcase: Multi-Example Custom Workspaces + Desktop / Mobile / TUI Switcher -->
+          <div class="app-frame mt-11 overflow-hidden">
+            <!-- Window chrome: Example Switcher (left) + Platform Switcher (right) -->
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5" style="border-color: rgba(255,255,255,0.08); background: #131817;">
+              <div class="flex flex-wrap items-center gap-2">
+                <div class="mr-1 hidden items-center gap-1.5 sm:flex">
+                  <span class="h-2.5 w-2.5 rounded-full bg-white/15"></span>
+                  <span class="h-2.5 w-2.5 rounded-full bg-white/15"></span>
+                  <span class="h-2.5 w-2.5 rounded-full bg-white/15"></span>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1" role="tablist" aria-label="Custom workspace examples">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected="true"
+                    data-hero-example="approval"
+                    class="pill-switch rounded-lg border border-transparent px-2.5 py-1 text-xs font-medium text-white/60 hover:text-white"
+                  >
+                    Approval in Chat
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected="false"
+                    data-hero-example="ops"
+                    class="pill-switch rounded-lg border border-transparent px-2.5 py-1 text-xs font-medium text-white/60 hover:text-white"
+                  >
+                    Dashboard + Chat
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected="false"
+                    data-hero-example="wireframe"
+                    class="pill-switch rounded-lg border border-transparent px-2.5 py-1 text-xs font-medium text-white/60 hover:text-white"
+                  >
+                    Spec + Wireframe
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected="false"
+                    data-hero-example="standalone"
+                    class="pill-switch rounded-lg border border-transparent px-2.5 py-1 text-xs font-medium text-white/60 hover:text-white"
+                  >
+                    Standalone App
+                  </button>
+                </div>
+              </div>
+
+              <div class="flex items-center gap-1 rounded-full border p-0.5" style="border-color: rgba(255,255,255,0.1); background: #0a0d0c;" role="tablist" aria-label="Preview platform">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="true"
+                  data-hero-mode="desktop"
+                  class="pill-switch rounded-full border border-transparent px-3 py-1 text-xs font-medium text-white/60 hover:text-white"
+                >
+                  Desktop &amp; Web
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  data-hero-mode="mobile"
+                  class="pill-switch rounded-full border border-transparent px-3 py-1 text-xs font-medium text-white/60 hover:text-white"
+                >
+                  Mobile
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  data-hero-mode="tui"
+                  class="pill-switch rounded-full border border-transparent px-3 py-1 text-xs font-medium text-white/60 hover:text-white"
+                >
+                  Terminal (TUI)
+                </button>
+              </div>
+            </div>
+
+            <!-- Mode 1: Real Desktop NSH Screenshots (3 hybrid workspace examples) -->
+            <div data-hero-view="desktop" class="fade-panel is-active">
+              <div data-hero-example-panel="approval" class="fade-panel is-active">
+                <img
+                  src={href('screenshots/deploy-chat-desktop.png')}
+                  alt="Canopy chat with an interactive Production Release approval card spliced directly into the conversation stream alongside Deploy Agent"
+                  class="block w-full"
+                  loading="eager"
+                />
+              </div>
+              <div data-hero-example-panel="ops" class="fade-panel hidden">
+                <img
+                  src={href('screenshots/ops-hub-desktop.png')}
+                  alt="Canopy live production telemetry dashboard with regional cluster metrics paired beside Ops Chat and Analyst Agent"
+                  class="block w-full"
+                  loading="eager"
+                />
+              </div>
+              <div data-hero-example-panel="wireframe" class="fade-panel hidden">
+                <img
+                  src={href('screenshots/design-studio-desktop.png')}
+                  alt="Canopy Design Studio combining a product spec with anchored comments, a live native app wireframe generated by Designer Agent, and a collaborative thread"
+                  class="block w-full"
+                  loading="eager"
+                />
+              </div>
+              <div data-hero-example-panel="standalone" class="fade-panel hidden">
+                <img
+                  src={href('screenshots/custom-root-desktop.png')}
+                  alt="Canopy running a completely custom standalone root plugin (Rollout Control Plane) with zero chat or default workspace sidebar"
+                  class="block w-full"
+                  loading="eager"
+                />
+              </div>
+            </div>
+
+            <!-- Mode 2: Real Mobile NSH Screenshots -->
+            <div data-hero-view="mobile" class="fade-panel hidden p-6 sm:p-10" style="background: #0a0d0c;">
+              <div class="mx-auto grid max-w-2xl items-center gap-8 sm:grid-cols-2">
+                <div class="mx-auto w-full max-w-[270px] overflow-hidden rounded-[28px] border-[3px] shadow-2xl" style="border-color: rgba(167, 243, 208, 0.26); background: #0c0d0c;">
+                  <div class="flex items-center justify-between px-4 py-2 text-[10px] text-white/50">
+                    <span class="font-mono">9:41</span>
+                    <span class="h-2.5 w-14 rounded-full bg-white/10"></span>
+                    <span class="font-mono text-emerald-300/85">iOS · Approval</span>
+                  </div>
+                  <img
+                    src={href('screenshots/deploy-chat-mobile.png')}
+                    alt="Canopy mobile view showing the inline release approval card spliced into chat"
+                    class="block w-full"
+                    loading="eager"
+                  />
+                </div>
+
+                <div class="mx-auto w-full max-w-[270px] overflow-hidden rounded-[28px] border-[3px] shadow-2xl" style="border-color: rgba(167, 243, 208, 0.26); background: #0c0d0c;">
+                  <div class="flex items-center justify-between px-4 py-2 text-[10px] text-white/50">
+                    <span class="font-mono">9:41</span>
+                    <span class="h-2.5 w-14 rounded-full bg-white/10"></span>
+                    <span class="font-mono text-emerald-300/85">iOS · War Room</span>
+                  </div>
+                  <img
+                    src={href('screenshots/war-room-mobile-panel.png')}
+                    alt="Canopy mobile view showing an embedded incident response panel with canary progress and checklist"
+                    class="block w-full"
+                    loading="eager"
+                  />
+                </div>
+              </div>
+              <p class="mt-6 text-center font-mono text-[11px] text-white/45">
+                Every custom plugin renders native UIKit on iOS &amp; native views on Android — zero extra mobile code
+              </p>
+            </div>
+
+            <!-- Mode 3: Terminal TUI (`canopy tui`) rendering the exact same inline approval workspace -->
+            <div data-hero-view="tui" class="fade-panel hidden" style="background: #090c0b;">
+              <div class="grid min-h-[470px] divide-y font-mono text-xs leading-relaxed text-[#cce0d8] md:grid-cols-12 md:divide-x md:divide-y-0" style="border-color: rgba(255,255,255,0.08);">
+                <div class="space-y-1.5 p-4 md:col-span-3" style="background: #070a09;">
+                  <div class="flex items-center justify-between border-b border-white/10 pb-2 text-[11px]">
+                    <span class="font-semibold text-white">Acme</span>
+                    <span class="text-emerald-300">● Live</span>
+                  </div>
+                  <div class="rounded bg-emerald-400/15 px-2 py-1 text-emerald-200">▸ Release Approvals</div>
+                  <div class="px-2 py-1 text-white/45">  engineering</div>
+                  <div class="pt-2 px-2 text-[10px] uppercase text-white/35">▾ Custom Spaces</div>
+                  <div class="px-2 py-1 text-white/45">  Live Ops + Chat</div>
+                  <div class="px-2 py-1 text-white/45">  Design Studio</div>
+                </div>
+
+                <div class="flex flex-col justify-between p-5 md:col-span-9">
+                  <div class="space-y-4">
+                    <div class="flex items-center justify-between border-b border-white/10 pb-2 text-[11px]">
+                      <span class="font-semibold text-white">[Messages]  Deploy History</span>
+                      <span class="text-emerald-300">@acme/deploy-chat</span>
+                    </div>
+
+                    <div>
+                      <span class="font-semibold text-white">Alice Anderson</span> <span class="text-white/40">11:42 AM</span>
+                      <p class="mt-0.5 text-white/75">Canary looks solid. <span class="text-emerald-300">@Deploy</span> prepare production promotion for v2.4.0 and request sign-off.</p>
+                    </div>
+
+                    <div>
+                      <span class="font-semibold text-emerald-300">Deploy [✦ Agent]</span> <span class="text-white/40">11:42 AM</span>
+                      <p class="mt-0.5 text-white/75">Pre-flight checks passed across 18 migrations. Ready once 2 engineers approve:</p>
+
+                      <div class="mt-2.5 rounded-lg border border-emerald-400/35 bg-emerald-950/25 p-3.5 text-[11.5px]">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <span><span class="text-emerald-300">[Production Release]</span> <span class="font-semibold text-white">v2.4.0 · us-east-1</span></span>
+                          <span class="text-white/45">sha 9f3a81c</span>
+                        </div>
+                        <div class="mt-2 grid gap-2 text-[11px] sm:grid-cols-3">
+                          <div>Canary p99: <span class="text-emerald-300">24ms · 0.00%</span></div>
+                          <div>Migrations: <span class="text-white">18 lock-free ✓</span></div>
+                          <div>Approvals: <span class="text-white">1 of 2 signed</span></div>
+                        </div>
+                        <div class="mt-2 text-emerald-300">██████████░░░░░░░░░░  <span class="text-white/55">Bob Baker approved</span></div>
+                        <div class="mt-3 flex gap-3">
+                          <span class="rounded bg-emerald-400 px-2.5 py-0.5 font-semibold text-[#041d19]">[ Approve &amp; Deploy ]</span>
+                          <span class="rounded border border-white/20 px-2.5 py-0.5 text-white/75">[ Hold ]</span>
+                          <span class="text-white/50">[ View Diff ]</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mt-4 flex items-center justify-between border-t border-white/10 pt-2.5 text-[10.5px] text-white/40">
+                    <span>&gt; Message #releases or @mention @Deploy...</span>
+                    <span>$ canopy tui · Alt+Tab focus · Ctrl+Q quit</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PILLAR 1: Build any collaborative space you can imagine -->
+      <section id="build" class="border-t py-24 sm:py-28" style="border-color: var(--canopy-border);">
+        <div class="mx-auto max-w-6xl px-6">
+          <div class="grid items-center gap-12 lg:grid-cols-12">
+            <div class="lg:col-span-4">
+              <h2 class="text-3xl font-bold tracking-tight sm:text-4xl">
+                Build any space you can imagine
+              </h2>
+              <p class="mt-4 text-base leading-relaxed" style="color: var(--canopy-muted);">
+                Everything in Canopy is a plugin—even the workspace shell itself. Start with chat,
+                live docs, and tasks, then invent whatever collaborative tools your team actually
+                needs: an incident room, release board, or customer deals tracker.
+              </p>
+              <p class="mt-4 text-base leading-relaxed" style="color: var(--canopy-muted);">
+                Ask your AI coding agent to generate a plugin in TypeScript, test it locally with
+                sub-second hot reload via <code class="font-mono text-sm">canopy plugin dev</code>,
+                and share it as a standard npm package.
+              </p>
+              <a
+                href={href('docs/plugin-development/tutorial/')}
+                class="mt-6 inline-flex items-center gap-1.5 text-sm font-medium hover:underline"
+                style="color: var(--canopy-accent);"
+              >
+                Build your first plugin &rarr;
+              </a>
+            </div>
+
+            <!-- Right visual: Gallery of real NSH-rendered custom plugins -->
+            <div class="lg:col-span-8">
+              <div class="app-frame overflow-hidden">
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5" style="border-color: rgba(255,255,255,0.08); background: #131817;">
+                  <div class="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Custom plugin examples">
+                    <button type="button" role="tab" aria-selected="true" data-build-tab="standalone" class="pill-switch rounded-lg border border-transparent px-2.5 py-1 text-xs text-white/60 hover:text-white">
+                      Standalone Root App
+                    </button>
+                    <button type="button" role="tab" aria-selected="false" data-build-tab="deals" class="pill-switch rounded-lg border border-transparent px-2.5 py-1 text-xs text-white/60 hover:text-white">
+                      Customer Deals
+                    </button>
+                    <button type="button" role="tab" aria-selected="false" data-build-tab="warroom" class="pill-switch rounded-lg border border-transparent px-2.5 py-1 text-xs text-white/60 hover:text-white">
+                      Incident War Room
+                    </button>
+                  </div>
+                  <span class="font-mono text-[10.5px] text-emerald-300/80">Real NSH · Native UI</span>
+                </div>
+
+                <div data-build-panel="standalone" class="fade-panel is-active">
+                  <img
+                    src={href('screenshots/custom-root-desktop.png')}
+                    alt="Standalone root Canopy app for collaborative feature flag rollouts with zero chat or default workspace chrome"
+                    class="block w-full"
+                    loading="eager"
+                  />
+                </div>
+                <div data-build-panel="deals" class="fade-panel hidden">
+                  <img
+                    src={href('screenshots/deals-desktop.png')}
+                    alt="Canopy workspace running a custom Customer Deals Kanban plugin with Sales Agent connected via ACP"
+                    class="block w-full"
+                    loading="eager"
+                  />
+                </div>
+                <div data-build-panel="warroom" class="fade-panel hidden">
+                  <img
+                    src={href('screenshots/war-room-desktop.png')}
+                    alt="Canopy workspace running a custom Incident War Room plugin combining live team chat with an incident response panel"
+                    class="block w-full"
+                    loading="eager"
+                  />
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-2.5 font-mono text-[11.5px]" style="border-color: rgba(255,255,255,0.08); background: #0a0d0c;">
+                  <span class="text-emerald-300">$ canopy plugin new @acme/deploy-chat &amp;&amp; canopy plugin dev</span>
+                  <span class="text-white/45">src/service.ts + src/frontend.tsx</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PILLAR 2: Collaborate alongside your own AI agents -->
+      <section id="collaborate" class="border-t py-24 sm:py-28" style="border-color: var(--canopy-border);">
+        <div class="mx-auto max-w-6xl px-6">
+          <div class="grid items-center gap-12 lg:grid-cols-12">
+            <div class="lg:col-span-4">
+              <h2 class="text-3xl font-bold tracking-tight sm:text-4xl">
+                Collaborate alongside your own agents
+              </h2>
+              <p class="mt-4 text-base leading-relaxed" style="color: var(--canopy-muted);">
+                Stop running AI agents solo in isolated terminals. Canopy puts your team and your
+                agents in the same rooms—replying in threads, reviewing anchored document comments,
+                and streaming live Loro CRDT edits together.
+              </p>
+              <p class="mt-4 text-base leading-relaxed" style="color: var(--canopy-muted);">
+                Bring the Claude Code, Codex, or Antigravity subscriptions you already pay for over
+                the open <strong style="color: var(--canopy-text);">Agent Client Protocol (ACP)</strong>,
+                or plug in remote HTTPS/WebSocket agents with zero extra markup.
+              </p>
+              <a
+                href={href('docs/features/ai-agents-acp/')}
+                class="mt-6 inline-flex items-center gap-1.5 text-sm font-medium hover:underline"
+                style="color: var(--canopy-accent);"
+              >
+                Learn about ACP &amp; multiplayer agents &rarr;
+              </a>
+            </div>
+
+            <!-- Right visual: Real Canopy Chat & Live Doc with toggle + ACP harness selector -->
+            <div class="lg:col-span-8">
+              <div class="app-frame overflow-hidden">
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5" style="border-color: rgba(255,255,255,0.08); background: #131817;">
+                  <div class="flex items-center gap-1.5" role="tablist" aria-label="Agent collaboration views">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected="true"
+                      data-collab-tab="thread"
+                      class="pill-switch rounded-lg border border-transparent px-2.5 py-1 text-xs text-white/60 hover:text-white"
+                    >
+                      Multiplayer Thread
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                      data-collab-tab="doc"
+                      class="pill-switch rounded-lg border border-transparent px-2.5 py-1 text-xs text-white/60 hover:text-white"
+                    >
+                      Live CRDT Document
+                    </button>
+                  </div>
+
+                  <div class="flex items-center gap-1.5 font-mono text-[10.5px] text-white/55">
+                    <span class="rounded bg-white/5 px-2 py-0.5">Claude Code</span>
+                    <span class="rounded bg-white/5 px-2 py-0.5">Codex</span>
+                    <span class="rounded bg-white/5 px-2 py-0.5">Antigravity</span>
+                    <span class="rounded bg-emerald-400/15 px-2 py-0.5 text-emerald-300">ACP v1</span>
+                  </div>
+                </div>
+
+                <div data-collab-panel="thread" class="fade-panel is-active">
+                  <img
+                    src={href('screenshots/chat-desktop.png')}
+                    alt="Canopy chat thread with Alice, Bob, Coder, and Reviewer agents auto-prompting together"
+                    class="block w-full"
+                    loading="eager"
+                  />
+                </div>
+
+                <div data-collab-panel="doc" class="fade-panel hidden">
+                  <img
+                    src={href('screenshots/doc-desktop.png')}
+                    alt="Canopy live CRDT document with anchored comments and Reviewer agent replying"
+                    class="block w-full"
+                    loading="eager"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PILLAR 3: Connect from every device, terminal, or MCP client (VS Code "every surface" section) -->
+      <section id="connect" class="border-t py-24 sm:py-28" style="border-color: var(--canopy-border);">
+        <div class="mx-auto max-w-6xl px-6">
+          <div class="max-w-3xl">
+            <h2 class="text-3xl font-bold tracking-tight sm:text-4xl">
+              Connect from every device, terminal, or MCP client
+            </h2>
+            <p class="mt-4 text-base leading-relaxed" style="color: var(--canopy-muted);">
+              Bring your spaces everywhere you work—<strong style="color: var(--canopy-text);">native without compromise</strong>.
+              Powered by Rust and{' '}
+              <a
+                href="https://nsh.dev"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="underline decoration-emerald-400/50 underline-offset-4 hover:text-[var(--canopy-text)]"
+              >
+                Native Shell (NSH)
+              </a>, every plugin renders true native UI across desktop, mobile, terminal, and web.
+              Or plug directly into Canopy's built-in <code class="font-mono text-sm">/mcp</code> server,
+              REST API, and inbound webhooks from any external agent or pipeline.
+            </p>
+
+            <!-- Compact 7-platform strip -->
+            <div class="mt-6 flex flex-wrap gap-2">
+              {platforms.map((p) => (
+                <span
+                  class="inline-flex items-baseline gap-1.5 rounded-full border px-3 py-1"
+                  style="border-color: var(--canopy-border); background: var(--canopy-surface);"
+                >
+                  <span class="text-xs font-medium">{p.name}</span>
+                  <span class="font-mono text-[10.5px]" style="color: var(--canopy-dim);">{p.detail}</span>
+                </span>
+              ))}
+              <span
+                class="inline-flex items-baseline gap-1.5 rounded-full border px-3 py-1"
+                style="border-color: var(--canopy-border-strong); background: var(--canopy-surface);"
+              >
+                <span class="text-xs font-medium" style="color: var(--canopy-accent);">MCP &amp; API</span>
+                <span class="font-mono text-[10.5px]" style="color: var(--canopy-dim);">/mcp · OpenAPI</span>
+              </span>
+            </div>
+          </div>
+
+          <!-- Surface Carousel Tabs + Controls (VS Code style) -->
+          <div class="mt-10 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2" role="tablist" aria-label="Canopy surfaces">
+              <button type="button" role="tab" aria-selected="true" data-surface="0" class="surface-tab rounded-full border px-4 py-1.5 text-xs font-medium" style="border-color: var(--canopy-border); color: var(--canopy-muted);">
+                Desktop &amp; Web
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-surface="1" class="surface-tab rounded-full border px-4 py-1.5 text-xs font-medium" style="border-color: var(--canopy-border); color: var(--canopy-muted);">
+                Mobile (iOS &amp; Android)
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-surface="2" class="surface-tab rounded-full border px-4 py-1.5 text-xs font-medium" style="border-color: var(--canopy-border); color: var(--canopy-muted);">
+                Terminal (canopy tui)
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-surface="3" class="surface-tab rounded-full border px-4 py-1.5 text-xs font-medium" style="border-color: var(--canopy-border); color: var(--canopy-muted);">
+                MCP Server &amp; REST API
+              </button>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <button id="surface-prev" type="button" aria-label="Previous surface" class="flex h-8 w-8 items-center justify-center rounded-full border text-xs hover:border-[var(--canopy-border-strong)]" style="border-color: var(--canopy-border); color: var(--canopy-muted);">
+                &larr;
+              </button>
+              <button id="surface-next" type="button" aria-label="Next surface" class="flex h-8 w-8 items-center justify-center rounded-full border text-xs hover:border-[var(--canopy-border-strong)]" style="border-color: var(--canopy-border); color: var(--canopy-muted);">
+                &rarr;
+              </button>
+            </div>
+          </div>
+
+          <!-- Surface Panels -->
+          <div class="mt-5">
+            <!-- Surface 0: Desktop & Web -->
+            <div data-surface-panel="0" class="fade-panel is-active app-frame overflow-hidden">
+              <div class="flex items-center justify-between border-b px-4 py-2.5" style="border-color: rgba(255,255,255,0.08); background: #131817;">
+                <span class="font-mono text-[11px] text-white/65">Desktop &amp; Web · AppKit, GTK 4, Win32, WASM</span>
+                <span class="font-mono text-[10.5px] text-emerald-300/80">Zero Electron · Native text &amp; scrolling</span>
+              </div>
+              <img
+                src={href('screenshots/todo-desktop.png')}
+                alt="Canopy desktop workspace showing Sprint Tasks plugin with Coder and Reviewer agents"
+                class="block w-full"
+                loading="eager"
+              />
+            </div>
+
+            <!-- Surface 1: Mobile (iOS & Android — real Chat + Doc + Tasks mobile screens!) -->
+            <div data-surface-panel="1" class="fade-panel hidden app-frame overflow-hidden p-6 sm:p-8">
+              <div class="grid gap-6 sm:grid-cols-3">
+                <div class="mx-auto w-full max-w-[240px] overflow-hidden rounded-[26px] border-[3px]" style="border-color: rgba(167,243,208,0.24); background: #0c0d0c;">
+                  <div class="flex items-center justify-between px-4 py-2 text-[10px] text-white/45">
+                    <span class="font-mono">9:41</span>
+                    <span class="font-mono text-emerald-300/80">Chat</span>
+                  </div>
+                  <img src={href('screenshots/chat-mobile.png')} alt="Canopy mobile chat screen" class="block w-full" loading="eager" />
+                </div>
+                <div class="mx-auto w-full max-w-[240px] overflow-hidden rounded-[26px] border-[3px]" style="border-color: rgba(167,243,208,0.24); background: #0c0d0c;">
+                  <div class="flex items-center justify-between px-4 py-2 text-[10px] text-white/45">
+                    <span class="font-mono">9:41</span>
+                    <span class="font-mono text-emerald-300/80">Live Doc</span>
+                  </div>
+                  <img src={href('screenshots/doc-mobile.png')} alt="Canopy mobile live document screen" class="block w-full" loading="eager" />
+                </div>
+                <div class="mx-auto w-full max-w-[240px] overflow-hidden rounded-[26px] border-[3px]" style="border-color: rgba(167,243,208,0.24); background: #0c0d0c;">
+                  <div class="flex items-center justify-between px-4 py-2 text-[10px] text-white/45">
+                    <span class="font-mono">9:41</span>
+                    <span class="font-mono text-emerald-300/80">Tasks</span>
+                  </div>
+                  <img src={href('screenshots/todo-mobile.png')} alt="Canopy mobile sprint tasks screen" class="block w-full" loading="eager" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Surface 2: Terminal TUI (`canopy tui`) -->
+            <div data-surface-panel="2" class="fade-panel hidden app-frame overflow-hidden">
+              <div class="flex items-center justify-between border-b px-4 py-2.5" style="border-color: rgba(255,255,255,0.08); background: #131817;">
+                <span class="font-mono text-[11px] text-emerald-300">$ canopy tui</span>
+                <span class="font-mono text-[10.5px] text-white/45">Ratatui + Crossterm · Full mouse &amp; keyboard · Alt+Tab focus</span>
+              </div>
+              <div class="grid min-h-[360px] divide-y font-mono text-xs leading-relaxed text-[#cce0d8] md:grid-cols-12 md:divide-x md:divide-y-0" style="border-color: rgba(255,255,255,0.08);">
+                <div class="space-y-1.5 p-5 md:col-span-3" style="background: #0a0d0c;">
+                  <div class="flex items-center justify-between border-b border-white/10 pb-2 text-[11px]">
+                    <span class="font-semibold text-white">Acme</span>
+                    <span class="text-emerald-300">● Live</span>
+                  </div>
+                  <div class="rounded bg-emerald-400/15 px-2 py-1 text-emerald-200">▸ SEV-1 Incident Room</div>
+                  <div class="px-2 py-1 text-white/50">  Release Train v2.4</div>
+                  <div class="px-2 py-1 text-white/50">  # engineering</div>
+                  <div class="px-2 py-1 text-white/50">  Release v2.4 RFC</div>
+                  <div class="px-2 py-1 text-white/50">  Sprint Tasks</div>
+                </div>
+                <div class="flex flex-col justify-between p-5 md:col-span-9">
+                  <div class="space-y-3">
+                    <div class="flex items-center justify-between border-b border-white/10 pb-2">
+                      <span class="font-semibold text-white">SEV-1 Incident Room — INC-418</span>
+                      <span class="text-rose-300">[MITIGATING]</span>
+                    </div>
+                    <div>
+                      <span class="text-white/45">14:02</span>
+                      <span class="ml-3 text-amber-300">Webhook</span>
+                      <span class="ml-2 text-white/80">Datadog alert triggered &rarr; woke @OnCall Agent</span>
+                    </div>
+                    <div>
+                      <span class="text-white/45">14:03</span>
+                      <span class="ml-3 text-emerald-300">OnCall Agent [ACP]</span>
+                      <span class="ml-2 text-white/80">Matched reconnect burst to Redis idle timeout; pinned PR #842</span>
+                    </div>
+                    <div>
+                      <span class="text-white/45">14:06</span>
+                      <span class="ml-3 text-white font-semibold">Alice</span>
+                      <span class="ml-2 text-white/80">@Coder draft postmortem notes in Release v2.4 RFC</span>
+                    </div>
+                  </div>
+                  <div class="mt-6 flex items-center justify-between border-t border-white/10 pt-3 text-[11px] text-white/45">
+                    <span>&gt; Reply or @mention an agent...</span>
+                    <span>Alt+Tab focus · Ctrl+Q quit</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Surface 3: Built-in MCP Server & REST/Webhook API -->
+            <div data-surface-panel="3" class="fade-panel hidden app-frame overflow-hidden">
+              <div class="flex items-center justify-between border-b px-4 py-2.5" style="border-color: rgba(255,255,255,0.08); background: #131817;">
+                <span class="font-mono text-[11px] text-emerald-300">Streamable HTTP MCP (/mcp) · OpenAPI (/api) · Webhooks (/webhooks)</span>
+                <span class="font-mono text-[10.5px] text-white/45">OAuth 2.1 + scoped cnp_ tokens</span>
+              </div>
+              <div class="grid divide-y font-mono text-xs leading-relaxed md:grid-cols-2 md:divide-x md:divide-y-0" style="border-color: rgba(255,255,255,0.08);">
+                <div class="p-5">
+                  <div class="text-[10.5px] uppercase tracking-wider text-white/40">Connect any MCP client</div>
+                  <pre class="mt-3 overflow-x-auto text-[11.5px] text-[#cce0d8]"><code><span class="text-white/40"># Point Claude Code, Codex, or Antigravity at /mcp</span>
+<span class="text-emerald-300">$</span> claude mcp add --transport http canopy https://canopy.example/mcp
+<span class="text-emerald-300">$</span> codex mcp add canopy --url https://canopy.example/mcp
+<span class="text-emerald-300">$</span> agy mcp add canopy https://canopy.example/mcp
+
+<span class="text-white/40"># Every custom plugin's @rpc methods are auto-discovered</span>
+&rarr; canopy_discover()
+&rarr; canopy_describe_plugin_rpc(instance_id)
+&rarr; canopy_invoke_plugin_rpc(instance_id, "add_timeline", &#123;...&#125;)
+&rarr; canopy_subscribe_events(instance_id, "incident.updated")</code></pre>
+                </div>
+                <div class="p-5">
+                  <div class="text-[10.5px] uppercase tracking-wider text-white/40">REST API &amp; Inbound Webhooks</div>
+                  <pre class="mt-3 overflow-x-auto text-[11.5px] text-[#cce0d8]"><code><span class="text-white/40"># Invoke any plugin RPC with a scoped cnp_ token</span>
+<span class="text-emerald-300">$</span> curl -X POST https://canopy.example/api/rpc/&lt;instance-id&gt; \
+    -H "Authorization: Bearer cnp_..." \
+    -H "Idempotency-Key: deploy-2.4.0" \
+    -d '&#123;"function":"record_release","data":&#123;"tag":"v2.4.0"&#125;&#125;'
+
+<span class="text-white/40"># Or trigger directly from GitHub, Linear, Slack, or Datadog</span>
+<span class="text-emerald-300">$</span> POST https://canopy.example/webhooks/cwh_&lt;secret&gt;</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-6 flex flex-wrap gap-6 text-sm">
+            <a href={href('docs/getting-started/clients/')} class="font-medium hover:underline" style="color: var(--canopy-accent);">
+              Clients &amp; platforms &rarr;
+            </a>
+            <a href={href('docs/features/mcp-server/')} class="font-medium hover:underline" style="color: var(--canopy-accent);">
+              MCP server reference &rarr;
+            </a>
+            <a href={href('docs/reference/api/')} class="font-medium hover:underline" style="color: var(--canopy-muted);">
+              REST &amp; OpenAPI &rarr;
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <!-- MAKE IT YOUR OWN (VS Code's clean 3-column closer) -->
+      <section class="border-t py-24 sm:py-28" style="border-color: var(--canopy-border);">
+        <div class="mx-auto max-w-6xl px-6">
+          <div class="flex flex-wrap items-baseline justify-between gap-4">
+            <h2 class="text-3xl font-bold tracking-tight sm:text-4xl">Make it your own</h2>
+            <a href={href('docs/configuration/server-config/')} class="text-sm font-medium hover:underline" style="color: var(--canopy-accent);">
+              Server configuration &rarr;
+            </a>
+          </div>
+
+          <div class="mt-10 grid gap-6 md:grid-cols-3">
+            <div class="canopy-card p-6">
+              <h3 class="text-base font-semibold">Own the entire experience</h3>
+              <p class="mt-2.5 text-sm leading-relaxed" style="color: var(--canopy-muted);">
+                Swap out the root workspace shell (<code class="font-mono text-xs">canopy plugin set-root</code>),
+                embed nested plugins with <code class="font-mono text-xs">&lt;PluginSurface /&gt;</code>,
+                and tune 7 themes, density, radius, and light/dark mode live across every screen.
+              </p>
+            </div>
+
+            <div class="canopy-card p-6">
+              <h3 class="text-base font-semibold">Self-host from laptop to cluster</h3>
+              <p class="mt-2.5 text-sm leading-relaxed" style="color: var(--canopy-muted);">
+                Zero-config SQLite and WebAuthn passkeys locally via Homebrew. Scale seamlessly to
+                PostgreSQL, Redis RESP3 Pub/Sub, S3/GCS/Azure, enterprise OIDC SSO, and the official
+                Kubernetes Helm chart.
+              </p>
+            </div>
+
+            <div class="canopy-card p-6">
+              <h3 class="text-base font-semibold">Engineered in Rust</h3>
+              <p class="mt-2.5 text-sm leading-relaxed" style="color: var(--canopy-muted);">
+                Axum server, Loro CRDTs, sandboxed QuickJS JIT executor, CLI/TUI, and native{' '}
+                <a href="https://nsh.dev" target="_blank" rel="noopener noreferrer" class="underline hover:text-[var(--canopy-text)]">
+                  Native Shell
+                </a>{' '}
+                hosts—single-binary simplicity with strict transactional isolation.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- OPEN SOURCE CLOSER (VS Code style) -->
+      <section class="canopy-horizon relative border-t py-24 sm:py-28" style="border-color: var(--canopy-border);">
+        <div class="mx-auto max-w-4xl px-6 text-center">
+          <h2 class="text-3xl font-bold tracking-tight sm:text-5xl">
+            Canopy is free and open source.<br />
+            <span style="color: var(--canopy-accent);">Built in Rust. Owned by you.</span>
+          </h2>
+          <p class="mx-auto mt-5 max-w-xl text-base leading-relaxed" style="color: var(--canopy-muted);">
+            MIT licensed with zero vendor lock-in. Start a local server in seconds or scaffold your
+            first custom plugin today.
+          </p>
+
+          <div
+            class="mx-auto mt-8 flex max-w-xl items-center justify-between gap-3 rounded-full border px-5 py-2.5 font-mono text-xs"
+            style="border-color: var(--canopy-border-strong); background: var(--canopy-surface);"
+          >
+            <span class="truncate"><span style="color: var(--canopy-accent);">$</span> brew install canopy-server &amp;&amp; canopy-server</span>
+            <button
+              type="button"
+              data-copy="brew install canopy-server && brew services start canopy-server && canopy-server tenant setup --open"
+              class="copy-btn shrink-0 rounded-full px-3 py-1 text-[11px] font-medium"
+              style="background: var(--canopy-surface-2); color: var(--canopy-text);"
+            >
+              Copy
+            </button>
+          </div>
+
+          <div class="mt-7 flex flex-wrap items-center justify-center gap-3.5">
+            <a
+              href={href('docs/getting-started/quickstart/')}
+              class="inline-flex h-11 items-center gap-2 rounded-full px-6 text-sm font-semibold hover:opacity-90"
+              style="background: var(--canopy-pill-bg); color: var(--canopy-pill-text);"
+            >
+              Get started &rarr;
+            </a>
+            <a
+              href={href('docs/getting-started/overview/')}
+              class="inline-flex h-11 items-center rounded-full border px-6 text-sm font-medium hover:border-[var(--canopy-border-strong)]"
+              style="border-color: var(--canopy-border); background: var(--canopy-surface); color: var(--canopy-text);"
+            >
+              Read the docs
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Minimal Footer -->
+    <footer class="border-t py-14" style="border-color: var(--canopy-border);">
+      <div class="mx-auto flex max-w-6xl flex-col justify-between gap-10 px-6 sm:flex-row">
+        <div class="max-w-xs">
+          <div class="flex items-center gap-2.5 text-sm font-semibold">
+            <img src={href('favicon.svg')} alt="Canopy" width="22" height="22" class="rounded-[5px]" />
+            <span>Canopy</span>
+          </div>
+          <p class="mt-3 text-xs leading-relaxed" style="color: var(--canopy-dim);">
+            Free and open source under the MIT License. Powered by Rust and{' '}
+            <a href="https://nsh.dev" target="_blank" rel="noopener noreferrer" class="underline hover:text-[var(--canopy-text)]">
+              Native Shell
+            </a>.
+          </p>
+        </div>
+
+        <div class="grid grid-cols-3 gap-10 text-xs">
+          <div>
+            <p class="font-semibold">Documentation</p>
+            <ul class="mt-3 space-y-2" style="color: var(--canopy-muted);">
+              <li><a href={href('docs/getting-started/overview/')} class="hover:text-[var(--canopy-text)]">Overview</a></li>
+              <li><a href={href('docs/getting-started/quickstart/')} class="hover:text-[var(--canopy-text)]">Quickstart</a></li>
+              <li><a href={href('docs/configuration/server-config/')} class="hover:text-[var(--canopy-text)]">Configuration</a></li>
+              <li><a href={href('docs/reference/cli/')} class="hover:text-[var(--canopy-text)]">CLI Reference</a></li>
+            </ul>
+          </div>
+
+          <div>
+            <p class="font-semibold">Platform</p>
+            <ul class="mt-3 space-y-2" style="color: var(--canopy-muted);">
+              <li><a href={href('docs/features/plugins-architecture/')} class="hover:text-[var(--canopy-text)]">Plugin Engine</a></li>
+              <li><a href={href('docs/features/ai-agents-acp/')} class="hover:text-[var(--canopy-text)]">ACP Agents</a></li>
+              <li><a href={href('docs/features/mcp-server/')} class="hover:text-[var(--canopy-text)]">MCP Server</a></li>
+              <li><a href={href('docs/plugin-development/tutorial/')} class="hover:text-[var(--canopy-text)]">Plugin SDK</a></li>
+            </ul>
+          </div>
+
+          <div>
+            <p class="font-semibold">Project</p>
+            <ul class="mt-3 space-y-2" style="color: var(--canopy-muted);">
+              <li><a href={href('docs/deployment/homebrew/')} class="hover:text-[var(--canopy-text)]">Homebrew</a></li>
+              <li><a href={href('docs/deployment/kubernetes-helm/')} class="hover:text-[var(--canopy-text)]">Kubernetes Helm</a></li>
+              <li><a href="https://nsh.dev" target="_blank" rel="noopener noreferrer" class="hover:text-[var(--canopy-text)]">Native Shell &#8599;</a></li>
+              <li><a href={repoUrl} target="_blank" rel="noopener noreferrer" class="hover:text-[var(--canopy-text)]">GitHub &#8599;</a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </footer>
+
+    <script is:inline>
+      // Theme toggle synced with Starlight
+      const toggle = document.getElementById('theme-toggle');
+      const sunIcon = document.querySelector('.theme-icon-sun');
+      const moonIcon = document.querySelector('.theme-icon-moon');
+
+      function syncIcons() {
+        const isDark = document.documentElement.dataset.theme !== 'light';
+        sunIcon?.classList.toggle('hidden', !isDark);
+        moonIcon?.classList.toggle('hidden', isDark);
+      }
+      syncIcons();
+
+      toggle?.addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+        document.documentElement.dataset.theme = next;
+        localStorage.setItem('starlight-theme', next);
+        syncIcons();
+      });
+
+      // Hero example switcher (Approval in Chat / Dashboard + Chat / Spec + Agent Wireframe)
+      const heroExamples = Array.from(document.querySelectorAll('[data-hero-example]'));
+      const heroExamplePanels = Array.from(document.querySelectorAll('[data-hero-example-panel]'));
+      const heroModes = Array.from(document.querySelectorAll('[data-hero-mode]'));
+      const heroViews = Array.from(document.querySelectorAll('[data-hero-view]'));
+
+      function setHeroMode(mode) {
+        heroModes.forEach((b) => b.setAttribute('aria-selected', String(b.getAttribute('data-hero-mode') === mode)));
+        heroViews.forEach((v) => {
+          const match = v.getAttribute('data-hero-view') === mode;
+          v.classList.toggle('hidden', !match);
+          v.classList.toggle('is-active', match);
+        });
+      }
+
+      heroExamples.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const ex = btn.getAttribute('data-hero-example');
+          heroExamples.forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+          heroExamplePanels.forEach((p) => {
+            const match = p.getAttribute('data-hero-example-panel') === ex;
+            p.classList.toggle('hidden', !match);
+            p.classList.toggle('is-active', match);
+          });
+          setHeroMode('desktop');
+        });
+      });
+
+      heroModes.forEach((btn) => {
+        btn.addEventListener('click', () => setHeroMode(btn.getAttribute('data-hero-mode')));
+      });
+
+      // Pillar 1 custom plugin gallery switcher
+      const buildTabs = Array.from(document.querySelectorAll('[data-build-tab]'));
+      const buildPanels = Array.from(document.querySelectorAll('[data-build-panel]'));
+      buildTabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+          const id = tab.getAttribute('data-build-tab');
+          buildTabs.forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+          buildPanels.forEach((p) => {
+            const match = p.getAttribute('data-build-panel') === id;
+            p.classList.toggle('hidden', !match);
+            p.classList.toggle('is-active', match);
+          });
+        });
+      });
+
+      // Pillar 2 agent collaboration toggle
+      const collabTabs = Array.from(document.querySelectorAll('[data-collab-tab]'));
+      const collabPanels = Array.from(document.querySelectorAll('[data-collab-panel]'));
+      collabTabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+          const id = tab.getAttribute('data-collab-tab');
+          collabTabs.forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+          collabPanels.forEach((p) => {
+            const match = p.getAttribute('data-collab-panel') === id;
+            p.classList.toggle('hidden', !match);
+            p.classList.toggle('is-active', match);
+          });
+        });
+      });
+
+      // Pillar 3 surface carousel (Desktop/Web, Mobile, Terminal TUI, MCP & API)
+      const surfaceTabs = Array.from(document.querySelectorAll('[data-surface]'));
+      const surfacePanels = Array.from(document.querySelectorAll('[data-surface-panel]'));
+      let surfaceIdx = 0;
+
+      function setSurface(idx) {
+        surfaceIdx = (idx + surfacePanels.length) % surfacePanels.length;
+        surfaceTabs.forEach((t, i) => t.setAttribute('aria-selected', String(i === surfaceIdx)));
+        surfacePanels.forEach((p, i) => {
+          const match = i === surfaceIdx;
+          p.classList.toggle('hidden', !match);
+          p.classList.toggle('is-active', match);
+        });
+      }
+
+      surfaceTabs.forEach((t, i) => t.addEventListener('click', () => setSurface(i)));
+      document.getElementById('surface-prev')?.addEventListener('click', () => setSurface(surfaceIdx - 1));
+      document.getElementById('surface-next')?.addEventListener('click', () => setSurface(surfaceIdx + 1));
+
+      // Copy buttons
+      document.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const text = btn.getAttribute('data-copy');
+          if (!text) return;
+          try {
+            await navigator.clipboard.writeText(text);
+            const prev = btn.textContent;
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = prev; }, 1600);
+          } catch {}
+        });
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,99 @@
+---
+title: Homebrew & Local Packaging
+description: Install canopy-server, the canopy CLI, and the native macOS Canopy.app desktop client with Homebrew, or package signed release artifacts.
+---
+
+import { Aside, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Canopy ships Homebrew formulae and a macOS desktop Cask under `deploy/homebrew/`, making local self-hosting a single-command experience.
+
+## Formulae and Casks
+
+| Artifact | File | What it installs |
+| --- | --- | --- |
+| **CLI** | `deploy/homebrew/canopy.rb` | `canopy` binary (TUI, OAuth login, tenant admin, `canopy plugin new/dev/build/add`). |
+| **Server** | `deploy/homebrew/canopy-server.rb` | `canopy-server` (with embedded web UI + WASM), bundled starter `.tgz` plugins in `share/canopy/plugins`, and a `brew services` unit. Automatically installs `canopy`. |
+| **macOS App** | `deploy/homebrew/Casks/canopy.rb` | Native `Canopy.app` desktop client (macOS 13 Ventura or later). |
+
+## Running a local server with Homebrew
+
+<Steps>
+
+1. **Install the server and CLI**
+
+   ```bash
+   brew install canopy-server
+   ```
+
+   Optionally install the native macOS desktop app:
+
+   ```bash
+   brew install --cask canopy
+   ```
+
+2. **Start Canopy as a background service**
+
+   ```bash
+   brew services start canopy-server
+   ```
+
+   Or run it in the foreground during testing:
+
+   ```bash
+   canopy-server
+   ```
+
+   Logs for the background service write to `$(brew --prefix)/var/log/canopy-server.log`.
+
+3. **Register your passkey**
+
+   With zero configuration, `canopy-server` creates a local `default` tenant secured by WebAuthn passkeys. Generate and open your one-time setup link:
+
+   ```bash
+   canopy-server tenant setup --open
+   ```
+
+   Once registered, sign in at `http://localhost:3000` (or point `Canopy.app` to `http://localhost:3000` with workspace `default`).
+
+</Steps>
+
+<Aside type="note">
+  Bundled starter plugins are installed under `$(brew --prefix)/opt/canopy-server/share/canopy/plugins` and loaded automatically via `default_plugins.include_shipped = true`. To drop in additional default `.tgz` plugins locally, place them in `~/Library/Application Support/canopy/server/plugins` (macOS) or `~/.local/share/canopy/server/plugins` (Linux).
+</Aside>
+
+## Packaging & signing releases from source
+
+The repository includes `just` recipes for building distributable tarballs and a signed/notarized macOS `.dmg`:
+
+<Tabs>
+  <TabItem label="CLI & Server tarballs">
+    ```bash
+    # Emits canopy-<version>-<os>-<arch>.tar.gz, canopy-server-...tar.gz, and .sha256 files
+    just package-release version="0.1.0" profile="release" out_dir="dist/release"
+    ```
+
+    This compiles `canopy-server` (with the embedded web UI) and `canopy`, packages the starter `.tgz` plugins into `share/canopy/plugins/`, and signs macOS binaries with `deploy/macos/entitlements.plist` (which enables `com.apple.security.cs.allow-jit` for QuickJS JIT under Hardened Runtime).
+  </TabItem>
+  <TabItem label="macOS Canopy.app & .dmg">
+    ```bash
+    # Single-architecture Apple Silicon or Intel build
+    just package-macos-app version="0.1.0"
+
+    # Universal (arm64 + x86_64) signed disk image
+    just package-macos-app version="0.1.0" universal="true"
+    ```
+
+    Produces `Canopy.app` and a drag-to-`/Applications` `Canopy-<version>-darwin-<arch>.dmg` with `.sha256` checksum.
+  </TabItem>
+</Tabs>
+
+### Apple Developer ID signing & notarization
+
+When packaging on macOS, export these optional variables to sign with Hardened Runtime and automatically submit to Apple's notary service:
+
+```bash
+export APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+export APPLE_NOTARY_PROFILE="canopy-notary" # configured via `xcrun notarytool store-credentials`
+```
+
+Without `APPLE_SIGNING_IDENTITY`, the scripts apply ad-hoc signatures with the required JIT entitlements so binaries run cleanly on your local machine.

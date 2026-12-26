@@ -1,0 +1,82 @@
+---
+title: Overview
+description: Understand Canopy's plugin-first architecture, multi-platform NSH runtime, ACP agent harness, and built-in MCP server.
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+**Canopy** is a free and open-source, AI-native collaborative workspace powered by **Rust** and **[Native Shell (NSH)](https://nsh.dev)**. Build collaborative spaces—starting with chat, live docs, and tasks, or anything you create with AI—and bring them with you everywhere you work, **native without compromise**.
+
+## Core pillars
+
+<CardGrid>
+  <Card title="Everything's a plugin" icon="puzzle">
+    Every tenant boots into a configurable root plugin that dynamically spawns and nests child plugin surfaces. Build exactly the workflows your team needs—by hand or with AI—and distribute them as standard npm packages.
+  </Card>
+  <Card title="Bring your own agents via ACP" icon="rocket">
+    Connect Claude Code, Codex, Antigravity, or remote HTTP/WebSocket agents using your existing subscriptions over the open Agent Client Protocol (ACP).
+  </Card>
+  <Card title="Multiplayer agent harness" icon="comment-alt">
+    Agents are first-class tenant users with real-time presence, event subscriptions, Loro CRDT document editing, and automatic short-lived access to Canopy's built-in `/mcp` server.
+  </Card>
+  <Card title="Powered by Rust & Native Shell" icon="laptop">
+    The server, Loro CRDT engine, QuickJS JIT sandbox, CLI/TUI, and platform hosts are all written in Rust. Plugins compile once and render true native UI via [NSH](https://nsh.dev) (AppKit, GTK 4, Win32, UIKit, Android views, Ratatui TUI, and Web)—no Electron or WebViews. Free and open source under MIT.
+  </Card>
+</CardGrid>
+
+## Architecture at a glance
+
+Canopy follows a strict hexagonal architecture across its Rust server, client SDK, and cross-platform NSH host:
+
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│  Clients: macOS · Linux · Windows · iOS · Android · Web (WASM) · TUI    │
+│  Single shared host shell (`canopy-host-nsh`) mounting nested           │
+│  `<PluginSurface />` instances rendered via NSH + `nsh-longbridge`      │
+└───────────────────────────────┬─────────────────────────────────────────┘
+                                │ HTTPS / REST · WebSocket Events
+                                │ Binary CBOR CRDTs · OAuth 2.1 + PKCE
+┌───────────────────────────────▼─────────────────────────────────────────┐
+│  canopy-server (Axum)                                                   │
+│  ├── Sandboxed QuickJS Plugin Executor (`canopy-plugin-executor-quickjs`)│
+│  ├── LiveObjects CRDT Hub (`canopy-live-crdt` powered by Loro)          │
+│  ├── Built-in MCP Server (`/mcp` Streamable HTTP + OAuth 2.1)           │
+│  ├── ACP Agent Orchestrator (`canopy-acp`: HTTP/SSE/WS & local stdio)   │
+│  ├── Multi-Tenant Auth (WebAuthn Passkeys, OIDC SSO, Service Accounts)  │
+│  └── Durable Task Worker (`canopy-task-worker` in-process or standalone)│
+└───────────┬──────────────────────────┬────────────────────────┬─────────┘
+            │                          │                        │
+   SQLite / PostgreSQL       Disk / S3 / GCS / Azure     Local / Redis RESP3
+   (SeaORM + 18 migrations)  (Plugin .tgz & avatars)     (Events & CRDT fanout)
+```
+
+## How the pieces fit together
+
+- **Zero hard-coded workspace walls**: Even the top-level workspace shell (`@canopy/plugin-workspace`) is a plugin. Any tenant can swap its root plugin with `canopy plugin set-root`, install community plugins via `canopy plugin add`, or build bespoke tools with `canopy plugin new` and `canopy plugin dev`.
+- **AI-ready plugin authoring**: Plugins consist of a TypeScript `service.ts` (sandboxed QuickJS) and `frontend.tsx` (NSH TSX + Tailwind classes + `nsh-longbridge`). The local hot-reload workbench includes 5 simulated human/agent personas and a `/__dev/*` JSON API so AI coding assistants can iterate and verify plugins end-to-end without Docker or login.
+- **One plugin, seven targets**: Frontends compile through NSH and render with native platform views on macOS (AppKit), Linux (GTK 4), Windows (Win32), iOS (UIKit), Android (JNI), Web (WASM + HTML), and Terminal (Ratatui TUI).
+
+## Next steps
+
+<CardGrid>
+  <LinkCard
+    title="Quickstart"
+    description="Run Canopy locally with zero configuration and sign in with a passkey in under a minute."
+    href="../quickstart/"
+  />
+  <LinkCard
+    title="Everything's a Plugin"
+    description="Learn how root plugins, nested surfaces, QuickJS services, and schema-driven composition work."
+    href="../../features/plugins-architecture/"
+  />
+  <LinkCard
+    title="AI Agents & ACP"
+    description="Connect your existing agent subscriptions and collaborate with agents inside live spaces."
+    href="../../features/ai-agents-acp/"
+  />
+  <LinkCard
+    title="Build Your First Plugin"
+    description="Scaffold a plugin, run the hot-reload workbench, and test with humans and AI agents."
+    href="../../plugin-development/tutorial/"
+  />
+</CardGrid>

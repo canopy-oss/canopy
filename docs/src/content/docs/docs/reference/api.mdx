@@ -1,0 +1,79 @@
+---
+title: REST & OpenAPI Reference
+description: Overview of Canopy's OpenAPI-documented REST API, real-time WebSocket endpoints, SSE streams, and OAuth/MCP discovery routes.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Canopy maintains a machine-verified OpenAPI 3 specification in `openapi.json` at the root of the repository (`just openapi-generate` / `just openapi-check`), which also generates the typed Rust client (`canopy-api-client`).
+
+## Authentication schemes
+
+- **Bearer (`Authorization: Bearer <token>`)**: Accepts OAuth 2.1 access tokens and `cnp_` API tokens on both `/api/...` and `/t/{tenant}/api/...`.
+- **Session cookie (`__Secure-canopy_session` / `canopy_session`)**: Scoped to `/t/{tenant}/api/...` (and `/t/{tenant}/...` for WebSockets/SSE/assets). Unsafe methods and WebSocket upgrades enforce `Origin` matching `public_origin`.
+
+## REST endpoints (`openapi.json`)
+
+### Health, auth & OAuth
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/health` | Public | Health & readiness check (`{"status":"ok"}`). |
+| `POST` | `/api/auth/login` | Public (`VerifiedOrigin`) | Start tenant sign-in (`?tenant_slug=&return_path=`). |
+| `POST` | `/api/auth/logout` | `session` | Revoke current browser session. |
+| `POST` | `/api/auth/logout-everywhere` | `session` | Revoke all user sessions and OAuth grants. |
+| `GET` / `DELETE` | `/api/oauth/grants` `/api/oauth/grants/{id}` | `session` | List or revoke connected OAuth grants. |
+
+### Client bootstrap & users
+
+| Method | Path | Auth / Scope | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/client/bootstrap` | `api:read` | Fetch tenant info and root plugin instance. |
+| `GET` | `/api/user/me` | `api:read` | Current user profile. |
+| `GET` / `POST` / `DELETE` | `/api/user/me/tokens` `/{id}` | `session` only | Manage personal access tokens (`cnp_`). |
+| `GET` | `/api/users/{id}` `/photo` | `api:read` | Read user profile or avatar photo. |
+| `POST` | `/api/users/batch` | `api:read` | Batch-fetch up to 100 user profiles. |
+
+### Plugins, RPC & LiveObjects
+
+| Method | Path | Auth / Scope | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/plugins` | `api:read` | List active tenant plugins (defaults + overrides). |
+| `POST` / `DELETE` | `/api/plugins` | `api:admin:write` | Upload `.tgz` plugin archive or remove/disable (`?name=`). |
+| `POST` | `/api/plugins/enable` | `api:admin:write` | Re-enable a server default plugin. |
+| `PUT` | `/api/tenant/root-plugin` | `api:admin:write` | Instantiate and set the tenant's root plugin. |
+| `GET` | `/api/rpc/{instance_id}` | `api:read` | Describe plugin instance and JSON Schema RPC manifest. |
+| `POST` | `/api/rpc/{instance_id}` | `api:write` + `Idempotency-Key` | Invoke a plugin `@rpc` method. |
+| `GET` | `/api/rpc/{instance_id}/users` | `api:read` | Search/paginate users authorized for a plugin instance. |
+| `GET` | `/api/live/{id}` | `api:read` | Fetch binary Loro CRDT snapshot (`x-canopy-live-seq` header). |
+
+### Tenant administration
+
+| Resource | Endpoints | Scopes |
+| --- | --- | --- |
+| **Groups** | `GET/POST /api/groups`, `GET/PUT/DELETE /api/groups/{id}` | `api:admin:read` / `api:admin:write` |
+| **Service Accounts** | `GET/POST /api/service-accounts`, `GET/PATCH/DELETE /api/service-accounts/{id}` | `api:admin:read` / `api:admin:write` |
+| **Service Account Tokens** | `GET/POST /api/service-accounts/{id}/tokens`, `DELETE .../{token_id}` | `api:admin:read` / `api:admin:write` |
+| **Inbound Webhooks** | `GET/POST /api/service-accounts/{id}/webhooks`, `DELETE .../{webhook_id}` | `api:admin:read` / `api:admin:write` |
+| **Agents** | `GET/POST /api/agents`, `GET/PATCH/DELETE /api/agents/{id}` | `api:admin:read` / `api:admin:write` |
+| **Agent Sessions** | `GET /api/agents/{id}/sessions`, `GET /api/agents/sessions/{session_id}/transcript`, `POST .../cancel` | `api:admin:read` / `api:admin:write` |
+
+## Streaming, WebSocket, MCP & protocol routes
+
+In addition to the OpenAPI JSON endpoints, `canopy-server` mounts:
+
+| Route | Protocol | Purpose |
+| --- | --- | --- |
+| `/api/events` | JSON WebSocket | Live plugin event subscriptions (`api:read`). |
+| `/api/live/{id}/ws` | Binary CBOR WebSocket | Loro CRDT sync, mutations, and ephemeral presence (`api:read` / `api:write`). |
+| `/api/agents/sessions/{session_id}/transcript/stream` | Server-Sent Events (SSE) | Replays and streams live ACP `SessionUpdate` frames (`api:admin:read`). |
+| `/mcp` | MCP Streamable HTTP | Built-in Model Context Protocol server (`mcp:access`). |
+| `POST /webhooks/{token}` | HTTP JSON | Unauthenticated inbound webhook trigger (`cwh_...`). |
+| `GET /plugins/{name}/files/{*path}` | HTTP static | Sandboxed plugin frontend assets (`CSP: sandbox; default-src 'none'`; `_server*` blocked). |
+| `/.well-known/oauth-authorization-server` | OAuth 2.1 metadata | Authorization server discovery (`/authorize`, `/token`, `/revoke`). |
+| `/.well-known/oauth-protected-resource{/mcp,/api}` | RFC 9728 metadata | Protected resource discovery for MCP and REST API clients. |
+| `/auth/passkey/setup`, `/auth/passkey`, `/api/auth/passkey/*` | WebAuthn | Built-in passkey registration and sign-in ceremonies. |
+
+<Aside type="tip">
+  Need the full request/response schemas? Inspect `openapi.json` directly in the repository or run `cargo run -p canopy-server --bin openapi` to print the current contract.
+</Aside>

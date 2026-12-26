@@ -1,0 +1,146 @@
+/* Canopy Starlight Theme — Zed editorial clarity + NSH luminous canopy warmth */
+
+:root {
+  --sl-font: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Dark mode palette (default) */
+  --sl-color-white: #f2f7f5;
+  --sl-color-gray-1: #dce6e2;
+  --sl-color-gray-2: #a8bbb4;
+  --sl-color-gray-3: #7c938b;
+  --sl-color-gray-4: #3f514b;
+  --sl-color-gray-5: #1d2623;
+  --sl-color-gray-6: #111715;
+  --sl-color-black: #0a0e0d;
+
+  /* Canopy Pine-Emerald accents */
+  --sl-color-accent-low: #0c2e28;
+  --sl-color-accent: #1d8a71;
+  --sl-color-accent-high: #7cecc4;
+
+  --sl-color-bg: #0a0e0d;
+  --sl-color-bg-nav: rgba(10, 14, 13, 0.86);
+  --sl-color-bg-sidebar: #0c1110;
+  --sl-color-hairline-light: rgba(167, 243, 208, 0.08);
+  --sl-color-hairline: rgba(167, 243, 208, 0.1);
+  --sl-color-hairline-shade: rgba(167, 243, 208, 0.06);
+
+  --sl-content-width: 48rem;
+  --sl-sidebar-width: 17.5rem;
+}
+
+:root[data-theme='light'] {
+  --sl-color-white: #0c1715;
+  --sl-color-gray-1: #1d2c28;
+  --sl-color-gray-2: #3b4f4a;
+  --sl-color-gray-3: #5d726c;
+  --sl-color-gray-4: #9ab0a9;
+  --sl-color-gray-5: #dce6e2;
+  --sl-color-gray-6: #eff5f3;
+  --sl-color-gray-7: #f6faf8;
+  --sl-color-black: #fcfefd;
+
+  --sl-color-accent-low: #d6f5e8;
+  --sl-color-accent: #136f5c;
+  --sl-color-accent-high: #0a4238;
+
+  --sl-color-bg: #fcfefd;
+  --sl-color-bg-nav: rgba(252, 254, 253, 0.88);
+  --sl-color-bg-sidebar: #f6faf8;
+  --sl-color-hairline-light: rgba(13, 58, 57, 0.08);
+  --sl-color-hairline: rgba(13, 58, 57, 0.11);
+}
+
+/* Subtle glass top navigation */
+header.header {
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* Brand title refinement */
+.site-title {
+  gap: 0.65rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.site-title img {
+  border-radius: 7px;
+}
+
+/* NSH-inspired pill active state in sidebar */
+nav.sidebar a {
+  border-radius: 8px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+nav.sidebar a[aria-current='page'] {
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-accent-high);
+  font-weight: 500;
+}
+
+/* Calm, readable editorial headings */
+.sl-markdown-content h1,
+.content-panel h1 {
+  letter-spacing: -0.03em;
+  font-weight: 600;
+}
+
+.sl-markdown-content h2 {
+  letter-spacing: -0.02em;
+  font-weight: 600;
+  padding-top: 0.75rem;
+}
+
+.sl-markdown-content h3 {
+  letter-spacing: -0.015em;
+  font-weight: 600;
+}
+
+/* Soft rounded cards and callouts */
+.starlight-aside {
+  border-radius: 12px;
+}
+
+.card {
+  border-radius: 14px;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.card:hover {
+  border-color: var(--sl-color-accent);
+}
+
+.card .icon {
+  background-color: var(--sl-color-accent-low) !important;
+  border-color: var(--sl-color-hairline) !important;
+  color: var(--sl-color-accent-high) !important;
+  border-radius: 9px;
+}
+
+/* Crisp inline code */
+.sl-markdown-content :not(pre) > code {
+  border-radius: 6px;
+  padding: 0.14rem 0.42rem;
+  font-size: 0.86em;
+  border: 1px solid var(--sl-color-hairline);
+}
+
+/* Code blocks with soft rounded frame */
+.expressive-code .frame {
+  border-radius: 12px !important;
+}
+
+/* Cleaner tables */
+.sl-markdown-content table {
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.sl-markdown-content th {
+  font-weight: 600;
+  font-size: 0.85rem;
+  text-transform: none;
+}

@@ -1,0 +1,134 @@
+@import "tailwindcss";
+
+:root {
+  --canopy-bg: #0a0e0d;
+  --canopy-surface: #101614;
+  --canopy-surface-2: #16201d;
+  --canopy-window: #0d1110;
+  --canopy-chrome: #131917;
+  --canopy-border: rgba(167, 243, 208, 0.1);
+  --canopy-border-strong: rgba(167, 243, 208, 0.22);
+  --canopy-text: #f0f7f4;
+  --canopy-muted: #98b0a7;
+  --canopy-dim: #657c74;
+  --canopy-accent: #5eead4;
+  --canopy-accent-2: #6ee7b7;
+  --canopy-accent-deep: #134e44;
+  --canopy-pill-bg: #6ee7b7;
+  --canopy-pill-text: #041d19;
+}
+
+:root[data-theme="light"] {
+  --canopy-bg: #f8fbfa;
+  --canopy-surface: #ffffff;
+  --canopy-surface-2: #eaf4f0;
+  --canopy-window: #0e1211;
+  --canopy-chrome: #141a18;
+  --canopy-border: rgba(13, 58, 57, 0.12);
+  --canopy-border-strong: rgba(13, 58, 57, 0.24);
+  --canopy-text: #0b1b18;
+  --canopy-muted: #455e57;
+  --canopy-dim: #6b847d;
+  --canopy-accent: #0f7661;
+  --canopy-accent-2: #0d6b57;
+  --canopy-accent-deep: #d6f5e8;
+  --canopy-pill-bg: #0e4f45;
+  --canopy-pill-text: #f3fdf9;
+}
+
+@layer base {
+  html {
+    background-color: var(--canopy-bg);
+    color: var(--canopy-text);
+    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+/* Soft top canopy atmosphere */
+.canopy-hero-glow {
+  background:
+    radial-gradient(65% 42% at 50% 0%, rgba(25, 110, 92, 0.28) 0%, rgba(13, 58, 57, 0.1) 46%, transparent 78%);
+}
+
+:root[data-theme="light"] .canopy-hero-glow {
+  background:
+    radial-gradient(65% 42% at 50% 0%, rgba(45, 165, 134, 0.14) 0%, rgba(167, 243, 208, 0.08) 48%, transparent 80%);
+}
+
+/* Closing horizon */
+.canopy-horizon {
+  background: radial-gradient(68% 100% at 50% 100%, rgba(52, 211, 153, 0.2) 0%, rgba(19, 86, 76, 0.08) 45%, transparent 78%);
+}
+
+:root[data-theme="light"] .canopy-horizon {
+  background: radial-gradient(68% 100% at 50% 100%, rgba(16, 138, 112, 0.12) 0%, rgba(167, 243, 208, 0.06) 45%, transparent 78%);
+}
+
+.canopy-card {
+  background: var(--canopy-surface);
+  border: 1px solid var(--canopy-border);
+  border-radius: 18px;
+}
+
+.canopy-card:hover {
+  border-color: var(--canopy-border-strong);
+}
+
+/* Always-dark product showcase frames so real dark-mode Canopy screenshots match seamlessly */
+.app-frame {
+  background: #0d100f;
+  border: 1px solid rgba(167, 243, 208, 0.18);
+  border-radius: 18px;
+  color: #edf5f1;
+  box-shadow: 0 24px 64px -20px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-theme="light"] .app-frame {
+  border-color: rgba(13, 58, 57, 0.22);
+  box-shadow: 0 24px 60px -24px rgba(10, 38, 34, 0.28);
+}
+
+/* Interactive sidebar & tab states */
+.hero-nav-btn[aria-selected="true"] {
+  background: rgba(110, 231, 183, 0.14);
+  color: #ecfdf5;
+}
+
+.pill-switch[aria-selected="true"] {
+  background: rgba(110, 231, 183, 0.16);
+  color: #a7f3d0;
+  border-color: rgba(110, 231, 183, 0.32);
+}
+
+.surface-tab[aria-selected="true"] {
+  background: var(--canopy-surface-2);
+  color: var(--canopy-text);
+  border-color: var(--canopy-border-strong);
+}
+
+@keyframes fadeSlide {
+  from {
+    opacity: 0.4;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fade-panel.is-active {
+  animation: fadeSlide 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-panel.is-active {
+    animation: none;
+  }
+}

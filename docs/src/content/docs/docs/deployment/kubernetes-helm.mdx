@@ -1,0 +1,72 @@
+---
+title: Kubernetes (Helm)
+description: Deploy Canopy in high availability on Kubernetes using the official Helm chart with PostgreSQL, Redis, and cloud object storage.
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+The official Helm chart in `deploy/helm/canopy` deploys Canopy in a hardened, horizontally scalable topology:
+
+- **Pre-install / pre-upgrade migration Job** running `canopy-server migrate`
+- **Stateless API Deployment** running `canopy-server serve` (`migrate_on_startup = false`, `worker.enabled = false`)
+- **Dedicated Worker Deployment** running `canopy-server worker`
+- **Non-root, read-only root filesystem** security contexts (`uid 10001`, `RuntimeDefault` seccomp, all Linux capabilities dropped)
+
+<Aside type="caution" title="HA prerequisites enforced by the chart">
+  Helm template rendering intentionally fails unless `config.eventBus.backend` is `"redis"`, `config.objectStorage.backend` is `"bucket"`, and credentials are supplied via `secrets.existingSecret` or both `secrets.databaseUrl` and `secrets.redisUrl`.
+</Aside>
+
+## Deploying with Helmfile
+
+<Steps>
+
+1. **Create a credentials Secret (recommended)**
+
+   Keep database, Redis, and cloud bucket credentials in a Kubernetes Secret managed by your secret store (External Secrets, Sealed Secrets, SOPS, etc.):
+
+   ```yaml
+   apiVersion: v1
+   kind: Secret
+   metadata:
+     name: canopy-secrets
+     namespace: canopy
+   type: Opaque
+   stringData:
+     CANOPY_SERVER_DATABASE__URL: "postgres://canopy:secret@postgres.internal:5432/canopy"
+     CANOPY_SERVER_EVENT_BUS__URL: "rediss://:secret@redis.internal:6379/0"
+     AWS_ACCESS_KEY_ID: "AKIA..."
+     AWS_SECRET_ACCESS_KEY: "..."
+   ```
+
+2. **Deploy with `helmfile`**
+
+   ```bash
+   export CANOPY_PUBLIC_ORIGIN="https://canopy.example.com"
+   export CANOPY_BUCKET_URL="s3://canopy-assets"
+   export CANOPY_EXISTING_SECRET="canopy-secrets"
+
+   helmfile -f deploy/helm/helmfile.yaml.gotmpl apply
+   ```
+
+   Pass `-e prod` to use the production replica counts in `deploy/helm/helmfile.yaml.gotmpl`, or run `helmfile -f deploy/helm/helmfile.yaml.gotmpl diff` to preview changes first.
+
+</Steps>
+
+## Key chart values
+
+| Value path | Default | Description |
+| --- | --- | --- |
+| `server.replicaCount` | `2` | Number of stateless `canopy-server serve` pods. |
+| `worker.enabled` / `worker.replicaCount` | `true` / `2` | Enables and scales dedicated `canopy-server worker` pods. |
+| `migration.enabled` | `true` | Runs the Helm `pre-install,pre-upgrade` migration Job. |
+| `config.publicOrigin` | `"https://canopy.example.com"` | Public HTTPS origin of your Canopy deployment. |
+| `config.pluginCache.maxBytes` / `sizeLimit` | `2147483648` / `"3Gi"` | Per-pod `emptyDir` LRU cache for unpacked plugin bundles. |
+| `config.workerQueue.concurrency` | `16` | Concurrent background jobs per worker pod. |
+| `secrets.existingSecret` | `""` | Name of a pre-existing Secret injected via `envFrom`. |
+| `customPlugins.volumeSource` | `{}` | Optional volume mounted read-only at `/etc/canopy/plugins` during migration. |
+| `customPlugins.initContainer` | `{}` | Optional init container populating `/etc/canopy/plugins` (e.g., pulling custom `.tgz` plugins from a registry or bucket). |
+
+## Health probes & rolling updates
+
+- Both `livenessProbe` and `readinessProbe` target `HTTP GET /api/health` on port `3000`.
+- Config and secret checksums are annotated on both the server and worker pod templates (`checksum/config`, `checksum/secret`), automatically triggering safe rolling restarts whenever values change.
