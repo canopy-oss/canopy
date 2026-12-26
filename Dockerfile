@@ -21,6 +21,7 @@ RUN apt-get update \
         ca-certificates \
         clang \
         cmake \
+        libdbus-1-dev \
         libssl-dev \
         nodejs \
         npm \
