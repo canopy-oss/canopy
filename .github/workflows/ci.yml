@@ -366,23 +366,56 @@ jobs:
           retention-days: 7
 
   build-production-docker:
-    name: Production Docker Image
+    name: Production Docker Image (${{ matrix.platform }})
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [unit-and-contract, e2e-matrix]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            cache_scope: docker-amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            cache_scope: docker-arm64
     steps:
       - uses: actions/checkout@v4
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: Build production canopy-server image with GHA cache
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/canopy-oss/canopy-server
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build production canopy-server image for smoke test
         uses: docker/build-push-action@v6
         with:
           context: .
+          platforms: ${{ matrix.platform }}
           load: true
-          tags: canopy/canopy-server:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: canopy-server:smoke
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
 
       - name: Smoke-test production container
         run: |
@@ -390,7 +423,7 @@ jobs:
             -p 127.0.0.1:18400:3000 \
             -e CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK=true \
             -e CANOPY_SERVER_PUBLIC_ORIGIN=http://localhost:18400 \
-            canopy/canopy-server:ci
+            canopy-server:smoke
           trap 'docker rm -f canopy-ci-smoke >/dev/null 2>&1 || true' EXIT
           for _ in $(seq 1 60); do
             if curl -fsS http://localhost:18400/api/health >/dev/null 2>&1; then
@@ -400,3 +433,84 @@ jobs:
           done
           curl -fsS http://localhost:18400/api/health >/dev/null
           curl -fsS http://localhost:18400/ | grep -q "Canopy"
+
+      - name: Push architecture image by digest to GHCR
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=ghcr.io/canopy-oss/canopy-server,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+
+      - name: Export pushed image digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.push.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload image digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-digest-${{ matrix.cache_scope }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-production-docker-manifest:
+    name: Publish Multi-Arch GHCR Manifest
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-production-docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download architecture digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: docker-digest-*
+          merge-multiple: true
+
+      - name: Generate release tags and OCI annotations
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/canopy-oss/canopy-server
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          annotations-levels: index,manifest
+
+      - name: Create and push multi-arch manifest list
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          ANNOTATIONS: ${{ steps.meta.outputs.annotations }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r tag; do
+            [[ -n "${tag}" ]] && args+=(-t "${tag}")
+          done <<< "${TAGS}"
+          while IFS= read -r annotation; do
+            [[ -n "${annotation}" ]] && args+=(--annotation "${annotation}")
+          done <<< "${ANNOTATIONS}"
+          for file in /tmp/digests/*; do
+            args+=("ghcr.io/canopy-oss/canopy-server@sha256:$(basename "${file}")")
+          done
+          docker buildx imagetools create "${args[@]}"

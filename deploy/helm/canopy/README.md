@@ -31,7 +31,7 @@ The `migrate` hook Job loads shipped `.tgz` plugin archives from `/usr/local/sha
 ### Option A: Derived Docker image
 
 ```dockerfile
-FROM ghcr.io/canopy/canopy-server:latest
+FROM ghcr.io/canopy-oss/canopy-server:latest
 COPY ./my-plugins/*.tgz /etc/canopy/plugins/
 ```
 

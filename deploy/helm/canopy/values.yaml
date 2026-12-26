@@ -5,7 +5,7 @@
 # - Shared Postgres, Redis, and S3-compatible bucket storage
 
 image:
-  repository: ghcr.io/canopy/canopy-server
+  repository: ghcr.io/canopy-oss/canopy-server
   pullPolicy: IfNotPresent
   # Defaults to Chart.appVersion when empty.
   tag: ""
