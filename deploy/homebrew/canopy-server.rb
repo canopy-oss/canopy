@@ -1,6 +1,6 @@
 class CanopyServer < Formula
   desc "Canopy server with embedded web UI and bundled first-party plugins"
-  homepage "https://github.com/canopy/canopy"
+  homepage "https://github.com/canopy-oss/canopy"
   license "MIT"
   version "0.1.0"
 
@@ -8,24 +8,24 @@ class CanopyServer < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/canopy/canopy/releases/download/v#{version}/canopy-server-#{version}-darwin-arm64.tar.gz"
+      url "https://github.com/canopy-oss/canopy/releases/download/v#{version}/canopy-server-#{version}-darwin-arm64.tar.gz"
       sha256 "REPLACE_WITH_SERVER_DARWIN_ARM64_SHA256"
     end
 
     on_intel do
-      url "https://github.com/canopy/canopy/releases/download/v#{version}/canopy-server-#{version}-darwin-x86_64.tar.gz"
+      url "https://github.com/canopy-oss/canopy/releases/download/v#{version}/canopy-server-#{version}-darwin-x86_64.tar.gz"
       sha256 "REPLACE_WITH_SERVER_DARWIN_X86_64_SHA256"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/canopy/canopy/releases/download/v#{version}/canopy-server-#{version}-linux-arm64.tar.gz"
+      url "https://github.com/canopy-oss/canopy/releases/download/v#{version}/canopy-server-#{version}-linux-arm64.tar.gz"
       sha256 "REPLACE_WITH_SERVER_LINUX_ARM64_SHA256"
     end
 
     on_intel do
-      url "https://github.com/canopy/canopy/releases/download/v#{version}/canopy-server-#{version}-linux-x86_64.tar.gz"
+      url "https://github.com/canopy-oss/canopy/releases/download/v#{version}/canopy-server-#{version}-linux-x86_64.tar.gz"
       sha256 "REPLACE_WITH_SERVER_LINUX_X86_64_SHA256"
     end
   end

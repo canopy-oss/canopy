@@ -1,33 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <defs>
-    <radialGradient id="bg" cx="50%" cy="18%" r="85%">
-      <stop offset="0%" stop-color="#1e635a"/>
-      <stop offset="52%" stop-color="#0e3c3b"/>
-      <stop offset="100%" stop-color="#061d21"/>
-    </radialGradient>
-    <linearGradient id="domeTop" x1="50%" y1="0%" x2="50%" y2="100%">
-      <stop offset="0%" stop-color="#b9e9b8" stop-opacity="0.72"/>
-      <stop offset="100%" stop-color="#3c9477" stop-opacity="0.28"/>
-    </linearGradient>
-    <linearGradient id="domeMid" x1="50%" y1="0%" x2="50%" y2="100%">
-      <stop offset="0%" stop-color="#9fe0b1" stop-opacity="0.58"/>
-      <stop offset="100%" stop-color="#2c7a64" stop-opacity="0.24"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="50%" y1="0%" x2="50%" y2="100%">
-      <stop offset="0%" stop-color="#f2f9d4" stop-opacity="0.92"/>
-      <stop offset="100%" stop-color="#6ee7b7" stop-opacity="0.25"/>
-    </linearGradient>
-    <linearGradient id="trunk" x1="50%" y1="0%" x2="50%" y2="100%">
-      <stop offset="0%" stop-color="#4e442c"/>
-      <stop offset="100%" stop-color="#3b3421"/>
-    </linearGradient>
-  </defs>
-  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
-  <path d="M58 76 C58 88 57 96 54 103 L74 103 C71 96 70 88 70 76 Z" fill="url(#trunk)"/>
-  <ellipse cx="47" cy="70" rx="24" ry="20" fill="url(#domeMid)" stroke="url(#rim)" stroke-width="1.4" transform="rotate(-14 47 70)"/>
-  <ellipse cx="81" cy="70" rx="24" ry="20" fill="url(#domeMid)" stroke="url(#rim)" stroke-width="1.4" transform="rotate(14 81 70)"/>
-  <ellipse cx="52" cy="56" rx="23" ry="19" fill="url(#domeTop)" stroke="url(#rim)" stroke-width="1.5" transform="rotate(-10 52 56)"/>
-  <ellipse cx="76" cy="56" rx="23" ry="19" fill="url(#domeTop)" stroke="url(#rim)" stroke-width="1.5" transform="rotate(10 76 56)"/>
-  <ellipse cx="64" cy="46" rx="22" ry="20" fill="url(#domeTop)" stroke="url(#rim)" stroke-width="1.6"/>
-  <rect x="1" y="1" width="126" height="126" rx="27" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <rect width="128" height="128" rx="28" fill="#0A1914"/>
+  <polygon points="64,27 65,27.67 65,47.67 64,47 22,75 22,55" fill="#34D399"/>
+  <polygon points="64,27 106,55 106,75 64,47" fill="#059669"/>
+  <polygon points="64,61 94,81 86.8,85.8 56.8,65.8" fill="#8FB8A8"/>
+  <polygon points="52.9,68.4 63.1,75.2 44.2,87.8 34,81" fill="#34D399"/>
+  <polygon points="67,77.8 82.9,88.4 64,101 48.1,90.4" fill="#EEF7F3"/>
 </svg>

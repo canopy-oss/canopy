@@ -2,9 +2,9 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import tailwindcss from '@tailwindcss/vite';
 
-const site = process.env.SITE_URL || 'https://tomleavy.github.io';
+const site = process.env.SITE_URL || 'https://canopy-oss.github.io';
 const base = process.env.BASE_PATH || '/';
-const repoUrl = process.env.REPO_URL || 'https://github.com/tomleavy/canopy';
+const repoUrl = process.env.REPO_URL || 'https://github.com/canopy-oss/canopy';
 
 export default defineConfig({
   site,
@@ -15,7 +15,8 @@ export default defineConfig({
       description:
         'An open-source, self-hosted collaborative workspace where everything is a plugin and humans work alongside AI agents.',
       logo: {
-        src: './src/assets/canopy-mark.svg',
+        light: './src/assets/canopy-mark-light.svg',
+        dark: './src/assets/canopy-mark.svg',
         alt: 'Canopy',
       },
       favicon: '/favicon.svg',

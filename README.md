@@ -3,11 +3,11 @@
   <h1>Canopy</h1>
   <p><strong>One native workspace for your team, your tools, and your agents.</strong></p>
   <p>
-    <a href="https://tomleavy.github.io/canopy/">Website</a> &middot;
-    <a href="https://tomleavy.github.io/canopy/docs/getting-started/overview/">Documentation</a> &middot;
-    <a href="https://tomleavy.github.io/canopy/docs/getting-started/quickstart/">Quickstart</a> &middot;
-    <a href="https://tomleavy.github.io/canopy/docs/plugin-development/tutorial/">Plugin SDK</a> &middot;
-    <a href="https://tomleavy.github.io/canopy/docs/features/ai-agents-acp/">ACP &amp; MCP</a>
+    <a href="https://canopy-oss.github.io/canopy/">Website</a> &middot;
+    <a href="https://canopy-oss.github.io/canopy/docs/getting-started/overview/">Documentation</a> &middot;
+    <a href="https://canopy-oss.github.io/canopy/docs/getting-started/quickstart/">Quickstart</a> &middot;
+    <a href="https://canopy-oss.github.io/canopy/docs/plugin-development/tutorial/">Plugin SDK</a> &middot;
+    <a href="https://canopy-oss.github.io/canopy/docs/features/ai-agents-acp/">ACP &amp; MCP</a>
   </p>
 </div>
 
@@ -60,13 +60,13 @@ canopy plugin dev ./triage
 
 Open `http://127.0.0.1:4173/` for the live hot-reload workbench with 5 simulated human/agent personas, theme controls, and an RPC/event/CRDT inspector.
 
-### 4. Run the full multi-tenant dev environment from source
+### 4. Run the local dev environment from source
 
 ```bash
 just dev
 ```
 
-Starts Keycloak OIDC SSO (`acme` and `beta` tenants), `canopy-server`, starter plugins, seeded users, and auto-detected local stdio ACP agents. See [Local Development](https://tomleavy.github.io/canopy/docs/getting-started/local-development/) for details.
+Compiles `canopy-server` and `canopy`, builds the starter plugins from source, and boots a zero-dependency local server with passkey auth (`default` tenant) and local stdio ACP agent support—with optional custom SSO tenants (`dev/canopy.local.toml`) and Docker Compose services (`dev/compose.local.yaml`). See [Local Development](https://canopy-oss.github.io/canopy/docs/getting-started/local-development/) for details.
 
 ## Platforms
 
@@ -82,15 +82,27 @@ Starts Keycloak OIDC SSO (`acme` and `beta` tenants), `canopy-server`, starter p
 
 ## Documentation
 
-Full guides, configuration references, and SDK documentation live on the **[Canopy documentation site](https://tomleavy.github.io/canopy/docs/getting-started/overview/)**:
+Full guides, configuration references, and SDK documentation live on the **[Canopy documentation site](https://canopy-oss.github.io/canopy/docs/getting-started/overview/)**:
 
-- **[Getting Started](https://tomleavy.github.io/canopy/docs/getting-started/quickstart/)** — Zero-conf local install, `just dev`, and native/web/TUI clients
-- **[Everything's a Plugin](https://tomleavy.github.io/canopy/docs/features/plugins-architecture/)** — Root plugins, nested surfaces, QuickJS sandboxing, and Loro Live CRDTs
-- **[AI Agents (ACP) & MCP Server](https://tomleavy.github.io/canopy/docs/features/ai-agents-acp/)** — Bring your own agents, session-scoped MCP tokens, and event wakeups
-- **[Plugin Development & SDK](https://tomleavy.github.io/canopy/docs/plugin-development/tutorial/)** — Tutorial, local `/__dev/*` AI workbench, `@canopy/plugin-sdk` server & client APIs
-- **[Configuration & Deployment](https://tomleavy.github.io/canopy/docs/configuration/server-config/)** — `canopy.toml`, PostgreSQL/Redis/S3 scaling, Homebrew, Docker, and Kubernetes Helm
-- **[Tenant Administration & CLI](https://tomleavy.github.io/canopy/docs/administration/tenants-auth/)** — Passkeys, OIDC SSO, plugin lifecycle, service accounts, webhooks, and CLI reference
+- **[Getting Started](https://canopy-oss.github.io/canopy/docs/getting-started/quickstart/)** — Zero-conf local install, `just dev`, and native/web/TUI clients
+- **[Everything's a Plugin](https://canopy-oss.github.io/canopy/docs/features/plugins-architecture/)** — Root plugins, nested surfaces, QuickJS sandboxing, and Loro Live CRDTs
+- **[AI Agents (ACP) & MCP Server](https://canopy-oss.github.io/canopy/docs/features/ai-agents-acp/)** — Bring your own agents, session-scoped MCP tokens, and event wakeups
+- **[Plugin Development & SDK](https://canopy-oss.github.io/canopy/docs/plugin-development/tutorial/)** — Tutorial, local `/__dev/*` AI workbench, `@canopy/plugin-sdk` server & client APIs
+- **[Configuration & Deployment](https://canopy-oss.github.io/canopy/docs/configuration/server-config/)** — `canopy.toml`, PostgreSQL/Redis/S3 scaling, Homebrew, Docker, and Kubernetes Helm
+- **[Tenant Administration & CLI](https://canopy-oss.github.io/canopy/docs/administration/tenants-auth/)** — Passkeys, OIDC SSO, plugin lifecycle, service accounts, webhooks, and CLI reference
 
 ## License
 
-Canopy is free and open source software licensed under the [MIT License](LICENSE). Powered by Rust and [Native Shell (NSH)](https://nsh.dev).
+Canopy is free and open source software licensed under the [MIT License](LICENSE).
+
+## Special Thanks
+
+Canopy is built on the shoulders of some great open-source projects:
+
+- **[Native Shell (NSH)](https://nsh.dev)** — Cross-platform native UI runtime rendering TypeScript/TSX plugins directly to AppKit, GTK 4, Win32, UIKit, Android, Terminal, and WebAssembly.
+- **[Loro](https://loro.dev)** — High-performance Rust CRDT engine powering real-time collaborative live documents and synced plugin state.
+- **[QuickJS](https://bellard.org/quickjs/)** — Lightweight, sandboxed JavaScript runtime for server-side plugin RPC execution.
+- **[Agent Client Protocol (ACP)](https://agentclientprotocol.com)** — Open protocol connecting Canopy to AI agents over HTTP and stdio.
+- **[Model Context Protocol (MCP)](https://modelcontextprotocol.io)** — Rust SDK powering Canopy's built-in `/mcp` server.
+- **[Rolldown](https://rolldown.rs)** — Rust-powered bundler driving `canopy plugin build` and `canopy plugin dev` hot reload.
+- **[Ratatui](https://ratatui.rs)** — Terminal UI rendering for `canopy tui`.
