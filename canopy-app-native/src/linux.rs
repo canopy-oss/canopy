@@ -118,7 +118,7 @@ pub(crate) fn oauth_client() -> Result<Arc<dyn OAuthClient>, OAuthError> {
 pub fn run(controller: Arc<HostController>) -> anyhow::Result<()> {
     set_ui_sets(vec![nsh_base::registry(), nsh_longbridge::registry()]);
 
-    let mut options = AppOptions {
+    let options = AppOptions {
         app_id: "dev.canopy.app".to_owned(),
         title: "Canopy".to_owned(),
         size: (1280, 820),

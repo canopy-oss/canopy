@@ -780,16 +780,22 @@ const platforms = [
             class="mx-auto flex max-w-xl items-center justify-between gap-3 rounded-full border px-5 py-2.5 font-mono text-xs"
             style="border-color: var(--canopy-border-strong); background: var(--canopy-surface);"
           >
-            <span class="truncate"><span style="color: var(--canopy-accent);">$</span> brew install canopy-server &amp;&amp; canopy-server</span>
+            <span class="truncate"><span style="color: var(--canopy-accent);">$</span> brew install canopy-oss/tap/canopy-server &amp;&amp; canopy-server</span>
             <button
               type="button"
-              data-copy="brew install canopy-server && brew services start canopy-server && canopy-server tenant setup --open"
+              data-copy="brew install canopy-oss/tap/canopy-server && brew services start canopy-oss/tap/canopy-server && canopy-server tenant setup --open"
               class="copy-btn shrink-0 rounded-full px-3 py-1 text-[11px] font-medium"
               style="background: var(--canopy-surface-2); color: var(--canopy-text);"
             >
               Copy
             </button>
           </div>
+
+          <p class="mt-3 font-mono text-xs" style="color: var(--canopy-dim);">
+            CLI only: <code style="color: var(--canopy-muted);">brew install canopy-oss/tap/canopy</code>
+            <span class="mx-2" aria-hidden="true">·</span>
+            Docker: <code style="color: var(--canopy-muted);">ghcr.io/canopy-oss/canopy-server</code>
+          </p>
 
           <div class="mt-7 flex flex-wrap items-center justify-center gap-3.5">
             <a

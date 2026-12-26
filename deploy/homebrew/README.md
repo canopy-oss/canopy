@@ -1,12 +1,12 @@
 # Canopy Homebrew Packaging
 
-Canopy ships two Homebrew formulae and a macOS desktop Cask:
+Canopy publishes formulae and a macOS desktop Cask to the official tap [`canopy-oss/homebrew-tap`](https://github.com/canopy-oss/homebrew-tap):
 
-- [`canopy.rb`](./canopy.rb) — installs the `canopy` CLI (TUI, OAuth login, plugin `new`/`dev`/`build`/`add`).
-- [`canopy-server.rb`](./canopy-server.rb) — depends on `canopy`, installs `canopy-server` (with embedded web UI + WASM), bundles the first-party `.tgz` plugins under `share/canopy/plugins`, and provides a `brew services` unit.
-- [`Casks/canopy.rb`](./Casks/canopy.rb) — installs the native macOS `Canopy.app` desktop client.
+- [`canopy.rb`](./canopy.rb) — standalone `canopy` CLI (TUI, OAuth login, tenant admin, plugin `new`/`dev`/`build`/`add`). Install independently without the server: `brew install canopy-oss/tap/canopy`.
+- [`canopy-server.rb`](./canopy-server.rb) — depends on `canopy-oss/tap/canopy`, installs `canopy-server` (with embedded web UI + WASM), bundles the first-party `.tgz` plugins under `share/canopy/plugins`, and provides a `brew services` unit (`brew install canopy-oss/tap/canopy-server`).
+- [`Casks/canopy.rb`](./Casks/canopy.rb) — installs the native macOS `Canopy.app` desktop client (`brew install --cask canopy-oss/tap/canopy`).
 
-Installing `canopy-server` automatically installs `canopy` as well.
+Release tags (`v*`) automatically publish tarballs to GitHub Releases and render/push updated formulae to `canopy-oss/homebrew-tap` via [`scripts/render-homebrew-tap.sh`](../../scripts/render-homebrew-tap.sh).
 
 ## Packaging release archives
 

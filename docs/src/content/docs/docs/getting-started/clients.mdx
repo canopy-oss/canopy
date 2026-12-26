@@ -35,16 +35,17 @@ Every Canopy client renders the exact same shared host shell (`canopy-host-nsh`)
     cargo run -p canopy-app-native
     ```
 
-    Or install on macOS via Homebrew Cask (`brew install --cask canopy`) or build a `.dmg` with `just package-macos-app`.
+    Or install on macOS via Homebrew Cask (`brew install --cask canopy-oss/tap/canopy`) or build a `.dmg` with `just package-macos-app`.
 
     - **Multi-server & multi-tenant**: Click `+` in the profile rail to connect to any number of Canopy servers and tenants.
     - **Zero-friction OAuth**: Uses first-party client `canopy-desktop` (`requires_consent: false`) over an ephemeral loopback listener (`127.0.0.1:0`).
     - **Storage**: Profiles live in `<OS data dir>/dev.canopy.app/profiles.json` (override with `CANOPY_APP_DATA_DIR`). Set `CANOPY_APP_CREDENTIAL_STORE=file` to store tokens on disk instead of the OS keychain.
   </TabItem>
   <TabItem label="Terminal (TUI)">
-    Launch the full interactive terminal interface from the `canopy` CLI:
+    Install the standalone `canopy` CLI without `canopy-server` and launch the full interactive terminal interface:
 
     ```bash
+    brew install canopy-oss/tap/canopy
     canopy tui
     ```
 
