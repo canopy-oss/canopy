@@ -1,0 +1,18 @@
+# Copy to `dev/canopy.local.toml` (git-ignored) to customize `just dev`.
+#
+# `just dev` always enables `allow_insecure_loopback = true`, `agents.allow_stdio = true`,
+# and the local `default` passkey tenant automatically. Add extra `[[tenants]]` blocks
+# or server overrides here for local SSO or multi-tenant testing.
+
+# Example: local OIDC SSO tenant (e.g. your own Keycloak, Dex, or Authelia instance).
+# `redirect_uri` is optional and defaults to `<public_origin>/t/<slug>/api/auth/callback`.
+#
+# [[tenants]]
+# slug = "acme"
+#
+# [tenants.auth]
+# type = "oidc"
+# issuer_url = "http://localhost:8080/realms/canopy-dev"
+# client_id = "canopy-web"
+# client_secret = "canopy-dev-client-secret"
+# redirect_uri = "http://localhost:3000/t/acme/api/auth/callback"

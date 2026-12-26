@@ -1,0 +1,69 @@
+# Example Helmfile for deploying Canopy into Kubernetes.
+#
+# Required environment variables:
+#   CANOPY_PUBLIC_ORIGIN    Public HTTPS origin (e.g. https://canopy.example.com)
+#   CANOPY_BUCKET_URL       Shared bucket URL (e.g. s3://canopy-assets)
+#
+# Credentials (either set CANOPY_EXISTING_SECRET, or set CANOPY_DATABASE_URL + CANOPY_REDIS_URL):
+#   CANOPY_EXISTING_SECRET  Name of a pre-created Secret with CANOPY_SERVER_DATABASE__URL,
+#                           CANOPY_SERVER_EVENT_BUS__URL, and bucket credentials
+#   CANOPY_DATABASE_URL     PostgreSQL URL (used only when CANOPY_EXISTING_SECRET is unset)
+#   CANOPY_REDIS_URL        Redis URL (used only when CANOPY_EXISTING_SECRET is unset)
+#
+# Usage:
+#   helmfile -f deploy/helm/helmfile.yaml.gotmpl diff
+#   helmfile -f deploy/helm/helmfile.yaml.gotmpl apply
+
+environments:
+  default:
+    values:
+      - namespace: canopy
+        serverReplicas: 2
+        workerReplicas: 2
+  prod:
+    values:
+      - namespace: canopy
+        serverReplicas: 3
+        workerReplicas: 3
+---
+releases:
+  - name: canopy
+    namespace: {{ .Values.namespace }}
+    createNamespace: true
+    chart: ./canopy
+    wait: true
+    atomic: true
+    timeout: 300
+    values:
+      - image:
+          repository: {{ env "CANOPY_IMAGE_REPOSITORY" | default "ghcr.io/canopy/canopy-server" | quote }}
+          tag: {{ env "CANOPY_IMAGE_TAG" | default "" | quote }}
+        server:
+          replicaCount: {{ .Values.serverReplicas }}
+        worker:
+          replicaCount: {{ .Values.workerReplicas }}
+        config:
+          publicOrigin: {{ requiredEnv "CANOPY_PUBLIC_ORIGIN" | quote }}
+          objectStorage:
+            backend: bucket
+            url: {{ requiredEnv "CANOPY_BUCKET_URL" | quote }}
+            prefix: {{ env "CANOPY_BUCKET_PREFIX" | default "prod" | quote }}
+            options:
+              region: {{ env "CANOPY_BUCKET_REGION" | default "us-east-1" | quote }}
+          eventBus:
+            backend: redis
+          defaultPlugins:
+            includeShipped: true
+            root: {{ env "CANOPY_DEFAULT_ROOT_PLUGIN" | default "@canopy/plugin-workspace" | quote }}
+        secrets:
+          existingSecret: {{ env "CANOPY_EXISTING_SECRET" | default "" | quote }}
+          databaseUrl: {{ env "CANOPY_DATABASE_URL" | default "" | quote }}
+          redisUrl: {{ env "CANOPY_REDIS_URL" | default "" | quote }}
+        ingress:
+          enabled: {{ env "CANOPY_INGRESS_ENABLED" | default "false" }}
+          className: {{ env "CANOPY_INGRESS_CLASS" | default "" | quote }}
+          hosts:
+            - host: {{ env "CANOPY_INGRESS_HOST" | default "canopy.example.com" | quote }}
+              paths:
+                - path: /
+                  pathType: Prefix

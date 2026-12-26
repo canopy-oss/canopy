@@ -1,7 +1,7 @@
 default:
     @just --list
 
-# Start a fresh local environment; Ctrl-C stops the frontend, API, and dependencies.
+# Start a local dev environment (default passkey tenant + optional dev/canopy.local.toml); Ctrl-C stops the server.
 [continue]
 dev:
     #!/usr/bin/env bash
@@ -27,3 +27,34 @@ run target *args:
         ios) exec bash scripts/run-ios.sh {{args}} ;;
         *) echo "Unknown target: {{target}} (supported: ios)" >&2; exit 1 ;;
     esac
+
+# Build a Docker Hub-ready Canopy server container image (pass `push="true"` for multi-arch publish).
+docker-build image="canopy/canopy-server" tag="latest" platform="linux/amd64,linux/arm64" push="false":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "{{push}}" == "true" ]]; then
+        exec docker buildx build \
+            --platform "{{platform}}" \
+            -t "{{image}}:{{tag}}" \
+            --push \
+            .
+    else
+        exec docker buildx build \
+            --load \
+            -t "{{image}}:{{tag}}" \
+            .
+    fi
+
+# Package a self-contained release tarball (binaries + bundled plugins) for Homebrew.
+package-release version="0.1.0" profile="release" out_dir="dist/release":
+    exec bash scripts/package-release.sh --version "{{version}}" --profile "{{profile}}" --out-dir "{{out_dir}}"
+
+# Build and package the macOS Canopy.app bundle and .dmg (pass `universal="true"` for arm64+x86_64).
+package-macos-app version="0.1.0" profile="release" universal="false" out_dir="dist/release":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    args=(--version "{{version}}" --profile "{{profile}}" --out-dir "{{out_dir}}")
+    if [[ "{{universal}}" == "true" ]]; then
+        args+=(--universal)
+    fi
+    exec bash scripts/package-macos-app.sh "${args[@]}"

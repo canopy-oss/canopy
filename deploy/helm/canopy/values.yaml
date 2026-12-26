@@ -1,0 +1,184 @@
+# High-availability defaults:
+# - Stateless API pods (`canopy-server serve`) with migrations & in-process worker disabled
+# - Single-shot `pre-install,pre-upgrade` Helm hook Job (`canopy-server migrate`)
+# - Independently scalable background worker Deployment (`canopy-server worker`)
+# - Shared Postgres, Redis, and S3-compatible bucket storage
+
+image:
+  repository: ghcr.io/canopy/canopy-server
+  pullPolicy: IfNotPresent
+  # Defaults to Chart.appVersion when empty.
+  tag: ""
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automount: false
+  annotations: {}
+  name: ""
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# Stateless HTTP/WS/MCP API server Deployment (`canopy-server serve`).
+server:
+  replicaCount: 2
+  terminationGracePeriodSeconds: 30
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Independently scalable background task worker Deployment (`canopy-server worker`).
+worker:
+  enabled: true
+  replicaCount: 2
+  terminationGracePeriodSeconds: 60
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Single-shot Helm hook Job (`canopy-server migrate`) run before install and upgrade.
+migration:
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 600
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 3000
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: canopy.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# Server configuration rendered to /etc/canopy/config/canopy.toml (stored in a Secret).
+config:
+  listen: "0.0.0.0:3000"
+  publicOrigin: "https://canopy.example.com"
+  allowInsecureLoopback: false
+
+  database:
+    # Always false for API pods in HA; migrations run in the one-shot `migration` hook Job.
+    sweepExpired: true
+
+  objectStorage:
+    # HA requires shared object storage ("bucket").
+    backend: bucket
+    url: "s3://canopy-assets"
+    prefix: "prod"
+    multipartMaxConcurrency: 4
+    options:
+      region: "us-east-1"
+
+  eventBus:
+    # HA requires Redis so events and live objects fan out across API and worker pods.
+    backend: redis
+    channelPrefix: "canopy:events"
+    channelCapacity: 1024
+
+  pluginCache:
+    directory: "/var/cache/canopy/plugins"
+    maxBytes: 2147483648
+    # Kubernetes emptyDir sizeLimit for each API pod's uncompressed plugin cache.
+    sizeLimit: "3Gi"
+
+  defaultPlugins:
+    # Synced into Postgres and object storage by the `migration` hook Job.
+    includeShipped: true
+    directory: "/etc/canopy/plugins"
+    # Required initial root plugin package name for newly created tenants.
+    root: "@canopy/plugin-workspace"
+    rootConfig: {}
+
+  workerQueue:
+    concurrency: 16
+    pollInterval: "250ms"
+    leaseDuration: "60s"
+    heartbeatInterval: "20s"
+
+  # Optional static tenants ensured by the `migration` hook Job.
+  # Example:
+  # tenants:
+  #   - slug: acme
+  #     rootPlugin: "@canopy/plugin-workspace"
+  #     auth:
+  #       type: oidc
+  #       issuerUrl: "https://idp.example.com/realms/acme"
+  #       clientId: "canopy-web"
+  #       clientSecret: "replace-me"
+  #       # Optional: defaults to <publicOrigin>/t/<slug>/api/auth/callback
+  #       redirectUri: "https://canopy.example.com/t/acme/api/auth/callback"
+  tenants: []
+
+# Required external dependency credentials injected as environment variables.
+secrets:
+  # Name of an existing Secret containing CANOPY_SERVER_DATABASE__URL (postgres://...),
+  # CANOPY_SERVER_EVENT_BUS__URL (redis://...), and cloud bucket credentials (e.g. AWS_*).
+  existingSecret: ""
+  # Used only when existingSecret is empty (both required for HA deploys).
+  databaseUrl: ""
+  redisUrl: ""
+  extraEnv: {}
+
+# Optional runtime override/addition of default plugins mounted onto the `migration` hook Job
+# at config.defaultPlugins.directory. Leave unset to use shipped plugins (plus any .tgz files
+# baked into /etc/canopy/plugins in a derived image).
+customPlugins:
+  # Mount an existing volume source (e.g. persistentVolumeClaim, configMap, projected) read-only.
+  volumeSource: {}
+  # Or populate an emptyDir at /etc/canopy/plugins via an initContainer (e.g. aws s3 sync).
+  initContainer: {}

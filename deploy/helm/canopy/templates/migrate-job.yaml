@@ -1,0 +1,172 @@
+{{- if .Values.migration.enabled -}}
+{{- include "canopy.validateHa" . -}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "canopy.fullname" . }}-migrate-config
+  labels:
+    {{- include "canopy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migration
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+type: Opaque
+stringData:
+  canopy.toml: |
+    {{- include "canopy.configToml" . | nindent 4 }}
+---
+{{- if not .Values.secrets.existingSecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "canopy.fullname" . }}-migrate-secrets
+  labels:
+    {{- include "canopy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migration
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+type: Opaque
+stringData:
+  CANOPY_SERVER_DATABASE__URL: {{ .Values.secrets.databaseUrl | quote }}
+  CANOPY_SERVER_EVENT_BUS__URL: {{ .Values.secrets.redisUrl | quote }}
+  {{- range $k, $v := .Values.secrets.extraEnv }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+---
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "canopy.fullname" . }}-migrate
+  labels:
+    {{- include "canopy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migration
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: {{ .Values.migration.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds }}
+  {{- if not (kindIs "invalid" .Values.migration.ttlSecondsAfterFinished) }}
+  ttlSecondsAfterFinished: {{ .Values.migration.ttlSecondsAfterFinished }}
+  {{- end }}
+  template:
+    metadata:
+      {{- with .Values.migration.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "canopy.labels" . | nindent 8 }}
+        app.kubernetes.io/component: migration
+        {{- with .Values.migration.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      restartPolicy: OnFailure
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "canopy.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.customPlugins.initContainer }}
+      initContainers:
+        - name: {{ .name | default "fetch-plugins" }}
+          image: {{ .image | quote }}
+          {{- with .command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .env }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml $.Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: custom-plugins
+              mountPath: {{ $.Values.config.defaultPlugins.directory }}
+            {{- with .volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      {{- end }}
+      containers:
+        - name: migrate
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - migrate
+          env:
+            - name: CANOPY_SERVER_CONFIG
+              value: /etc/canopy/config/canopy.toml
+            - name: CANOPY_SERVER_DATA_DIR
+              value: /var/lib/canopy
+            {{- with .Values.migration.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          envFrom:
+            - secretRef:
+                name: {{ if .Values.secrets.existingSecret }}{{ .Values.secrets.existingSecret }}{{ else }}{{ include "canopy.fullname" . }}-migrate-secrets{{ end }}
+          resources:
+            {{- toYaml .Values.migration.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/canopy/config
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/canopy
+            - name: plugin-cache
+              mountPath: {{ .Values.config.pluginCache.directory }}
+            - name: tmp
+              mountPath: /tmp
+            {{- if or .Values.customPlugins.volumeSource .Values.customPlugins.initContainer }}
+            - name: custom-plugins
+              mountPath: {{ .Values.config.defaultPlugins.directory }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          secret:
+            secretName: {{ include "canopy.fullname" . }}-migrate-config
+        - name: data
+          emptyDir: {}
+        - name: plugin-cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.customPlugins.volumeSource }}
+        - name: custom-plugins
+          {{- toYaml .Values.customPlugins.volumeSource | nindent 10 }}
+        {{- else if .Values.customPlugins.initContainer }}
+        - name: custom-plugins
+          emptyDir: {}
+        {{- end }}
+      {{- with .Values.migration.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.migration.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.migration.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

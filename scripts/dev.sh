@@ -3,10 +3,9 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-for tool in docker cargo python3; do
+for tool in cargo python3 npm curl; do
     command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 1; }
 done
-docker compose version >/dev/null
 
 # Job control gives each command its own process group. Forward shutdown to the
 # whole group on macOS/Linux.
@@ -14,8 +13,9 @@ set -m
 child_pid=''
 server_pid=''
 staging_dir=''
+compose_file=''
 compose_started=false
-compose=(docker compose -f compose.yaml -p canopy-dev)
+compose=()
 
 cleanup() {
     local status=$?
@@ -30,7 +30,7 @@ cleanup() {
         wait "$server_pid" 2>/dev/null || true
     fi
     if [[ "$compose_started" == true ]]; then
-        echo 'Stopping development dependencies...'
+        echo 'Stopping local compose services...'
         "${compose[@]}" stop >/dev/null 2>&1 || status=1
     fi
     if [[ -n "$staging_dir" ]]; then
@@ -46,63 +46,46 @@ trap 'exit 143' TERM
 staging_dir=$(mktemp -d "${TMPDIR:-/tmp}/canopy-dev-build.XXXXXX")
 mkdir -p "$staging_dir/logs"
 
-# Public development images do not need credentials. A leftover Docker Desktop
-# credential setting should not prevent a Colima-only machine from starting them.
-docker_config_file="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
-credential_store=$(python3 - "$docker_config_file" <<'PY'
+# Start optional local Docker Compose services when dev/compose.local.yaml is present.
+if [[ -f "dev/compose.local.yaml" ]]; then
+    command -v docker >/dev/null || { echo "Missing prerequisite for dev/compose.local.yaml: docker" >&2; exit 1; }
+    docker compose version >/dev/null
+    compose_file="dev/compose.local.yaml"
+    compose=(docker compose -f "$compose_file" -p canopy-dev)
+
+    # Public development images do not need credentials. A leftover Docker Desktop
+    # credential setting should not prevent a Colima-only machine from starting them.
+    docker_config_file="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+    credential_store=$(python3 - "$docker_config_file" <<'PY'
 import json, pathlib, sys
 path = pathlib.Path(sys.argv[1])
 print(json.loads(path.read_text()).get("credsStore", "") if path.exists() else "")
 PY
-)
-if [[ -n "$credential_store" ]] && ! command -v "docker-credential-$credential_store" >/dev/null; then
-    dev_docker_host="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
-    mkdir -p "$staging_dir/docker"
-    python3 - "$docker_config_file" "$staging_dir/docker/config.json" <<'PY'
+    )
+    if [[ -n "$credential_store" ]] && ! command -v "docker-credential-$credential_store" >/dev/null; then
+        dev_docker_host="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
+        mkdir -p "$staging_dir/docker"
+        python3 - "$docker_config_file" "$staging_dir/docker/config.json" <<'PY'
 import json, pathlib, sys
 config = json.loads(pathlib.Path(sys.argv[1]).read_text())
 public_config = {key: config[key] for key in ["cliPluginsExtraDirs"] if key in config}
 pathlib.Path(sys.argv[2]).write_text(json.dumps(public_config))
 PY
-    export DOCKER_HOST="$dev_docker_host"
-    export DOCKER_CONFIG="$staging_dir/docker"
+        export DOCKER_HOST="$dev_docker_host"
+        export DOCKER_CONFIG="$staging_dir/docker"
+    fi
 fi
 
-# Auto-detect a local ACP stdio runner for the default software-dev agents unless disabled or overridden.
-dev_agents_disabled=false
-case "${CANOPY_DEV_STDIO_AGENTS:-}" in
-    0|false|FALSE|off|OFF|none|NONE) dev_agents_disabled=true ;;
-esac
-
-dev_agents_source=""
-if [[ "$dev_agents_disabled" == false ]]; then
-    if [[ -n "${CANOPY_DEV_AGENTS_FILE:-}" ]]; then
-        dev_agents_source="file:${CANOPY_DEV_AGENTS_FILE}"
-    elif [[ -f "dev/agents.local.json" ]]; then
-        dev_agents_source="file:dev/agents.local.json"
-    elif [[ -n "${CANOPY_DEV_AGENT_COMMAND:-}" ]]; then
-        dev_agents_source="preset:${CANOPY_DEV_AGENT_COMMAND} ${CANOPY_DEV_AGENT_ARGS:-}"
-    elif command -v agy >/dev/null 2>&1; then
-        export CANOPY_DEV_AGENT_COMMAND="agy"
-        export CANOPY_DEV_AGENT_ARGS="acp --dangerously-skip-permissions"
-        dev_agents_source="preset:agy acp --dangerously-skip-permissions"
-    elif command -v claude-code-acp >/dev/null 2>&1; then
-        export CANOPY_DEV_AGENT_COMMAND="claude-code-acp"
-        export CANOPY_DEV_AGENT_ARGS=""
-        dev_agents_source="preset:claude-code-acp"
-    elif command -v codex-acp >/dev/null 2>&1; then
-        export CANOPY_DEV_AGENT_COMMAND="codex-acp"
-        export CANOPY_DEV_AGENT_ARGS=""
-        dev_agents_source="preset:codex-acp"
-    elif command -v claude >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then
-        export CANOPY_DEV_AGENT_COMMAND="npx"
-        export CANOPY_DEV_AGENT_ARGS="-y @zed-industries/claude-code-acp"
-        dev_agents_source="preset:npx -y @zed-industries/claude-code-acp"
-    elif command -v codex >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then
-        export CANOPY_DEV_AGENT_COMMAND="npx"
-        export CANOPY_DEV_AGENT_ARGS="-y @zed-industries/codex-acp"
-        dev_agents_source="preset:npx -y @zed-industries/codex-acp"
+# Resolve optional custom dev config.
+dev_config_source=""
+if [[ -n "${CANOPY_SERVER_CONFIG:-}" ]]; then
+    if [[ ! -f "$CANOPY_SERVER_CONFIG" ]]; then
+        echo "Configured CANOPY_SERVER_CONFIG not found: $CANOPY_SERVER_CONFIG" >&2
+        exit 1
     fi
+    dev_config_source="$CANOPY_SERVER_CONFIG"
+elif [[ -f "dev/canopy.local.toml" ]]; then
+    dev_config_source="$PWD/dev/canopy.local.toml"
 fi
 
 # Runs a batch of "Label::shell command" tasks in parallel with a live spinner,
@@ -216,74 +199,173 @@ PY
     return "$status"
 }
 
-compose_started=true
+# Build merged effective dev config: always includes loopback dev defaults and the
+# local `default` passkey tenant, plus any tenants/overrides from dev/canopy.local.toml.
+effective_config_path="$staging_dir/canopy.toml"
+config_summary_path="$staging_dir/config-summary.json"
+default_origin="${CANOPY_SERVER_PUBLIC_ORIGIN:-http://localhost:3000}"
+
+python3 - "$dev_config_source" "$effective_config_path" "$config_summary_path" "$default_origin" <<'PY'
+import json, pathlib, re, sys
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+src_raw = sys.argv[1]
+dst_path = pathlib.Path(sys.argv[2])
+summary_path = pathlib.Path(sys.argv[3])
+default_origin = sys.argv[4]
+
+raw = pathlib.Path(src_raw).read_text() if src_raw else ""
+parsed = tomllib.loads(raw) if (tomllib and raw.strip()) else {}
+
+has_allow_loopback = (
+    "allow_insecure_loopback" in parsed
+    if tomllib
+    else bool(re.search(r"(?m)^\s*allow_insecure_loopback\s*=", raw))
+)
+has_public_origin = (
+    "public_origin" in parsed
+    if tomllib
+    else bool(re.search(r"(?m)^\s*public_origin\s*=", raw))
+)
+has_agents_table = (
+    "agents" in parsed
+    if tomllib
+    else bool(re.search(r"(?m)^\s*\[agents\]\s*$", raw))
+)
+raw_tenants = parsed.get("tenants", []) if tomllib else []
+has_default_tenant = (
+    any(
+        isinstance(t, dict) and str(t.get("slug", "")).strip().lower() == "default"
+        for t in raw_tenants
+    )
+    if tomllib
+    else bool(re.search(r'(?mi)^\s*slug\s*=\s*"default"\s*$', raw))
+)
+
+prefix = []
+if not has_allow_loopback:
+    prefix.append("allow_insecure_loopback = true")
+if not has_public_origin:
+    prefix.append(f'public_origin = "{default_origin}"')
+
+parts = []
+if prefix:
+    parts.append("\n".join(prefix))
+if raw.strip():
+    parts.append(raw.rstrip())
+
+suffix = []
+if not has_agents_table:
+    suffix.append("[agents]\nallow_stdio = true")
+if not has_default_tenant:
+    suffix.append('[[tenants]]\nslug = "default"\n\n[tenants.auth]\ntype = "passkey"')
+if suffix:
+    parts.append("\n\n".join(suffix))
+
+merged = "\n\n".join(parts) + "\n"
+dst_path.write_text(merged)
+
+final_parsed = tomllib.loads(merged) if tomllib else {}
+origin = str(final_parsed.get("public_origin", default_origin)).rstrip("/")
+tenants = []
+for entry in final_parsed.get("tenants", []):
+    if isinstance(entry, dict) and "slug" in entry:
+        slug = str(entry["slug"]).strip().lower()
+        auth = entry.get("auth") or {}
+        auth_type = str(auth.get("type", "unknown")) if isinstance(auth, dict) else "unknown"
+        tenants.append({"slug": slug, "auth": auth_type})
+
+if not tenants:
+    tenants = [{"slug": "default", "auth": "passkey"}]
+
+summary_path.write_text(json.dumps({"origin": origin, "tenants": tenants}))
+PY
+
+server_origin=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["origin"])' "$config_summary_path")
 
 echo ""
 echo "Preparing Canopy dev environment..."
 
-# Phase 1: start Docker services while compiling all host Rust binaries in one cargo invocation.
+# Phase 1: start optional local compose services while compiling host Rust binaries.
+if [[ -n "$compose_file" ]]; then
+    compose_started=true
+    run_parallel \
+        "Docker services (${compose_file})::docker compose -f '${compose_file}' -p canopy-dev up -d --wait --wait-timeout 180" \
+        "Rust binaries (server, cli)::cargo build -p canopy-server --bin canopy-server -p canopy-cli --bin canopy"
+else
+    run_parallel \
+        "Rust binaries (server, cli)::cargo build -p canopy-server --bin canopy-server -p canopy-cli --bin canopy"
+fi
+
+# Phase 2: build and pack first-party plugins into a temporary default-plugins directory.
+dev_plugins_dir="$staging_dir/plugins"
+mkdir -p "$dev_plugins_dir"
+
 run_parallel \
-    "Docker services (keycloak, registry)::docker compose -f compose.yaml -p canopy-dev up -d --wait --wait-timeout 180" \
-    "Rust binaries (server, cli, seed_dev)::cargo build -p canopy-server --bin canopy-server -p canopy-cli --bin canopy -p canopy-server-repositories-seaorm --example seed_dev"
+    "Plugin bundle: @canopy/plugin-workspace::./target/debug/canopy plugin build --manifest-path plugins/workspace && npm pack --ignore-scripts --silent --pack-destination '$dev_plugins_dir' '$PWD/plugins/workspace' >/dev/null" \
+    "Plugin bundle: @canopy/plugin-chat::./target/debug/canopy plugin build --manifest-path plugins/chat && npm pack --ignore-scripts --silent --pack-destination '$dev_plugins_dir' '$PWD/plugins/chat' >/dev/null" \
+    "Plugin bundle: @canopy/plugin-todo::./target/debug/canopy plugin build --manifest-path plugins/todo && npm pack --ignore-scripts --silent --pack-destination '$dev_plugins_dir' '$PWD/plugins/todo' >/dev/null" \
+    "Plugin bundle: @canopy/plugin-document::./target/debug/canopy plugin build --manifest-path plugins/document && npm pack --ignore-scripts --silent --pack-destination '$dev_plugins_dir' '$PWD/plugins/document' >/dev/null"
 
-# Phase 2: seed DB and build + push all plugins concurrently.
-run_parallel \
-    "Seed dev database (users + agents)::./target/debug/examples/seed_dev" \
-    "Plugin: canopy/todo::./target/debug/canopy plugin build --manifest-path plugins/todo/canopy-plugin.toml --name canopy/todo --output '$staging_dir/todo.plugin' && ./target/debug/canopy plugin push '$staging_dir/todo.plugin' 127.0.0.1:5000/canopy/todo:1.0.0 --plain-http" \
-    "Plugin: canopy/chat::./target/debug/canopy plugin build --manifest-path plugins/chat/canopy-plugin.toml --name canopy/chat --output '$staging_dir/chat.plugin' && ./target/debug/canopy plugin push '$staging_dir/chat.plugin' 127.0.0.1:5000/canopy/chat:1.0.0 --plain-http" \
-    "Plugin: canopy/document::./target/debug/canopy plugin build --manifest-path plugins/document/canopy-plugin.toml --name canopy/document --output '$staging_dir/document.plugin' && ./target/debug/canopy plugin push '$staging_dir/document.plugin' 127.0.0.1:5000/canopy/document:1.0.0 --plain-http" \
-    "Plugin: canopy/workspace::./target/debug/canopy plugin build --manifest-path plugins/workspace/canopy-plugin.toml --name canopy/workspace --output '$staging_dir/workspace.plugin' && ./target/debug/canopy plugin push '$staging_dir/workspace.plugin' 127.0.0.1:5000/canopy/workspace:1.0.0 --plain-http"
+export CANOPY_SERVER_CONFIG="$effective_config_path"
+export CANOPY_SERVER_DEFAULT_PLUGINS__INCLUDE_SHIPPED=false
+export CANOPY_SERVER_DEFAULT_PLUGINS__DIRECTORY="$dev_plugins_dir"
 
-export CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK="${CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK:-true}"
-export CANOPY_SERVER_PUBLIC_ORIGIN="${CANOPY_SERVER_PUBLIC_ORIGIN:-http://localhost:3000}"
-export CANOPY_SERVER_REGISTRIES="${CANOPY_SERVER_REGISTRIES:-http://127.0.0.1:5000,ghcr.io}"
-export CANOPY_SERVER_AGENTS__ALLOW_STDIO="${CANOPY_SERVER_AGENTS__ALLOW_STDIO:-true}"
-export CANOPY_SERVER_PLUGIN_CACHE__DIRECTORY="${CANOPY_SERVER_PLUGIN_CACHE__DIRECTORY:-$staging_dir/plugin-cache}"
+./target/debug/canopy-server &
+server_pid=$!
 
-python3 - "$CANOPY_SERVER_PUBLIC_ORIGIN" "$dev_agents_source" <<'PY'
+for _ in $(seq 1 100); do
+    if curl -fsS "${server_origin}/api/health" >/dev/null 2>&1; then
+        break
+    fi
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+        echo "canopy-server exited unexpectedly before becoming healthy" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+
+curl -fsS "${server_origin}/api/health" >/dev/null
+
+python3 - "$config_summary_path" "$dev_config_source" "$compose_file" <<'PY'
 import json, pathlib, re, sys
 
-origin = sys.argv[1].rstrip("/")
-agents_source = sys.argv[2]
+summary = json.loads(pathlib.Path(sys.argv[1]).read_text())
+origin = summary["origin"].rstrip("/")
+tenants = summary["tenants"]
+config_source = sys.argv[2]
+compose_file = sys.argv[3]
 mcp_url = f"{origin}/mcp"
 
-agents = []
-if agents_source.startswith("file:"):
-    path = pathlib.Path(agents_source[len("file:"):])
-    if path.exists():
-        for item in json.loads(path.read_text()):
-            cmd = " ".join([item.get("command", ""), *item.get("args", [])]).strip()
-            agents.append((item.get("display_name", "Agent"), cmd))
-elif agents_source.startswith("preset:"):
-    cmd = agents_source[len("preset:"):].strip()
-    agents = [
-        ("Staff Architect", cmd),
-        ("Code Reviewer", cmd),
-        ("QA Engineer", cmd),
-    ]
+tenant_labels = ", ".join(f"{t['slug']} ({t['auth']})" for t in tenants)
+has_passkey = any(t["auth"] == "passkey" for t in tenants)
 
 lines = [
     ("SECTION", "SERVICES", ""),
-    ("KV", "Web App / API", f"{origin}/  (tenants: acme, beta)"),
+    ("KV", "Web App / API", f"{origin}/"),
+    ("KV", "Tenants", tenant_labels),
     ("KV", "MCP Endpoint", f"{mcp_url}  (Streamable HTTP + OAuth 2.1)"),
-    ("KV", "Keycloak", "http://localhost:8080/  (realm: canopy-dev)"),
-    ("KV", "OCI Registry", "http://127.0.0.1:5000/  (workspace, chat, todo, document)"),
-    ("BLANK", "", ""),
-    ("SECTION", "SEEDED USERS  (tenant: acme / beta)", ""),
-    ("KV", "alice   (Owner)", "alice-dev-password    · Alice Developer"),
-    ("KV", "bob     (Admin)", "bob-dev-password      · Bob Builder"),
-    ("KV", "charlie (Member)", "charlie-dev-password  · Charlie Designer"),
-    ("KV", "diana   (Member)", "diana-dev-password    · Diana QA"),
-    ("BLANK", "", ""),
-    ("SECTION", "SEEDED STDIO AGENTS  (mention with @ in Chat)", ""),
+    ("KV", "Plugins", "@canopy/plugin-{workspace,chat,todo,document}"),
 ]
 
-if agents:
-    for name, cmd in agents:
-        lines.append(("KV", f"@{name}", cmd))
-    lines.append(("NOTE", "Customize via dev/agents.local.json (see dev/agents.example.json) or disable with CANOPY_DEV_STDIO_AGENTS=0", ""))
+if config_source:
+    rel = config_source.replace(str(pathlib.Path.cwd()) + "/", "")
+    lines.append(("KV", "Dev Config", f"{rel}  (+ default passkey tenant)"))
 else:
-    lines.append(("NOTE", "None seeded. Copy dev/agents.example.json -> dev/agents.local.json or install agy/claude/codex.", ""))
+    lines.append(("NOTE", "Add custom tenants (e.g. OIDC SSO) via dev/canopy.local.toml (see dev/canopy.example.toml)", ""))
+
+if compose_file:
+    lines.append(("KV", "Local Compose", compose_file))
+
+if has_passkey:
+    lines.extend([
+        ("BLANK", "", ""),
+        ("SECTION", "PASSKEY AUTH  (tenant: default)", ""),
+        ("KV", "Enroll Device", "./target/debug/canopy-server tenant setup default --open"),
+    ])
 
 lines.extend([
     ("BLANK", "", ""),
@@ -294,6 +376,7 @@ lines.extend([
     ("BLANK", "", ""),
     ("SECTION", "CLI / NATIVE APP", ""),
     ("KV", "Login", f"canopy auth login --server {origin}"),
+    ("KV", "Agents", "canopy agent create --help"),
     ("KV", "TUI / Desktop", "canopy tui   |   cargo run -p canopy-app-native"),
 ])
 
@@ -328,8 +411,5 @@ print(f"\033[36m│\033[0m{' ' * width}\033[36m│\033[0m")
 print(bot)
 print()
 PY
-
-./target/debug/canopy-server &
-server_pid=$!
 
 wait "$server_pid"

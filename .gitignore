@@ -8,5 +8,10 @@ history.txt
 .worktrees
 node_modules/
 canopy-plugin/types/
-dev/agents.local.json
+dev/canopy.local.toml
+dev/compose.local.yaml
+dev/keycloak.local/
 plugins/*/dist/
+docs/dist/
+docs/.astro/
+docs/node_modules/

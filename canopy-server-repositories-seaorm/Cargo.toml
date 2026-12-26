@@ -28,7 +28,6 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "time"] 
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-dirs = "6"
 oauth-as = { version = "1", features = ["consent", "test-util"] }
 sha2 = "0.10"
 tempfile = "3"
