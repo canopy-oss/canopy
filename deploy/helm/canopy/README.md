@@ -6,7 +6,7 @@ Deploys Canopy in a high-availability Kubernetes topology with external PostgreS
 - **API Deployment** (`canopy-server serve`): stateless, horizontally scalable HTTP/WebSocket/MCP pods (`database.migrate_on_startup = false`, `worker.enabled = false`) with a per-pod bounded `emptyDir` uncompressed plugin cache.
 - **Worker Deployment** (`canopy-server worker`): independently scalable background task queue and sweeper pods.
 
-## Quick start
+## Quick start (Helmfile)
 
 ```bash
 kubectl create secret generic canopy-secrets \
@@ -15,20 +15,14 @@ kubectl create secret generic canopy-secrets \
   --from-literal=AWS_ACCESS_KEY_ID="..." \
   --from-literal=AWS_SECRET_ACCESS_KEY="..."
 
-helm install canopy deploy/helm/canopy \
-  --set config.publicOrigin=https://canopy.example.com \
-  --set config.objectStorage.url=s3://canopy-assets \
-  --set secrets.existingSecret=canopy-secrets
+export CANOPY_PUBLIC_ORIGIN="https://canopy.example.com"
+export CANOPY_BUCKET_URL="s3://canopy-assets"
+export CANOPY_EXISTING_SECRET="canopy-secrets"
+
+helmfile -f deploy/helm/helmfile.yaml.gotmpl apply
 ```
 
-## Scaling API and workers independently
-
-```bash
-helm upgrade canopy deploy/helm/canopy \
-  --reuse-values \
-  --set server.replicaCount=4 \
-  --set worker.replicaCount=3
-```
+Use `-e prod` for the production replica counts defined in [`helmfile.yaml.gotmpl`](../helmfile.yaml.gotmpl) (or `helmfile ... diff` to preview changes first).
 
 ## Customizing default plugins
 
@@ -57,16 +51,3 @@ customPlugins:
 
 To replace shipped defaults completely, set `config.defaultPlugins.includeShipped: false`.
 To change the initial root plugin package used for newly created tenants, set `config.defaultPlugins.root` to an installed default plugin package name (or override per tenant via `config.tenants[].rootPlugin`).
-
-## Deploying with Helmfile
-
-An example [`helmfile.yaml.gotmpl`](../helmfile.yaml.gotmpl) is included alongside the chart:
-
-```bash
-export CANOPY_PUBLIC_ORIGIN="https://canopy.example.com"
-export CANOPY_BUCKET_URL="s3://canopy-assets"
-export CANOPY_EXISTING_SECRET="canopy-secrets"
-
-helmfile -f deploy/helm/helmfile.yaml.gotmpl diff
-helmfile -f deploy/helm/helmfile.yaml.gotmpl apply
-```
