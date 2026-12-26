@@ -311,6 +311,37 @@ impl OAuthClient for StandardOAuthClient {
         origin: &ServerOrigin,
         credentials: &Credentials,
     ) -> Result<(), OAuthError> {
+        if origin.as_str().starts_with("http://") {
+            let revoke_url = format!("{}/revoke", origin.as_str());
+
+            for (token, hint) in [
+                (credentials.refresh_token.as_str(), "refresh_token"),
+                (credentials.access_token.as_str(), "access_token"),
+            ] {
+                let response = self
+                    .http
+                    .0
+                    .post(&revoke_url)
+                    .form(&[
+                        ("token", token),
+                        ("token_type_hint", hint),
+                        ("client_id", self.client_id.as_str()),
+                    ])
+                    .send()
+                    .await
+                    .context("revoke OAuth credential")?;
+
+                if !response.status().is_success() {
+                    return Err(OAuthError::Protocol(anyhow!(
+                        "OAuth revocation returned HTTP {}",
+                        response.status()
+                    )));
+                }
+            }
+
+            return Ok(());
+        }
+
         let client = self.client_for(origin)?;
 
         let tokens = [

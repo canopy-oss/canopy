@@ -1507,6 +1507,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "canopy-e2e"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "agent-client-protocol-http",
+ "anyhow",
+ "async-trait",
+ "aws-lc-rs",
+ "axum",
+ "base64 0.22.1",
+ "canopy-acp",
+ "canopy-api-client",
+ "canopy-cli",
+ "canopy-client",
+ "canopy-live-crdt",
+ "canopy-protocol",
+ "canopy-server",
+ "canopy-server-event-bus",
+ "canopy-server-repositories",
+ "canopy-server-repositories-seaorm",
+ "canopy-services",
+ "chrono",
+ "flate2",
+ "futures",
+ "jsonwebtoken",
+ "reqwest 0.13.5",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "testcontainers",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "toml 0.8.23",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "canopy-host-nsh"
 version = "0.1.0"
 dependencies = [
@@ -11493,6 +11536,7 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
+ "futures-io",
  "futures-sink",
  "libc",
  "pin-project-lite",

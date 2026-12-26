@@ -323,11 +323,16 @@ impl AcpClient for AcpSdkClient {
     ) -> Result<(), AcpClientError> {
         let peer = self.peer(endpoint)?;
         let session_id = session_id.clone();
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
 
         Client
             .v1()
             .connect_with(peer, async move |cx: ConnectionTo<Agent>| {
                 initialize(&cx).await?;
+
+                let load = LoadSessionRequest::new(session_id.clone(), cwd);
+
+                cx.send_request(load).block_task().await?;
 
                 cx.send_notification(CancelNotification::new(session_id))?;
 

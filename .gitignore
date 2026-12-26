@@ -15,3 +15,7 @@ plugins/*/dist/
 docs/dist/
 docs/.astro/
 docs/node_modules/
+e2e/web/node_modules/
+e2e/web/test-results/
+e2e/web/playwright-report/
+e2e/web/blob-report/

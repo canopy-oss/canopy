@@ -58,3 +58,25 @@ package-macos-app version="0.1.0" profile="release" universal="false" out_dir="d
         args+=(--universal)
     fi
     exec bash scripts/package-macos-app.sh "${args[@]}"
+
+# Build host binaries required by the E2E suites.
+e2e-build:
+    cargo build -p canopy-server --bin canopy-server -p canopy-cli --bin canopy -p canopy-e2e --bin e2e-acp-stdio --bin e2e-stack
+
+# Run live backend HTTP, WebSocket, OAuth, MCP, and ACP integration tests (`profile`: local | distributed).
+test-e2e-backend profile="local": e2e-build
+    CANOPY_E2E_PROFILE="{{profile}}" cargo test -p canopy-e2e --test 'backend_*' -- --nocapture
+
+# Run black-box CLI smoke tests for every `canopy` and `canopy-server` subcommand (`profile`: local | distributed).
+test-e2e-cli profile="local": e2e-build
+    CANOPY_E2E_PROFILE="{{profile}}" cargo test -p canopy-e2e --test cli_smoke -- --nocapture
+
+# Run Playwright Chromium Web UI E2E tests (`profile`: local | distributed).
+test-e2e-web profile="local": e2e-build
+    CANOPY_E2E_PROFILE="{{profile}}" npm --prefix e2e/web test
+
+# Run the full backend + CLI + Web E2E suite for one matrix profile (`local` or `distributed`).
+test-e2e profile="local": (test-e2e-backend profile) (test-e2e-cli profile) (test-e2e-web profile)
+
+# Run the full E2E matrix across both `local` (SQLite) and `distributed` (Postgres + Redis) profiles.
+test-e2e-matrix: (test-e2e "local") (test-e2e "distributed")

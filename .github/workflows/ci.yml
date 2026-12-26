@@ -1,0 +1,309 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  WASM_BINDGEN_VERSION: "0.2.128"
+
+jobs:
+  unit-and-contract:
+    name: Cargo Tests & OpenAPI Contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            cmake \
+            libdbus-1-dev \
+            libgtk-4-dev \
+            libssl-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: extractions/setup-just@v2
+
+      - name: Install wasm-bindgen-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ env.WASM_BINDGEN_VERSION }}
+
+      - name: Cache Cargo & WASM runtime
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-debug
+          workspaces: |
+            . -> target
+            canopy-app-web/runtime -> target
+
+      - name: Cache WASM bridge target
+        uses: actions/cache@v4
+        with:
+          path: canopy-app-web/bridge/target
+          key: wasm-bridge-linux-${{ hashFiles('Cargo.lock', 'canopy-app-web/bridge/**', 'canopy-client/**', 'canopy-host-nsh/**') }}
+          restore-keys: |
+            wasm-bridge-linux-
+
+      - name: Verify OpenAPI contract is up to date
+        run: just openapi-check
+
+      - name: Run workspace unit & repository tests
+        run: cargo test --locked --workspace --exclude canopy-e2e
+
+      - name: Run PostgreSQL & Redis repository/event-bus contract tests
+        run: |
+          cargo test --locked -p canopy-server-repositories-seaorm --features oauth-as --test postgres -- --ignored
+          cargo test --locked -p canopy-server-event-bus --features redis --test redis_event_bus -- --ignored
+
+  e2e-matrix:
+    name: E2E (${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [local, distributed]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            cmake \
+            libssl-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: extractions/setup-just@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install wasm-bindgen-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ env.WASM_BINDGEN_VERSION }}
+
+      - name: Cache Cargo & WASM runtime
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-e2e
+          workspaces: |
+            . -> target
+            canopy-app-web/runtime -> target
+
+      - name: Cache WASM bridge target
+        uses: actions/cache@v4
+        with:
+          path: canopy-app-web/bridge/target
+          key: wasm-bridge-linux-${{ hashFiles('Cargo.lock', 'canopy-app-web/bridge/**', 'canopy-client/**', 'canopy-host-nsh/**') }}
+          restore-keys: |
+            wasm-bridge-linux-
+
+      - name: Start PostgreSQL and Redis for distributed profile
+        if: matrix.profile == 'distributed'
+        run: |
+          docker run -d --name e2e-postgres \
+            -e POSTGRES_USER=canopy \
+            -e POSTGRES_PASSWORD=canopy \
+            -e POSTGRES_DB=canopy \
+            -p 127.0.0.1:5432:5432 \
+            postgres:17-alpine
+          docker run -d --name e2e-redis \
+            -p 127.0.0.1:6379:6379 \
+            redis:7-alpine
+          for _ in $(seq 1 60); do
+            if docker exec e2e-postgres pg_isready -U canopy >/dev/null 2>&1 \
+              && docker exec e2e-redis redis-cli ping | grep -q PONG; then
+              break
+            fi
+            sleep 0.5
+          done
+          echo "CANOPY_E2E_DATABASE_URL=postgresql://canopy:canopy@127.0.0.1:5432/canopy" >> "$GITHUB_ENV"
+          echo "CANOPY_E2E_REDIS_URL=redis://127.0.0.1:6379" >> "$GITHUB_ENV"
+
+      - name: Build E2E binaries
+        run: just e2e-build
+
+      - name: Run Tier 1 Backend Integration E2E (${{ matrix.profile }})
+        run: just test-e2e-backend ${{ matrix.profile }}
+
+      - name: Run Tier 2 CLI Black-Box Smoke E2E (${{ matrix.profile }})
+        run: just test-e2e-cli ${{ matrix.profile }}
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-linux-${{ hashFiles('e2e/web/package.json') }}
+
+      - name: Install Playwright & Chromium
+        working-directory: e2e/web
+        run: |
+          npm install
+          if [[ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install-deps chromium
+          fi
+
+      - name: Run Tier 3 Playwright Web UI E2E (${{ matrix.profile }})
+        run: just test-e2e-web ${{ matrix.profile }}
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ matrix.profile }}
+          path: |
+            e2e/web/playwright-report/
+            e2e/web/test-results/
+          retention-days: 7
+
+      - name: Stop distributed backing containers
+        if: always() && matrix.profile == 'distributed'
+        run: docker rm -f e2e-postgres e2e-redis >/dev/null 2>&1 || true
+
+  build-production-packages:
+    name: Production Release Packages (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            cmake \
+            libssl-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: extractions/setup-just@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install wasm-bindgen-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ env.WASM_BINDGEN_VERSION }}
+
+      - name: Cache Cargo & WASM runtime
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ runner.os }}
+          workspaces: |
+            . -> target
+            canopy-app-web/runtime -> target
+
+      - name: Cache WASM bridge target
+        uses: actions/cache@v4
+        with:
+          path: canopy-app-web/bridge/target
+          key: wasm-bridge-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'canopy-app-web/bridge/**', 'canopy-client/**', 'canopy-host-nsh/**') }}
+          restore-keys: |
+            wasm-bridge-${{ runner.os }}-
+
+      - name: Package server and CLI release tarballs
+        run: just package-release
+
+      - name: Smoke-test packaged server tarball with shipped plugins
+        run: |
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          tar -xzf dist/release/canopy-server-*.tar.gz -C "$stage"
+          server_root="$(find "$stage" -maxdepth 1 -type d -name 'canopy-server-*' | head -n 1)"
+          data_dir="$(mktemp -d)"
+          CANOPY_SERVER_DATA_DIR="$data_dir" \
+          CANOPY_SERVER_LISTEN="127.0.0.1:18300" \
+          "$server_root/bin/canopy-server" serve &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -rf "$stage" "$data_dir"' EXIT
+          for _ in $(seq 1 60); do
+            if curl -fsS http://localhost:18300/api/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          curl -fsS http://localhost:18300/api/health >/dev/null
+          curl -fsS http://localhost:18300/ | grep -q "Canopy"
+
+      - name: Package macOS Canopy.app and DMG
+        if: runner.os == 'macOS'
+        run: just package-macos-app
+
+      - name: Upload release package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-packages-${{ runner.os }}
+          path: |
+            dist/release/*.tar.gz
+            dist/release/*.dmg
+            dist/release/*.sha256
+          retention-days: 7
+
+  build-production-docker:
+    name: Production Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build production canopy-server image with GHA cache
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: canopy/canopy-server:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke-test production container
+        run: |
+          docker run -d --name canopy-ci-smoke \
+            -p 127.0.0.1:18400:3000 \
+            -e CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK=true \
+            -e CANOPY_SERVER_PUBLIC_ORIGIN=http://localhost:18400 \
+            canopy/canopy-server:ci
+          trap 'docker rm -f canopy-ci-smoke >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 60); do
+            if curl -fsS http://localhost:18400/api/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -fsS http://localhost:18400/api/health >/dev/null
+          curl -fsS http://localhost:18400/ | grep -q "Canopy"

@@ -20,6 +20,7 @@ members = [
     "canopy-server-repositories",
     "canopy-server-repositories-seaorm",
     "canopy-plugin-executor-quickjs",
+    "e2e/harness",
 ]
 
 [workspace.dependencies]
