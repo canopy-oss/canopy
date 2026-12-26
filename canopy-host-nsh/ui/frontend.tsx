@@ -78,7 +78,6 @@ function ShellApp() {
         if (current.fixedServer) {
           return (
             <WebLoginScreen
-              hasProfiles={current.profiles.length > 0}
               error={current.error}
               busy={busy}
               onSubmit={(slug) => void runAction(() => shellHost.loginWeb(slug))}
@@ -88,7 +87,6 @@ function ShellApp() {
 
         return (
           <RegistrationScreen
-            hasProfiles={current.profiles.length > 0}
             error={current.error}
             busy={busy}
             onSubmit={(server, tenantSlug) =>
