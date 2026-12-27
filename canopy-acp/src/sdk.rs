@@ -20,6 +20,7 @@ use moka::sync::Cache;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+use tracing::Instrument;
 
 use crate::{AcpClient, AcpClientError, AcpEndpoint, AgentEventStream, AgentStreamMessage};
 
@@ -376,53 +377,70 @@ impl AcpClient for AcpSdkClient {
             self.config.stream_buffer_capacity.max(1),
         );
 
-        tokio::spawn(async move {
-            let notif_tx = tx.clone();
-            let error_tx = tx.clone();
+        let stream_span = tracing::info_span!(
+            parent: None,
+            "acp_stream",
+            session_id = %target_id,
+        );
 
-            let result = Client
-                .v1()
-                .on_receive_notification(
-                    async move |notification: SessionNotification, _cx| {
-                        if notification.session_id != filter_id {
+        stream_span.follows_from(tracing::Span::current());
+
+        tokio::spawn(
+            async move {
+                let notif_tx = tx.clone();
+                let error_tx = tx.clone();
+
+                tracing::debug!("ACP session stream started");
+
+                let result = Client
+                    .v1()
+                    .on_receive_notification(
+                        async move |notification: SessionNotification, _cx| {
+                            if notification.session_id != filter_id {
+                                return Ok(());
+                            }
+
+                            let _ = notif_tx
+                                .send(Ok(AgentStreamMessage::Event {
+                                    update: notification.update.into(),
+                                }))
+                                .await;
+
+                            Ok(())
+                        },
+                        agent_client_protocol::on_receive_notification!(),
+                    )
+                    .connect_with(peer, async move |cx: ConnectionTo<Agent>| {
+                        initialize(&cx).await?;
+
+                        let load = LoadSessionRequest::new(target_id, PathBuf::from("/"));
+
+                        cx.send_request(load).block_task().await?;
+
+                        if tx
+                            .send(Ok(AgentStreamMessage::ReplayComplete))
+                            .await
+                            .is_err()
+                        {
                             return Ok(());
                         }
 
-                        let _ = notif_tx
-                            .send(Ok(AgentStreamMessage::Event {
-                                update: notification.update.into(),
-                            }))
-                            .await;
+                        tx.closed().await;
 
                         Ok(())
-                    },
-                    agent_client_protocol::on_receive_notification!(),
-                )
-                .connect_with(peer, async move |cx: ConnectionTo<Agent>| {
-                    initialize(&cx).await?;
+                    })
+                    .await;
 
-                    let load = LoadSessionRequest::new(target_id, PathBuf::from("/"));
+                if let Err(error) = result {
+                    tracing::warn!(%error, "ACP session stream failed");
 
-                    cx.send_request(load).block_task().await?;
-
-                    if tx
-                        .send(Ok(AgentStreamMessage::ReplayComplete))
-                        .await
-                        .is_err()
-                    {
-                        return Ok(());
-                    }
-
-                    tx.closed().await;
-
-                    Ok(())
-                })
-                .await;
-
-            if let Err(error) = result {
-                let _ = error_tx.send(Err(AcpClientError::from(error))).await;
+                    let _ = error_tx.send(Err(AcpClientError::from(error))).await;
+                } else {
+                    tracing::debug!("ACP session stream closed");
+                }
             }
-        });
+            .instrument(stream_span),
+        );
 
         Ok(Box::pin(ReceiverStream::new(rx)))
     }

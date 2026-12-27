@@ -155,12 +155,13 @@ impl DiskCacheState {
                 let data_dir = self.data_dir();
 
                 if tokio::fs::try_exists(&data_dir).await? {
-                    let scanned =
-                        tokio::task::spawn_blocking(move || scan_existing_entries(&data_dir))
-                            .await
-                            .map_err(|error| {
-                                PluginCacheStorageError::EngineError(error.into())
-                            })??;
+                    let span = tracing::Span::current();
+
+                    let scanned = tokio::task::spawn_blocking(move || {
+                        span.in_scope(|| scan_existing_entries(&data_dir))
+                    })
+                    .await
+                    .map_err(|error| PluginCacheStorageError::EngineError(error.into()))??;
 
                     {
                         let mut index = self.index.lock().expect("plugin cache LRU lock poisoned");

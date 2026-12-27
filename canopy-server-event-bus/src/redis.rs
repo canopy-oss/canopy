@@ -18,6 +18,7 @@ use redis::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
+use tracing::Instrument;
 
 use crate::{
     EventBus, EventBusError, EventBusMessage, EventSource, EventStream, EventStreamError,
@@ -309,6 +310,10 @@ async fn connect_connection(
     let push_channels = Arc::clone(&channels);
 
     let manager_config = ConnectionManagerConfig::new().set_push_sender(move |push| {
+        let _guard =
+            tracing::info_span!(parent: None, "redis_event_bus", subsystem = "redis_event_bus")
+                .entered();
+
         push_channels.handle_push(push);
 
         Ok::<(), ()>(())
@@ -320,12 +325,14 @@ async fn connect_connection(
 
     let (commands, command_rx) = mpsc::unbounded_channel();
 
-    tokio::spawn(run_subscription_loop(
-        connection.clone(),
-        channels,
-        channel_capacity,
-        command_rx,
-    ));
+    tokio::spawn(
+        run_subscription_loop(connection.clone(), channels, channel_capacity, command_rx)
+            .instrument(tracing::info_span!(
+                parent: None,
+                "redis_event_bus",
+                subsystem = "redis_event_bus",
+            )),
+    );
 
     Ok((connection, commands))
 }

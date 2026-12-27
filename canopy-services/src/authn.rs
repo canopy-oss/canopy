@@ -77,6 +77,18 @@ pub enum AuthenticationContext {
     },
 }
 
+impl AuthenticationContext {
+    /// Returns a static label identifying the authentication mechanism.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Session { .. } => "session",
+            Self::OAuth { .. } => "oauth",
+            Self::ApiToken { .. } => "api_token",
+            Self::Webhook { .. } => "webhook",
+        }
+    }
+}
+
 impl AuthenticatedPrincipal {
     pub fn session(
         tenant_id: TenantId,
@@ -268,6 +280,7 @@ impl AuthenticationService {
     ///
     /// No user is returned before commit. Concurrent writes may return a repository conflict;
     /// callers can retry this operation with the same verified claims in a fresh transaction.
+    #[tracing::instrument(skip_all, fields(%tenant_id))]
     pub async fn get_or_create_user(
         &self,
         tenant_id: TenantId,

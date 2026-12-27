@@ -82,6 +82,8 @@ impl ScheduledTask for SweepPluginBlobs {
             .list_expired_unreferenced_plugin_blobs(cutoff, self.config.batch_size.max(1))
             .await?;
 
+        let mut deleted: u64 = 0;
+
         for digest in candidates {
             let mut tx = self.plugins.begin_blob_sweep_transaction().await?;
 
@@ -95,6 +97,14 @@ impl ScheduledTask for SweepPluginBlobs {
 
             tx.delete_blob_record(&digest).await?;
             tx.commit().await?;
+
+            deleted += 1;
+        }
+
+        if deleted > 0 {
+            tracing::info!(deleted, "swept unreferenced plugin blobs");
+        } else {
+            tracing::debug!(deleted, "swept unreferenced plugin blobs");
         }
 
         Ok(())

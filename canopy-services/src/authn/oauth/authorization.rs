@@ -167,6 +167,7 @@ impl OAuthConsentService {
         }
     }
 
+    #[tracing::instrument(skip_all)]
     pub async fn start_authorization(
         &self,
         request: CanopyAuthorizationRequest,
@@ -223,6 +224,7 @@ impl OAuthConsentService {
     }
 
     /// Consumes a pending authorization and builds an RFC 6749 error redirect to the client.
+    #[tracing::instrument(skip_all, fields(%transaction_id, reason = error))]
     pub async fn fail_pending_authorization(
         &self,
         transaction_id: Uuid,
@@ -245,6 +247,7 @@ impl OAuthConsentService {
     }
 
     /// Validates a pending authorization and tenant slug before starting an OIDC login for it.
+    #[tracing::instrument(skip_all, level = "debug", fields(%transaction_id, tenant = %tenant_slug))]
     pub async fn validate_pending_for_login(
         &self,
         transaction_id: Uuid,
@@ -276,6 +279,10 @@ impl OAuthConsentService {
     }
 
     /// Completes OIDC authentication for a pending OAuth authorization transaction.
+    #[tracing::instrument(
+        skip_all,
+        fields(%transaction_id, tenant_id = %subject.tenant_id, user_id = %subject.user_id)
+    )]
     pub async fn complete_oauth_login(
         &self,
         transaction_id: Uuid,
@@ -334,6 +341,7 @@ impl OAuthConsentService {
         Ok(OAuthLoginCompletion::RequiresConsent { transaction_id })
     }
 
+    #[tracing::instrument(skip_all, fields(%transaction_id))]
     pub async fn get_consent_details(
         &self,
         transaction_id: Uuid,
@@ -387,6 +395,7 @@ impl OAuthConsentService {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(%transaction_id))]
     pub async fn approve_authorization(
         &self,
         transaction_id: Uuid,
@@ -451,11 +460,19 @@ impl OAuthConsentService {
             .issue_authorization_code(validated, &subject_str)
             .await?;
 
+        tracing::info!(
+            tenant_id = %subject.tenant_id,
+            user_id = %subject.user_id,
+            client_id = %validated.client_id,
+            "approved OAuth authorization"
+        );
+
         Ok(AuthorizationRedirect {
             location: response.location(&validated.redirect_uri),
         })
     }
 
+    #[tracing::instrument(skip_all, fields(%transaction_id))]
     pub async fn deny_authorization(
         &self,
         transaction_id: Uuid,
@@ -482,9 +499,20 @@ impl OAuthConsentService {
             consumed.state.as_deref(),
         )?;
 
+        tracing::info!(
+            %transaction_id,
+            client_id = %consumed.client_id,
+            "denied OAuth authorization"
+        );
+
         Ok(AuthorizationRedirect { location })
     }
 
+    #[tracing::instrument(
+        skip_all,
+        level = "debug",
+        fields(tenant_id = %subject.tenant_id, user_id = %subject.user_id)
+    )]
     pub async fn list_active_grants(
         &self,
         subject: CanopyOAuthSubject,
@@ -495,6 +523,10 @@ impl OAuthConsentService {
             .await?)
     }
 
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %subject.tenant_id, user_id = %subject.user_id, %consent_id)
+    )]
     pub async fn revoke_user_grant(
         &self,
         subject: CanopyOAuthSubject,
@@ -511,6 +543,13 @@ impl OAuthConsentService {
         }
 
         self.server.withdraw_consent(consent_id).await?;
+
+        tracing::info!(
+            tenant_id = %subject.tenant_id,
+            user_id = %subject.user_id,
+            %consent_id,
+            "revoked OAuth grant"
+        );
 
         Ok(true)
     }

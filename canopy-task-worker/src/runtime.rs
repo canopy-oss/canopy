@@ -1,9 +1,13 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use canopy_server_repositories::task::TaskRepository;
 use canopy_services::tasks::{Task, TaskRegistry};
 use tokio::{sync::Notify, task::JoinSet};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::{ScheduledTask, TaskHandler, TaskWorker, TaskWorkerConfig};
 
@@ -105,7 +109,10 @@ impl WorkerRuntime {
 
     /// Spawns the runtime onto the current Tokio runtime.
     pub fn spawn(self, shutdown: CancellationToken) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(self.run(shutdown))
+        tokio::spawn(
+            self.run(shutdown)
+                .instrument(tracing::info_span!(parent: None, "worker_runtime")),
+        )
     }
 }
 
@@ -120,9 +127,29 @@ async fn run_scheduled_task(task: Arc<dyn ScheduledTask>, shutdown: Cancellation
             biased;
             _ = shutdown.cancelled() => break,
             _ = interval.tick() => {
-                if let Err(error) = task.run().await {
-                    tracing::warn!(task = task.name(), %error, "scheduled worker task failed");
+                let tick_span = tracing::debug_span!(
+                    parent: None,
+                    "scheduled_task",
+                    task = task.name(),
+                );
+
+                async {
+                    let started = Instant::now();
+
+                    match task.run().await {
+                        Ok(()) => {
+                            tracing::debug!(
+                                duration_ms = started.elapsed().as_millis() as u64,
+                                "scheduled worker task completed"
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(task = task.name(), %error, "scheduled worker task failed");
+                        }
+                    }
                 }
+                .instrument(tick_span)
+                .await;
             }
         }
     }

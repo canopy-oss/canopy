@@ -26,6 +26,7 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tracing::Instrument;
 
 use crate::{PrincipalExtractor, error::json_result};
 
@@ -495,6 +496,7 @@ impl ServerHandler for CanopyMcpServer {
         info
     }
 
+    #[tracing::instrument(skip_all, level = "debug")]
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
@@ -510,9 +512,13 @@ impl ServerHandler for CanopyMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let tool = request.name.clone();
         let router = self.get_tool_router(&context);
         let tool_context = ToolCallContext::new(self, request, context);
 
-        router.call(tool_context).await
+        router
+            .call(tool_context)
+            .instrument(tracing::info_span!("mcp_tool", tool = %tool))
+            .await
     }
 }

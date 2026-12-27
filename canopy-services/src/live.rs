@@ -474,6 +474,10 @@ impl LiveObjectService {
     }
 
     /// Serves one authenticated `/api/live/{id}/ws` binary WebSocket connection until disconnect.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, %object_id)
+    )]
     pub async fn serve<T: LiveTransport>(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -885,6 +889,10 @@ impl LiveObjectService {
     }
 
     /// Authorizes read access and exports a full binary snapshot for HTTP download.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, %object_id)
+    )]
     pub async fn snapshot_bytes(
         &self,
         principal: &AuthenticatedPrincipal,

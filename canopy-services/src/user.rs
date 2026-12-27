@@ -189,6 +189,7 @@ impl UserService {
     }
 
     /// Opens a streaming read of the stored profile image for `user_id` within `tenant_id`.
+    #[tracing::instrument(skip_all, level = "debug", fields(%tenant_id, %user_id))]
     pub async fn get_profile_image(
         &self,
         tenant_id: TenantId,
@@ -200,6 +201,7 @@ impl UserService {
     }
 
     /// Streams a profile image into storage for `user_id` within `tenant_id`, overwriting any existing image.
+    #[tracing::instrument(skip_all, level = "debug", fields(%tenant_id, %user_id))]
     pub async fn put_profile_image(
         &self,
         tenant_id: TenantId,
@@ -220,6 +222,10 @@ impl UserService {
     }
 
     /// Reads the authenticated user's current profile within the verified tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn get_profile(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -241,6 +247,10 @@ impl UserService {
     }
 
     /// Reads one user profile by ID within the authenticated tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, target_user_id = %user_id)
+    )]
     pub async fn get_user(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -255,6 +265,11 @@ impl UserService {
     }
 
     /// Opens a streaming read of one user's profile photo within the authenticated tenant.
+    #[tracing::instrument(
+        skip_all,
+        level = "debug",
+        fields(tenant_id = %principal.tenant_id, target_user_id = %user_id)
+    )]
     pub async fn get_user_photo(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -291,6 +306,10 @@ impl UserService {
     }
 
     /// Reads profiles for a batch of user IDs within the authenticated tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, count = ids.len())
+    )]
     pub async fn get_users(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -329,6 +348,10 @@ impl UserService {
     }
 
     /// Creates a personal access token for an interactive human session.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn create_personal_token(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -347,6 +370,10 @@ impl UserService {
     }
 
     /// Lists personal access tokens owned by the interactive human session user.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn list_personal_tokens(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -358,6 +385,10 @@ impl UserService {
     }
 
     /// Revokes one personal access token owned by the interactive human session user.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, %token_id)
+    )]
     pub async fn revoke_personal_token(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -424,6 +455,13 @@ impl UserService {
 
         let created = self.user_repository.create_api_token(record).await?;
 
+        tracing::info!(
+            %tenant_id,
+            user_id = %target_user.id,
+            token_id = %created.id,
+            "issued API token"
+        );
+
         Ok(IssuedApiToken {
             summary: created.into(),
             token,
@@ -459,6 +497,8 @@ impl UserService {
         if !revoked {
             return Err(UserServiceError::TokenNotFound);
         }
+
+        tracing::info!(%tenant_id, %user_id, %token_id, "revoked API token");
 
         Ok(())
     }

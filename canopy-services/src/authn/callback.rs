@@ -68,6 +68,7 @@ pub enum CallbackOutcome {
 }
 
 impl AuthenticationService {
+    #[tracing::instrument(skip_all, fields(tenant = %tenant_slug))]
     pub async fn callback_tenant(
         &self,
         tenant_slug: &str,
@@ -326,6 +327,13 @@ impl AuthenticationService {
         let (tenant_slug, _) = self.current_login_config(tenant_id, &pending).await?;
 
         if let Some(oauth_transaction_id) = pending.oauth_transaction_id {
+            tracing::info!(
+                %tenant_id,
+                user_id = %user.id,
+                %oauth_transaction_id,
+                "completed OIDC login for OAuth transaction"
+            );
+
             return Ok(CallbackOutcome::OAuthLogin(OAuthLoginResult {
                 tenant_id,
                 tenant_slug,
@@ -344,6 +352,8 @@ impl AuthenticationService {
                 authentication_time,
             )
             .await?;
+
+        tracing::info!(%tenant_id, user_id = %user.id, "completed OIDC login");
 
         Ok(CallbackOutcome::WebSession(LoginSession {
             tenant_slug,

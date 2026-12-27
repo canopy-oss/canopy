@@ -7,7 +7,9 @@ use std::{
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{
+    EnvFilter, fmt as tracing_fmt, layer::SubscriberExt, util::SubscriberInitExt,
+};
 
 /// Default `RUST_LOG` filter applied when the environment variable is unset or empty.
 pub const DEFAULT_LOG_FILTER: &str = "info,sqlx=warn";
@@ -68,21 +70,24 @@ pub fn init_tracing(format: LogFormat) -> anyhow::Result<()> {
 
     match format {
         LogFormat::Json => {
-            tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .json()
+            tracing_subscriber::registry()
+                .with(filter)
+                .with(tracing_fmt::layer().json())
                 .try_init()
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
         }
         LogFormat::Pretty => {
             let ansi = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
 
-            tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .with_ansi(ansi)
-                .pretty()
-                .with_file(false)
-                .with_line_number(false)
+            tracing_subscriber::registry()
+                .with(filter)
+                .with(
+                    tracing_fmt::layer()
+                        .with_ansi(ansi)
+                        .pretty()
+                        .with_file(false)
+                        .with_line_number(false),
+                )
                 .try_init()
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
         }

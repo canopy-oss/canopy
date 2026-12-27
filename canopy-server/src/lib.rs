@@ -97,7 +97,8 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
             .merge(events.clone())
             .merge(live.clone())
             .merge(agent_streams.clone()),
-    );
+    )
+    .route_layer(axum::middleware::from_fn(record_matched_path));
 
     attach_extensions(
         router
@@ -124,6 +125,8 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
                         }
 
                         if let Some(tenant) = tenant {
+                            tracing::Span::current().record("tenant", tenant.as_str());
+
                             request
                                 .extensions_mut()
                                 .insert(routes::extractors::session::ScopedTenantSlug(tenant));
@@ -155,18 +158,89 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
                 axum::routing::get(routes::oauth::api_metadata),
             ),
     )
+    .route_layer(axum::middleware::from_fn(record_matched_path))
     .layer(
         tower_http::trace::TraceLayer::new_for_http()
             .make_span_with(|request: &axum::http::Request<_>| {
+                let request_id = request
+                    .headers()
+                    .get(&REQUEST_ID_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("-");
+
+                let path = redacted_trace_path(request.uri().path());
+
                 // Callback query strings and webhook paths contain secrets.
-                tracing::info_span!(
-                    "request",
-                    method = %request.method(),
-                    path = redacted_trace_path(request.uri().path()),
-                )
+                if is_health_path(path) {
+                    tracing::debug_span!(
+                        "request",
+                        request_id = %request_id,
+                        method = %request.method(),
+                        path = path,
+                        matched_path = tracing::field::Empty,
+                        tenant = tracing::field::Empty,
+                        tenant_id = tracing::field::Empty,
+                        user_id = tracing::field::Empty,
+                        auth = tracing::field::Empty,
+                    )
+                } else {
+                    tracing::info_span!(
+                        "request",
+                        request_id = %request_id,
+                        method = %request.method(),
+                        path = path,
+                        matched_path = tracing::field::Empty,
+                        tenant = tracing::field::Empty,
+                        tenant_id = tracing::field::Empty,
+                        user_id = tracing::field::Empty,
+                        auth = tracing::field::Empty,
+                    )
+                }
             })
-            .on_response(tower_http::trace::DefaultOnResponse::new().level(tracing::Level::INFO)),
+            .on_response(
+                |response: &axum::http::Response<_>,
+                 latency: std::time::Duration,
+                 span: &tracing::Span| {
+                    let status = response.status().as_u16();
+                    let latency_ms = latency.as_millis() as u64;
+
+                    if span.is_disabled()
+                        || span
+                            .metadata()
+                            .is_some_and(|meta| *meta.level() == tracing::Level::DEBUG)
+                    {
+                        tracing::debug!(status, latency_ms, "finished processing request");
+                    } else {
+                        tracing::info!(status, latency_ms, "finished processing request");
+                    }
+                },
+            ),
     )
+    .layer(tower_http::request_id::PropagateRequestIdLayer::new(
+        REQUEST_ID_HEADER,
+    ))
+    .layer(tower_http::request_id::SetRequestIdLayer::new(
+        REQUEST_ID_HEADER,
+        tower_http::request_id::MakeRequestUuid,
+    ))
+}
+
+const REQUEST_ID_HEADER: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-request-id");
+
+async fn record_matched_path(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if let Some(matched) = request.extensions().get::<axum::extract::MatchedPath>() {
+        tracing::Span::current().record("matched_path", matched.as_str());
+    }
+
+    next.run(request).await
+}
+
+fn is_health_path(path: &str) -> bool {
+    path == "/api/health" || path.ends_with("/api/health")
 }
 
 fn redacted_trace_path(path: &str) -> &str {
@@ -195,7 +269,18 @@ mod tests {
     use canopy_services::object_storage::ObjectStorageConfig;
     use tokio_util::sync::CancellationToken;
 
-    use super::{Config, redacted_trace_path, router_with_shutdown, run_migrations, run_worker};
+    use super::{
+        Config, REQUEST_ID_HEADER, is_health_path, redacted_trace_path, router_with_shutdown,
+        run_migrations, run_worker,
+    };
+
+    #[test]
+    fn identifies_health_probe_paths() {
+        assert!(is_health_path("/api/health"));
+        assert!(is_health_path("/t/acme/api/health"));
+        assert!(!is_health_path("/api/healthcheck"));
+        assert!(!is_health_path("/api/bootstrap"));
+    }
 
     #[test]
     fn redacts_webhook_secret_paths_only() {
@@ -245,9 +330,44 @@ mod tests {
         // Non-migrating `serve` and standalone `worker` now pass schema validation.
         let server_shutdown = CancellationToken::new();
 
-        let _ = router_with_shutdown(&config, server_shutdown.clone())
+        let app = router_with_shutdown(&config, server_shutdown.clone())
             .await
             .unwrap();
+
+        let generated_response = tower::ServiceExt::oneshot(
+            app.clone(),
+            axum::http::Request::get("/api/health")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let generated_id = generated_response
+            .headers()
+            .get(&REQUEST_ID_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .expect("x-request-id header generated");
+
+        assert!(uuid::Uuid::parse_str(generated_id).is_ok());
+
+        let echoed_response = tower::ServiceExt::oneshot(
+            app,
+            axum::http::Request::get("/api/health")
+                .header(&REQUEST_ID_HEADER, "req-test-123")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            echoed_response
+                .headers()
+                .get(&REQUEST_ID_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some("req-test-123")
+        );
 
         server_shutdown.cancel();
 

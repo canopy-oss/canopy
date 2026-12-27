@@ -124,11 +124,15 @@ impl StagedArchive {
     where
         R: AsyncRead + Send + Unpin,
     {
-        let (temp, std_file) = tokio::task::spawn_blocking(|| -> io::Result<_> {
-            let temp = NamedTempFile::new()?;
-            let file = temp.reopen()?;
+        let span = tracing::Span::current();
 
-            Ok((temp, file))
+        let (temp, std_file) = tokio::task::spawn_blocking(move || -> io::Result<_> {
+            span.in_scope(|| {
+                let temp = NamedTempFile::new()?;
+                let file = temp.reopen()?;
+
+                Ok((temp, file))
+            })
         })
         .await
         .map_err(|error| PluginArchiveError::Io(error.into()))?
@@ -275,7 +279,11 @@ pub fn spawn_dist_file_unpacker(
 ) {
     let (entry_tx, entry_rx) = mpsc::channel(1);
 
-    let handle = tokio::task::spawn_blocking(move || unpack_dist_files_blocking(file, entry_tx));
+    let span = tracing::Span::current();
+
+    let handle = tokio::task::spawn_blocking(move || {
+        span.in_scope(|| unpack_dist_files_blocking(file, entry_tx))
+    });
 
     (entry_rx, handle)
 }

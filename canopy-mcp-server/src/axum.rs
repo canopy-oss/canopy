@@ -212,6 +212,12 @@ async fn require_mcp_origin_and_oauth(
         }
     };
 
+    let span = tracing::Span::current();
+
+    span.record("tenant_id", tracing::field::display(principal.tenant_id));
+    span.record("user_id", tracing::field::display(principal.user_id));
+    span.record("auth", principal.authentication.kind());
+
     request.extensions_mut().insert(principal);
 
     next.run(request).await

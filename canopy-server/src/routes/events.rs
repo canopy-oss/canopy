@@ -10,6 +10,7 @@ use axum::{
     routing::any,
 };
 use canopy_services::{authn::AuthenticationContext, events::EventService};
+use tracing::Instrument;
 
 use super::{
     ApiError,
@@ -84,12 +85,36 @@ async fn events(
     EventsPrincipal(principal): EventsPrincipal,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
+    let request_span = tracing::Span::current();
+
     Ok(ws
         .max_frame_size(MAX_FRAME_BYTES)
         .max_message_size(MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| async move {
-            let transport = WebSocketTransport::new(socket, WebSocketTransportConfig::default());
+        .on_upgrade(move |socket| {
+            let ws_span = tracing::info_span!(
+                parent: None,
+                "ws_events",
+                tenant_id = %principal.tenant_id,
+                user_id = %principal.user_id,
+            );
 
-            service.serve(&principal, transport).await;
+            ws_span.follows_from(&request_span);
+
+            async move {
+                let started = std::time::Instant::now();
+
+                tracing::debug!("event websocket connected");
+
+                let transport =
+                    WebSocketTransport::new(socket, WebSocketTransportConfig::default());
+
+                service.serve(&principal, transport).await;
+
+                tracing::debug!(
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "event websocket disconnected"
+                );
+            }
+            .instrument(ws_span)
         }))
 }

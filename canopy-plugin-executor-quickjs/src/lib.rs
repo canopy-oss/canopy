@@ -6,7 +6,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -27,6 +27,7 @@ use rquickjs::{
     Promise, Value, function::This, module::Evaluated,
 };
 use tokio::io::AsyncReadExt;
+use tracing::Instrument;
 
 mod error;
 mod runtime;
@@ -111,6 +112,8 @@ impl QuickJsPluginExecutor {
         let config = self.config.clone();
         let timed_out = Arc::new(AtomicBool::new(false));
         let flag = timed_out.clone();
+        let span = tracing::Span::current();
+        let started = Instant::now();
 
         let handle = tokio::task::spawn_blocking(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -120,18 +123,35 @@ impl QuickJsPluginExecutor {
 
             let local = tokio::task::LocalSet::new();
 
-            rt.block_on(local.run_until(run_describe(source, config, flag)))
+            rt.block_on(local.run_until(run_describe(source, config, flag).instrument(span)))
         });
 
         match tokio::time::timeout(self.config.invocation_timeout, handle).await {
-            Ok(joined) => joined.map_err(|error| QuickJsExecutorError::Internal(error.into()))?,
+            Ok(joined) => {
+                let result =
+                    joined.map_err(|error| QuickJsExecutorError::Internal(error.into()))?;
+
+                tracing::debug!(
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "QuickJS plugin describe finished"
+                );
+
+                result
+            }
             Err(_) => {
                 timed_out.store(true, Ordering::Relaxed);
+
+                tracing::warn!(
+                    timeout_ms = self.config.invocation_timeout.as_millis() as u64,
+                    "QuickJS plugin describe timed out"
+                );
+
                 Err(QuickJsExecutorError::Timeout)
             }
         }
     }
 
+    #[tracing::instrument(skip_all, level = "debug", fields(%digest))]
     async fn describe_module(
         &self,
         digest: &PluginDigest,
@@ -141,6 +161,13 @@ impl QuickJsPluginExecutor {
         self.describe_source_string(source).await
     }
 
+    #[tracing::instrument(
+        skip_all,
+        fields(
+            digest = %invocation.digest,
+            function = %invocation.function,
+        )
+    )]
     async fn invoke_module(
         &self,
         invocation: PluginInvocation,
@@ -150,6 +177,8 @@ impl QuickJsPluginExecutor {
         let config = self.config.clone();
         let timed_out = Arc::new(AtomicBool::new(false));
         let flag = timed_out.clone();
+        let span = tracing::Span::current();
+        let started = Instant::now();
 
         let handle = tokio::task::spawn_blocking(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -159,19 +188,31 @@ impl QuickJsPluginExecutor {
 
             let local = tokio::task::LocalSet::new();
 
-            rt.block_on(local.run_until(run_invoke(
-                source,
-                invocation,
-                plugin_runtime,
-                config,
-                flag,
-            )))
+            rt.block_on(local.run_until(
+                run_invoke(source, invocation, plugin_runtime, config, flag).instrument(span),
+            ))
         });
 
         match tokio::time::timeout(self.config.invocation_timeout, handle).await {
-            Ok(joined) => joined.map_err(|error| QuickJsExecutorError::Internal(error.into()))?,
+            Ok(joined) => {
+                let result =
+                    joined.map_err(|error| QuickJsExecutorError::Internal(error.into()))?;
+
+                tracing::debug!(
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "QuickJS plugin invocation finished"
+                );
+
+                result
+            }
             Err(_) => {
                 timed_out.store(true, Ordering::Relaxed);
+
+                tracing::warn!(
+                    timeout_ms = self.config.invocation_timeout.as_millis() as u64,
+                    "QuickJS plugin invocation timed out"
+                );
+
                 Err(QuickJsExecutorError::Timeout)
             }
         }

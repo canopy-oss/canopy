@@ -21,6 +21,7 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, MissedTickBehavior, timeout},
 };
+use tracing::Instrument;
 
 /// Default interval between outbound ping frames.
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
@@ -82,14 +83,17 @@ impl WebSocketTransport {
         let awaiting_pong = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(Notify::new());
 
-        let writer = tokio::spawn(run_writer(
-            sink,
-            outbound_rx,
-            awaiting_pong.clone(),
-            closed.clone(),
-            config.ping_interval,
-            config.send_timeout,
-        ));
+        let writer = tokio::spawn(
+            run_writer(
+                sink,
+                outbound_rx,
+                awaiting_pong.clone(),
+                closed.clone(),
+                config.ping_interval,
+                config.send_timeout,
+            )
+            .in_current_span(),
+        );
 
         Self {
             inbound: Box::pin(inbound),

@@ -75,6 +75,10 @@ impl BootstrapService {
     }
 
     /// Load the authenticated user's profile and their tenant's root plugin.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn client_bootstrap_info(
         &self,
         principal: &crate::authn::AuthenticatedPrincipal,

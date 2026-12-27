@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -29,6 +30,20 @@ use canopy_services::{
 use canopy_task_worker::{TaskWorkerConfig, WorkerRuntime};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
+use tracing_subscriber::{
+    EnvFilter, fmt as tracing_fmt, layer::SubscriberExt, util::SubscriberInitExt,
+};
+
+const DEFAULT_LOG_FILTER: &str = "info,sqlx=warn";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LogFormat {
+    #[default]
+    Json,
+    Pretty,
+}
 
 const SERVER_DATA_SUBDIR: &str = "canopy/server";
 const CONFIG_FILE_NAME: &str = "canopy.toml";
@@ -41,6 +56,7 @@ const DEFAULT_DATABASE_URL: &str = "sqlite://canopy.db";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct StandaloneConfig {
+    log_format: LogFormat,
     allow_insecure_loopback: bool,
     public_origin: PublicOrigin,
     database: DatabaseConfig,
@@ -57,6 +73,7 @@ struct StandaloneConfig {
 impl Default for StandaloneConfig {
     fn default() -> Self {
         Self {
+            log_format: LogFormat::default(),
             allow_insecure_loopback: false,
             public_origin: DEFAULT_PUBLIC_ORIGIN,
             database: DatabaseConfig::default(),
@@ -199,11 +216,52 @@ fn env_path(env: &HashMap<String, String>, key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn init_tracing(format: LogFormat) -> Result<()> {
+    let rust_log = match std::env::var("RUST_LOG") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error).context("read RUST_LOG"),
+    };
+
+    let filter = match rust_log.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(directives) => EnvFilter::try_new(directives)
+            .with_context(|| format!("parse RUST_LOG filter `{directives}`"))?,
+        None => EnvFilter::new(DEFAULT_LOG_FILTER),
+    };
+
+    match format {
+        LogFormat::Json => {
+            tracing_subscriber::registry()
+                .with(filter)
+                .with(tracing_fmt::layer().json())
+                .try_init()
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+        }
+        LogFormat::Pretty => {
+            let ansi = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+
+            tracing_subscriber::registry()
+                .with(filter)
+                .with(
+                    tracing_fmt::layer()
+                        .with_ansi(ansi)
+                        .pretty()
+                        .with_file(false)
+                        .with_line_number(false),
+                )
+                .try_init()
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+        }
+    }
+
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt::init();
-
     let config = StandaloneConfig::load()?;
+
+    init_tracing(config.log_format)?;
 
     let db = canopy_server_repositories_seaorm::connect(&config.database.url).await?;
 
@@ -325,13 +383,16 @@ async fn main() -> Result<()> {
     let shutdown = CancellationToken::new();
     let shutdown_signal = shutdown.clone();
 
-    tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
+    tokio::spawn(
+        async move {
+            let _ = tokio::signal::ctrl_c().await;
 
-        tracing::info!("received shutdown signal, draining worker runtime");
+            tracing::info!("received shutdown signal, draining worker runtime");
 
-        shutdown_signal.cancel();
-    });
+            shutdown_signal.cancel();
+        }
+        .instrument(tracing::info_span!(parent: None, "shutdown_listener")),
+    );
 
     tracing::info!("canopy-task-worker started");
 

@@ -151,6 +151,14 @@ impl<'a> IdempotentRequest<'a> {
     }
 
     /// Claims or replays the idempotency record, running `work` only when an active lease is acquired.
+    #[tracing::instrument(
+        skip_all,
+        level = "debug",
+        fields(
+            tenant_id = %self.scope.tenant_id,
+            instance_id = %self.scope.plugin_instance_id,
+        )
+    )]
     pub async fn run<Tx, PostCommit, E, F, Fut>(
         self,
         work: F,
@@ -163,6 +171,8 @@ impl<'a> IdempotentRequest<'a> {
         let lease_token = match self.acquire_lease().await? {
             AcquireResult::Acquired(token) => token,
             AcquireResult::Replayed(response) => {
+                tracing::debug!("replayed cached idempotent response");
+
                 return Ok(IdempotentOutcome::Replayed(response));
             }
         };

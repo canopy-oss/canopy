@@ -179,6 +179,10 @@ impl AcpService {
     }
 
     /// Creates a new active agent user in the caller's tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn create_agent(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -203,10 +207,20 @@ impl AcpService {
 
         let created = self.users.create(principal.tenant_id, new_agent).await?;
 
+        tracing::info!(
+            tenant_id = %principal.tenant_id,
+            agent_id = %created.id,
+            "created agent"
+        );
+
         created.try_into().map_err(AcpServiceError::Internal)
     }
 
     /// Lists all agent users in the caller's tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn list_agents(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -227,6 +241,10 @@ impl AcpService {
     }
 
     /// Reads one agent user in the caller's tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, agent_id = %id)
+    )]
     pub async fn get_agent(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -242,6 +260,10 @@ impl AcpService {
     }
 
     /// Updates mutable fields on an agent user in the caller's tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, agent_id = %id)
+    )]
     pub async fn update_agent(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -285,6 +307,10 @@ impl AcpService {
     }
 
     /// Deletes an agent user and cascades its tokens, sessions, and memberships.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, agent_id = %id)
+    )]
     pub async fn delete_agent(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -301,10 +327,20 @@ impl AcpService {
             .await?
             .ok_or(AcpServiceError::NotFound)?;
 
+        tracing::info!(
+            tenant_id = %principal.tenant_id,
+            agent_id = %id,
+            "deleted agent"
+        );
+
         Ok(())
     }
 
     /// Lists all ACP sessions for `agent_id` (Admin/Owner only).
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, %agent_id)
+    )]
     pub async fn list_sessions(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -327,6 +363,10 @@ impl AcpService {
     }
 
     /// Loads the current transcript snapshot for an ACP session (Admin/Owner only).
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, %session_id)
+    )]
     pub async fn get_transcript(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -343,6 +383,10 @@ impl AcpService {
     }
 
     /// Opens a live stream of transcript updates for an ACP session (Admin/Owner only).
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, %session_id)
+    )]
     pub async fn stream_transcript(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -359,6 +403,10 @@ impl AcpService {
     }
 
     /// Cancels an active ACP session turn and clears all of its event subscriptions (Admin/Owner only).
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, %session_id)
+    )]
     pub async fn cancel_session(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -393,6 +441,15 @@ impl AcpService {
     }
 
     /// Registers an event subscription for the caller's active ACP agent session.
+    #[tracing::instrument(
+        skip_all,
+        fields(
+            tenant_id = %principal.tenant_id,
+            user_id = %principal.user_id,
+            instance_id = %plugin_instance_id,
+            event_name = subscription.event_name.as_deref(),
+        )
+    )]
     pub async fn subscribe_events(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -422,6 +479,10 @@ impl AcpService {
     }
 
     /// Lists active event subscriptions for the caller's active ACP agent session, optionally filtered by `plugin_instance_id`.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn list_subscriptions(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -445,6 +506,10 @@ impl AcpService {
     }
 
     /// Removes one event subscription owned by the caller's active ACP agent session.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, %subscription_id)
+    )]
     pub async fn unsubscribe_events(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -460,6 +525,10 @@ impl AcpService {
     }
 
     /// Starts an ACP session (creating the remote session if needed) and sends its initial prompt.
+    #[tracing::instrument(
+        skip_all,
+        fields(%tenant_id, %session_id, %triggered_by)
+    )]
     pub async fn execute_start_session(
         &self,
         tenant_id: TenantId,
@@ -538,6 +607,7 @@ impl AcpService {
     }
 
     /// Marks an ACP session as failed and removes its event subscriptions.
+    #[tracing::instrument(skip_all, fields(%tenant_id, %session_id))]
     pub async fn mark_session_failed(&self, tenant_id: TenantId, session_id: AcpSessionId) {
         if let Err(mark_error) = self
             .sessions
@@ -565,6 +635,10 @@ impl AcpService {
     }
 
     /// Delivers a prompt to an existing ready ACP session.
+    #[tracing::instrument(
+        skip_all,
+        fields(%tenant_id, %session_id, %triggered_by)
+    )]
     pub async fn execute_prompt(
         &self,
         tenant_id: TenantId,
@@ -610,6 +684,11 @@ impl AcpService {
     }
 
     /// Evaluates matching subscriptions for a committed plugin event and returns `(session_id, prompt)` pairs.
+    #[tracing::instrument(
+        skip_all,
+        level = "debug",
+        fields(%tenant_id, %instance_id, %event_name)
+    )]
     pub async fn matching_event_prompts(
         &self,
         tenant_id: TenantId,

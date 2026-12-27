@@ -179,6 +179,7 @@ impl PasskeyService {
     }
 
     /// Returns whether the tenant has at least one registered passkey credential.
+    #[tracing::instrument(skip_all, level = "debug", fields(%tenant_id))]
     pub async fn has_any_passkeys(&self, tenant_id: TenantId) -> Result<bool, PasskeyServiceError> {
         let passkeys = self
             .passkey_repository
@@ -189,6 +190,10 @@ impl PasskeyService {
     }
 
     /// Issues a one-time passkey setup link for a specific tenant and user.
+    #[tracing::instrument(
+        skip_all,
+        fields(%tenant_id, tenant = %tenant_slug, user_id = %user.id)
+    )]
     pub async fn issue_setup_link(
         &self,
         tenant_id: TenantId,
@@ -233,6 +238,7 @@ impl PasskeyService {
     }
 
     /// Issues a one-time passkey setup link for the named tenant (or `default` / sole passkey tenant).
+    #[tracing::instrument(skip_all)]
     pub async fn create_setup_link_for_tenant(
         &self,
         tenant_slug: Option<&TenantSlug>,
@@ -258,6 +264,7 @@ impl PasskeyService {
     }
 
     /// Reads display details for a valid, unconsumed setup token without consuming it.
+    #[tracing::instrument(skip_all, level = "debug")]
     pub async fn inspect_setup_token(
         &self,
         raw_token: &str,
@@ -272,6 +279,7 @@ impl PasskeyService {
     }
 
     /// Starts a WebAuthn passkey registration ceremony authorized by `raw_token`.
+    #[tracing::instrument(skip_all)]
     pub async fn start_registration(
         &self,
         raw_token: &str,
@@ -322,6 +330,7 @@ impl PasskeyService {
     }
 
     /// Starts a passkey sign-in transaction and stores its short-lived browser-bound ticket.
+    #[tracing::instrument(skip_all, fields(%tenant_id, tenant = %tenant_slug))]
     pub async fn start_login(
         &self,
         tenant_id: TenantId,
@@ -369,6 +378,7 @@ impl PasskeyService {
     }
 
     /// Verifies a WebAuthn registration response, saves the passkey, consumes the setup token, and starts a session.
+    #[tracing::instrument(skip_all)]
     pub async fn finish_registration(
         &self,
         challenge_id: &str,
@@ -430,6 +440,12 @@ impl PasskeyService {
 
         tx.commit().await?;
 
+        tracing::info!(
+            tenant_id = %pending.tenant_id,
+            user_id = %user.id,
+            "registered passkey"
+        );
+
         let (token, expires_at) = self
             .session_issuer
             .issue(pending.tenant_id, user.id, PASSKEY_ISSUER.to_owned(), now)
@@ -446,6 +462,7 @@ impl PasskeyService {
     }
 
     /// Inspects an in-flight passkey login ticket and reports whether passkeys are registered.
+    #[tracing::instrument(skip_all, level = "debug")]
     pub async fn inspect_login(
         &self,
         state: &str,
@@ -461,6 +478,7 @@ impl PasskeyService {
     }
 
     /// Starts a WebAuthn authentication ceremony for an in-flight passkey login ticket.
+    #[tracing::instrument(skip_all)]
     pub async fn start_authentication(
         &self,
         state: &str,
@@ -504,6 +522,7 @@ impl PasskeyService {
     }
 
     /// Verifies a WebAuthn assertion and completes either web session login or an OAuth transaction.
+    #[tracing::instrument(skip_all)]
     pub async fn finish_authentication(
         &self,
         state: &str,
@@ -579,6 +598,13 @@ impl PasskeyService {
             .await?;
 
         if let Some(oauth_transaction_id) = ticket.oauth_transaction_id {
+            tracing::info!(
+                tenant_id = %ticket.tenant_id,
+                user_id = %user.id,
+                %oauth_transaction_id,
+                "completed passkey login for OAuth transaction"
+            );
+
             return Ok(CallbackOutcome::OAuthLogin(OAuthLoginResult {
                 tenant_id: ticket.tenant_id,
                 tenant_slug: ticket.tenant_slug.to_string(),
@@ -592,6 +618,12 @@ impl PasskeyService {
             .session_issuer
             .issue(ticket.tenant_id, user.id, PASSKEY_ISSUER.to_owned(), now)
             .await?;
+
+        tracing::info!(
+            tenant_id = %ticket.tenant_id,
+            user_id = %user.id,
+            "completed passkey login"
+        );
 
         Ok(CallbackOutcome::WebSession(LoginSession {
             tenant_slug: ticket.tenant_slug.to_string(),

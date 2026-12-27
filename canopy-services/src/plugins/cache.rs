@@ -8,6 +8,7 @@ use canopy_protocol::{PluginDigest, PluginFilePath};
 use futures::TryStreamExt;
 use tokio::{io::AsyncRead, sync::watch};
 use tokio_util::io::StreamReader;
+use tracing::Instrument;
 
 use crate::object_storage::{ObjectKey, ObjectStorage};
 
@@ -98,13 +99,32 @@ where
         };
 
         if let Some(mut completion) = completion {
-            tokio::spawn(async move {
-                let result = completion.state.fill(&completion.digest).await;
+            let fill_span = tracing::info_span!(
+                parent: None,
+                "plugin_cache_fill",
+                digest = %completion.digest,
+            );
 
-                completion.result = Some(result.map_err(Arc::new));
+            fill_span.follows_from(tracing::Span::current());
 
-                drop(completion);
-            });
+            tokio::spawn(
+                async move {
+                    let started = std::time::Instant::now();
+                    let result = completion.state.fill(&completion.digest).await;
+
+                    if result.is_ok() {
+                        tracing::debug!(
+                            duration_ms = started.elapsed().as_millis() as u64,
+                            "plugin cache populated"
+                        );
+                    }
+
+                    completion.result = Some(result.map_err(Arc::new));
+
+                    drop(completion);
+                }
+                .instrument(fill_span),
+            );
         }
 
         loop {
@@ -192,6 +212,7 @@ impl<Store> PluginDataCache for ReadThroughPluginDataCache<Store>
 where
     Store: PluginCacheStorage + 'static,
 {
+    #[tracing::instrument(skip_all, level = "debug", fields(%digest, %path))]
     async fn open(
         &self,
         digest: &PluginDigest,

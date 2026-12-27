@@ -41,6 +41,7 @@ impl AuthenticationService {
     /// the browser-binding cookie, and returns the URL or a redirect with Cache-Control: no-store.
     /// Tenant OIDC settings must be managed by trusted administrators, since discovery
     /// contacts their configured issuer and its advertised JWKS endpoint.
+    #[tracing::instrument(skip_all, fields(tenant = %tenant_slug))]
     pub async fn login_tenant(
         &self,
         tenant_slug: &str,
@@ -48,6 +49,7 @@ impl AuthenticationService {
         self.login_tenant_with_return_path(tenant_slug, None).await
     }
 
+    #[tracing::instrument(skip_all, fields(tenant = %tenant_slug))]
     pub async fn login_tenant_with_return_path(
         &self,
         tenant_slug: &str,
@@ -60,6 +62,7 @@ impl AuthenticationService {
     }
 
     /// Starts an upstream OIDC login bound to a pending OAuth authorization transaction.
+    #[tracing::instrument(skip_all, fields(tenant = %tenant_slug, %oauth_transaction_id))]
     pub async fn login_tenant_for_oauth(
         &self,
         tenant_slug: &str,

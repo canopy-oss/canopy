@@ -211,6 +211,7 @@ impl ServerBootstrapService {
     }
 
     /// Runs idempotent startup bootstrap steps and returns any newly issued passkey setup links.
+    #[tracing::instrument(skip_all, fields(issue_setup_links = request.issue_setup_links))]
     pub async fn bootstrap(
         &self,
         request: ServerBootstrapRequest,

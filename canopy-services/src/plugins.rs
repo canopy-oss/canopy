@@ -230,6 +230,11 @@ impl PluginDataService {
     }
 
     /// Authorizes `principal` for tenant plugin management operations.
+    #[tracing::instrument(
+        skip_all,
+        level = "debug",
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn authorize_manage(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -254,10 +259,13 @@ impl PluginDataService {
         let file = staged.open_std()?;
         let digest = staged.digest().clone();
 
-        let package =
-            tokio::task::spawn_blocking(move || NpmPluginPackage::inspect_reader(file, digest))
-                .await
-                .map_err(|error| PluginDataServiceError::Internal(error.into()))??;
+        let span = tracing::Span::current();
+
+        let package = tokio::task::spawn_blocking(move || {
+            span.in_scope(|| NpmPluginPackage::inspect_reader(file, digest))
+        })
+        .await
+        .map_err(|error| PluginDataServiceError::Internal(error.into()))??;
 
         let (manifest_description, config_schema) =
             if let Some(server_module) = &package.server_module {
@@ -305,6 +313,10 @@ impl PluginDataService {
 
     /// Streams and validates an uploaded npm `.tgz` package, streams the raw tarball into object
     /// storage, inspects its optional QuickJS server manifest, and registers it for the caller's tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn install<R>(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -361,10 +373,19 @@ impl PluginDataService {
 
         tx.commit().await?;
 
+        tracing::info!(
+            tenant_id = %principal.tenant_id,
+            plugin = %installed.name,
+            version = %installed.version,
+            digest = %installed.digest,
+            "installed plugin"
+        );
+
         Ok(installed)
     }
 
     /// Synchronizes server-wide default plugins from bundled `.tgz` archive paths (later entries override earlier ones).
+    #[tracing::instrument(skip_all, fields(archive_count = archive_paths.len()))]
     pub async fn sync_default_plugins(
         &self,
         archive_paths: Vec<PathBuf>,
@@ -474,6 +495,10 @@ impl PluginDataService {
     }
 
     /// Lists all plugins installed in the caller's tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn list(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -495,6 +520,11 @@ impl PluginDataService {
     }
 
     /// Opens a static frontend asset file for an installed plugin in the caller's tenant.
+    #[tracing::instrument(
+        skip_all,
+        level = "debug",
+        fields(tenant_id = %principal.tenant_id, plugin = %name, path = %path)
+    )]
     pub async fn file(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -540,6 +570,10 @@ impl PluginDataService {
 
     /// Removes a plugin from the caller's tenant when no active instances reference it,
     /// deleting any tenant override and disabling the server default if present.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, plugin = %name)
+    )]
     pub async fn remove(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -574,10 +608,21 @@ impl PluginDataService {
 
         tx.commit().await?;
 
+        tracing::info!(
+            tenant_id = %principal.tenant_id,
+            plugin = %existing.name,
+            version = %existing.version,
+            "removed plugin"
+        );
+
         Ok(existing)
     }
 
     /// Re-enables a server-wide default plugin for the caller's tenant, removing any tenant override.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, plugin = %name)
+    )]
     pub async fn enable_default(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -608,6 +653,10 @@ impl PluginDataService {
     }
 
     /// Instantiates an installed plugin as the caller's tenant root plugin.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, plugin = %name)
+    )]
     pub async fn set_root_plugin(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -644,6 +693,14 @@ impl PluginDataService {
         }
 
         tx.commit().await?;
+
+        tracing::info!(
+            tenant_id = %principal.tenant_id,
+            plugin = %installed.name,
+            version = %installed.version,
+            instance_id = %instance.id,
+            "updated tenant root plugin"
+        );
 
         Ok(PluginDescription {
             instance_id: instance.id,

@@ -15,6 +15,7 @@ use canopy_services::{
     authn::AuthenticationContext,
     live::{LiveObjectService, LiveObjectServiceError},
 };
+use tracing::Instrument;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{
@@ -107,14 +108,38 @@ async fn live_socket(
         .max(service.config().max_presence_bytes)
         .saturating_add(LIVE_FRAME_HEADROOM_BYTES);
 
+    let request_span = tracing::Span::current();
+
     Ok(ws
         .max_frame_size(max_frame_bytes)
         .max_message_size(max_frame_bytes)
-        .on_upgrade(move |socket| async move {
-            let transport =
-                LiveWebSocketTransport::new(socket, LiveWebSocketTransportConfig::default());
+        .on_upgrade(move |socket| {
+            let ws_span = tracing::info_span!(
+                parent: None,
+                "ws_live",
+                tenant_id = %principal.tenant_id,
+                user_id = %principal.user_id,
+                %object_id,
+            );
 
-            service.serve(&principal, object_id, transport).await;
+            ws_span.follows_from(&request_span);
+
+            async move {
+                let started = std::time::Instant::now();
+
+                tracing::debug!("live websocket connected");
+
+                let transport =
+                    LiveWebSocketTransport::new(socket, LiveWebSocketTransportConfig::default());
+
+                service.serve(&principal, object_id, transport).await;
+
+                tracing::debug!(
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "live websocket disconnected"
+                );
+            }
+            .instrument(ws_span)
         }))
 }
 
