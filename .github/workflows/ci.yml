@@ -373,6 +373,14 @@ jobs:
             libssl-dev \
             pkg-config
 
+      - name: Install macOS LLVM toolchain for wasm32 cross-compilation
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm
+          llvm_prefix="$(brew --prefix llvm)"
+          echo "CC_wasm32_unknown_unknown=${llvm_prefix}/bin/clang" >> "${GITHUB_ENV}"
+          echo "AR_wasm32_unknown_unknown=${llvm_prefix}/bin/llvm-ar" >> "${GITHUB_ENV}"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -494,7 +502,7 @@ jobs:
           echo "enabled=true" >> "${GITHUB_OUTPUT}"
 
       - name: Package server and CLI release tarballs
-        run: just package-release version="${GITHUB_REF_NAME#v}"
+        run: just package-release "${GITHUB_REF_NAME#v}"
 
       - name: Smoke-test packaged CLI and server tarballs
         run: |
@@ -528,7 +536,7 @@ jobs:
       - name: Package macOS Canopy.app and DMG
         if: runner.os == 'macOS' && steps.apple_signing.outputs.enabled == 'true'
         run: |
-          just package-macos-app version="${GITHUB_REF_NAME#v}"
+          just package-macos-app "${GITHUB_REF_NAME#v}"
           spctl --assess --type execute --verbose=2 dist/release/Canopy.app
 
       - name: Clean up macOS signing keychain
@@ -773,6 +781,8 @@ jobs:
       - name: Generate release tags and OCI annotations
         id: meta
         uses: docker/metadata-action@v5
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index
         with:
           images: ghcr.io/canopy-oss/canopy-server
           flavor: |
@@ -780,7 +790,6 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-          annotations-levels: index,manifest
 
       - name: Create and push multi-arch manifest list
         env:
