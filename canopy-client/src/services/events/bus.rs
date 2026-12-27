@@ -29,6 +29,10 @@ pub(crate) struct EventBusState {
 }
 
 impl EventBusState {
+    pub(crate) fn is_connected(&self) -> bool {
+        self.inner.lock().outbound_messages.is_some()
+    }
+
     pub(crate) fn subscribe(
         &self,
         instance_id: PluginInstanceId,

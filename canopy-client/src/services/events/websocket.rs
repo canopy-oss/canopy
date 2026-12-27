@@ -43,6 +43,8 @@ impl WebSocketEventConnector {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    use std::future::Future;
+
     use tokio::net::TcpStream;
     use tokio_tungstenite::{
         MaybeTlsStream, WebSocketStream,
@@ -54,6 +56,42 @@ mod native {
     };
 
     use super::*;
+    use crate::services::auth::AccessToken;
+
+    enum HandshakeError {
+        Unauthorized(anyhow::Error),
+        Transport(anyhow::Error),
+    }
+
+    async fn connect_with_bearer_invalidation<S, F, Fut>(
+        tokens: Option<&dyn TokenProvider>,
+        mut connect: F,
+    ) -> Result<S, EventStreamError>
+    where
+        F: FnMut(Option<AccessToken>) -> Fut,
+        Fut: Future<Output = Result<S, HandshakeError>>,
+    {
+        let used_token = match tokens {
+            Some(tokens) => Some(
+                tokens
+                    .access_token()
+                    .await
+                    .map_err(|err| EventStreamError::Transport(err.into()))?,
+            ),
+            None => None,
+        };
+
+        connect(used_token.clone()).await.map_err(|err| match err {
+            HandshakeError::Unauthorized(err) => {
+                if let (Some(tokens), Some(token)) = (tokens, &used_token) {
+                    tokens.invalidate(token);
+                }
+
+                EventStreamError::Transport(err)
+            }
+            HandshakeError::Transport(err) => EventStreamError::Transport(err),
+        })
+    }
 
     struct WsEventStream {
         socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
@@ -134,30 +172,104 @@ mod native {
     #[async_trait]
     impl EventConnector for WebSocketEventConnector {
         async fn connect(&self) -> Result<BoxEventStream, EventStreamError> {
-            let mut request = self
-                .url
-                .as_str()
-                .into_client_request()
-                .map_err(|err| EventStreamError::Transport(err.into()))?;
+            let url = self.url.clone();
 
-            if let Some(tokens) = &self.tokens {
-                let token = tokens
-                    .access_token()
-                    .await
-                    .map_err(|err| EventStreamError::Transport(err.into()))?;
+            let socket = connect_with_bearer_invalidation(self.tokens.as_deref(), |token| {
+                let url = url.clone();
 
-                let mut auth = HeaderValue::from_str(&token.bearer_header_value())
-                    .map_err(|err| EventStreamError::Transport(err.into()))?;
+                async move {
+                    let mut request = url
+                        .as_str()
+                        .into_client_request()
+                        .map_err(|err| HandshakeError::Transport(err.into()))?;
 
-                auth.set_sensitive(true);
-                request.headers_mut().insert(AUTHORIZATION, auth);
-            }
+                    if let Some(token) = token {
+                        let mut auth = HeaderValue::from_str(&token.bearer_header_value())
+                            .map_err(|err| HandshakeError::Transport(err.into()))?;
 
-            let (socket, _) = tokio_tungstenite::connect_async(request)
-                .await
-                .map_err(|err| EventStreamError::Transport(err.into()))?;
+                        auth.set_sensitive(true);
+                        request.headers_mut().insert(AUTHORIZATION, auth);
+                    }
+
+                    let (socket, _) = tokio_tungstenite::connect_async(request).await.map_err(
+                        |err| match err {
+                            tokio_tungstenite::tungstenite::Error::Http(resp)
+                                if resp.status() == reqwest::StatusCode::UNAUTHORIZED =>
+                            {
+                                HandshakeError::Unauthorized(
+                                    tokio_tungstenite::tungstenite::Error::Http(resp).into(),
+                                )
+                            }
+                            other => HandshakeError::Transport(other.into()),
+                        },
+                    )?;
+
+                    Ok(socket)
+                }
+            })
+            .await?;
 
             Ok(Box::pin(WsEventStream { socket }))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::services::auth::MockTokenProvider;
+
+        #[tokio::test]
+        async fn invalidates_token_when_handshake_returns_unauthorized() {
+            let stale: AccessToken = "stale-event-token".parse().unwrap();
+            let mut tokens = MockTokenProvider::new();
+
+            tokens.expect_access_token().times(1).returning({
+                let stale = stale.clone();
+                move || Ok(stale.clone())
+            });
+
+            tokens
+                .expect_invalidate()
+                .times(1)
+                .withf({
+                    let stale = stale.clone();
+                    move |rejected| rejected == &stale
+                })
+                .return_const(());
+
+            let result = connect_with_bearer_invalidation(Some(&tokens), |token| {
+                let stale = stale.clone();
+
+                async move {
+                    assert_eq!(token, Some(stale));
+                    Err::<(), _>(HandshakeError::Unauthorized(anyhow::anyhow!("401")))
+                }
+            })
+            .await;
+
+            assert!(result.is_err());
+        }
+
+        #[tokio::test]
+        async fn does_not_invalidate_token_on_non_auth_transport_error() {
+            let token: AccessToken = "valid-event-token".parse().unwrap();
+            let mut tokens = MockTokenProvider::new();
+
+            tokens.expect_access_token().times(1).returning({
+                let token = token.clone();
+                move || Ok(token.clone())
+            });
+
+            tokens.expect_invalidate().times(0);
+
+            let result = connect_with_bearer_invalidation(Some(&tokens), |_| async {
+                Err::<(), _>(HandshakeError::Transport(anyhow::anyhow!(
+                    "connection reset"
+                )))
+            })
+            .await;
+
+            assert!(result.is_err());
         }
     }
 }

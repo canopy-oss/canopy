@@ -48,6 +48,15 @@ impl PluginHostBridge {
         }
     }
 
+    /// Returns the current host event bus link state.
+    pub fn link_state(&self) -> HostLinkState {
+        if self.event_bus_state.is_connected() {
+            HostLinkState::Connected
+        } else {
+            HostLinkState::Disconnected
+        }
+    }
+
     /// Subscribes `instance_id` to live host bus events, starting the reconnect loop if needed.
     pub fn subscribe_handle(self: &Arc<Self>, instance_id: PluginInstanceId) -> EventSubscription {
         let (tx, rx) = mpsc::unbounded();
@@ -251,6 +260,8 @@ mod tests {
         let instance_id = PluginInstanceId::from(uuid::Uuid::new_v4());
         let mut sub = bridge.subscribe_handle(instance_id);
 
+        assert_eq!(bridge.link_state(), HostLinkState::Disconnected);
+
         let (mut server_tx, server_rx) = mpsc::unbounded();
         let (client_tx, mut client_rx) = mpsc::unbounded();
 
@@ -268,6 +279,8 @@ mod tests {
             client_rx.next().await,
             Some(ClientMessage::Subscribe { instance_id }),
         );
+
+        assert_eq!(bridge.link_state(), HostLinkState::Connected);
 
         server_tx
             .send(Ok(ServerMessage::Subscribed { instance_id }))
@@ -297,6 +310,8 @@ mod tests {
         drop(server_tx);
 
         bridge_task.await.unwrap().unwrap();
+
+        assert_eq!(bridge.link_state(), HostLinkState::Disconnected);
 
         assert_eq!(
             sub.next().await,

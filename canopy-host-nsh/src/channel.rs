@@ -92,8 +92,12 @@ pub fn configure_host_channel(
     runtime: tokio::runtime::Handle,
     registrar: Arc<dyn SurfaceRegistrar>,
 ) -> PluginEventHandle {
-    let initial_params =
-        plugin_host_params(theme, HostLinkStateWire::Disconnected, current_user, tenant);
+    let initial_link_state = match client.link_state() {
+        canopy_client::HostLinkState::Connected => HostLinkStateWire::Connected,
+        canopy_client::HostLinkState::Disconnected => HostLinkStateWire::Disconnected,
+    };
+
+    let initial_params = plugin_host_params(theme, initial_link_state, current_user, tenant);
 
     channel.set_params(initial_params.clone());
 
@@ -460,5 +464,220 @@ pub fn configure_host_channel(
         task,
         client,
         live_handles,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        pin::Pin,
+        sync::{Arc, Mutex as StdMutex},
+        task::{Context, Poll},
+    };
+
+    use canopy_client::{
+        CanopyClient, HostBusEvent, HostLinkState,
+        api::MockCanopyApi,
+        services::{
+            events::{BoxEventStream, EventStreamError, MockEventConnector},
+            live::MockLiveConnector,
+            plugin_files::MockPluginFileClient,
+            users::MockUserProfileCache,
+        },
+    };
+    use canopy_plugin::user::{UserKindWire, UserProfileWire, UserRoleWire, UserStatusWire};
+    use canopy_protocol::{
+        PluginInstanceId, PluginName,
+        events::{ClientMessage, ServerMessage},
+    };
+    use futures::{Sink, SinkExt, Stream, StreamExt, channel::mpsc};
+    use nsh_engine::HostChannel;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::*;
+
+    struct TestRegistrar;
+
+    impl SurfaceRegistrar for TestRegistrar {
+        fn mount_surface(
+            &self,
+            _meta: MountedPluginMeta,
+        ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>> {
+            Box::pin(async { Err("unsupported".to_owned()) })
+        }
+
+        fn unmount_surface(&self, _surface_id: String) {}
+    }
+
+    struct ChannelEventBus {
+        inbound: mpsc::UnboundedReceiver<Result<ServerMessage, EventStreamError>>,
+        outbound: mpsc::UnboundedSender<ClientMessage>,
+    }
+
+    impl Stream for ChannelEventBus {
+        type Item = Result<ServerMessage, EventStreamError>;
+
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Pin::new(&mut self.inbound).poll_next(cx)
+        }
+    }
+
+    impl Sink<ClientMessage> for ChannelEventBus {
+        type Error = EventStreamError;
+
+        fn poll_ready(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, item: ClientMessage) -> Result<(), Self::Error> {
+            self.outbound
+                .unbounded_send(item)
+                .map_err(|err| EventStreamError::Transport(err.into()))
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            self.outbound.close_channel();
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn test_user() -> UserProfileWire {
+        UserProfileWire {
+            id: Uuid::new_v4().to_string(),
+            kind: UserKindWire::Human,
+            role: UserRoleWire::Member,
+            status: UserStatusWire::Active,
+            display_name: "Alice".to_owned(),
+            email: Some("alice@example.com".to_owned()),
+            description: None,
+        }
+    }
+
+    fn test_meta(instance_id: PluginInstanceId) -> MountedPluginMeta {
+        MountedPluginMeta {
+            instance_id,
+            name: PluginName::new("@canopy/plugin-document").unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn configure_host_channel_seeds_disconnected_link_state_when_bus_offline() {
+        let mut events = MockEventConnector::new();
+
+        events
+            .expect_connect()
+            .returning(|| Err(EventStreamError::Transport(anyhow::anyhow!("offline"))));
+
+        let client = CanopyClient::new(
+            Arc::new(MockCanopyApi::new()),
+            Arc::new(MockPluginFileClient::new()),
+            None,
+            Arc::new(events),
+            Arc::new(MockLiveConnector::new()),
+            Arc::new(MockUserProfileCache::new()),
+        );
+
+        let channel = HostChannel::new();
+        let meta = test_meta(PluginInstanceId::from(Uuid::new_v4()));
+
+        let _handle = configure_host_channel(
+            &channel,
+            &meta,
+            ThemeSettings::default(),
+            &test_user(),
+            None,
+            client,
+            tokio::runtime::Handle::current(),
+            Arc::new(TestRegistrar),
+        );
+
+        assert_eq!(
+            channel.params().get("linkState"),
+            Some(&json!("disconnected"))
+        );
+    }
+
+    #[tokio::test]
+    async fn configure_host_channel_seeds_connected_link_state_when_bus_already_connected() {
+        let (mut server_tx, server_rx) = mpsc::unbounded();
+        let (client_tx, mut client_rx) = mpsc::unbounded();
+
+        let bus: StdMutex<Option<BoxEventStream>> =
+            StdMutex::new(Some(Box::pin(ChannelEventBus {
+                inbound: server_rx,
+                outbound: client_tx,
+            })));
+
+        let mut events = MockEventConnector::new();
+
+        events.expect_connect().once().returning(move || {
+            bus.lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| EventStreamError::Transport(anyhow::anyhow!("closed")))
+        });
+
+        let client = CanopyClient::new(
+            Arc::new(MockCanopyApi::new()),
+            Arc::new(MockPluginFileClient::new()),
+            None,
+            Arc::new(events),
+            Arc::new(MockLiveConnector::new()),
+            Arc::new(MockUserProfileCache::new()),
+        );
+
+        let parent_id = PluginInstanceId::from(Uuid::new_v4());
+        let mut parent_sub = client.subscribe(parent_id);
+
+        assert_eq!(
+            client_rx.next().await,
+            Some(ClientMessage::Subscribe {
+                instance_id: parent_id,
+            }),
+        );
+
+        server_tx
+            .send(Ok(ServerMessage::Subscribed {
+                instance_id: parent_id,
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            parent_sub.next().await,
+            Some(HostBusEvent::HostLinkStateChange {
+                state: HostLinkState::Connected,
+            }),
+        );
+
+        let channel = HostChannel::new();
+        let child_meta = test_meta(PluginInstanceId::from(Uuid::new_v4()));
+
+        let _child_handle = configure_host_channel(
+            &channel,
+            &child_meta,
+            ThemeSettings::default(),
+            &test_user(),
+            None,
+            client,
+            tokio::runtime::Handle::current(),
+            Arc::new(TestRegistrar),
+        );
+
+        assert_eq!(channel.params().get("linkState"), Some(&json!("connected")));
     }
 }

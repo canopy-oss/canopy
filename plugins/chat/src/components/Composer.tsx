@@ -147,9 +147,10 @@ export function Composer(props: ComposerProps) {
   const mentionMatches = () =>
     (suggestions() ?? []).filter((user) => !props.currentUserId || user.id !== props.currentUserId);
   const hasText = () => text().trim().length > 0;
+  const isTerminal = platform.idiom === "terminal";
 
   return (
-    <View class="px-4 pb-4 pt-1 gap-2">
+    <View class="px-4 pb-4 pt-1 gap-2 terminal:px-2 terminal:pb-0 terminal:pt-0 terminal:gap-0">
       {activeMention() !== null && (
         <View class="rounded-xl border border-border bg-popover p-1.5 gap-0.5 shadow-lg">
           <View class="flex-row items-center justify-between px-2.5 py-1.5">
@@ -214,7 +215,7 @@ export function Composer(props: ComposerProps) {
         </View>
       )}
 
-      <View class="flex-row items-center gap-2 rounded-xl border border-border bg-muted/75 pl-2.5 pr-3 py-2 min-h-12">
+      <View class="flex-row items-center gap-2 rounded-xl border border-border bg-muted/75 pl-2.5 pr-3 py-2 min-h-12 terminal:px-1 terminal:py-0 terminal:min-h-0 terminal:gap-1">
         {props.allowedPlugins.length > 0 && (
           <Popover
             open={insertMenuOpen()}
@@ -226,13 +227,17 @@ export function Composer(props: ComposerProps) {
               <Button
                 variant="ghost"
                 size="sm"
-                iconOnly
+                iconOnly={!isTerminal}
                 disabled={props.disabled || sending()}
                 tooltip="Insert into message"
                 accessibilityLabel="Insert into message"
-                class="size-8 rounded-lg text-muted-foreground hover:text-foreground"
+                class="size-8 rounded-lg text-muted-foreground hover:text-foreground terminal:size-auto terminal:px-0"
               >
-                <ChatIcon name="plus" size={18} class="tint-foreground/80" />
+                {isTerminal ? (
+                  <Text class="text-xs text-muted-foreground">+</Text>
+                ) : (
+                  <ChatIcon name="plus" size={18} class="tint-foreground/80" />
+                )}
               </Button>
             }
           >
@@ -287,13 +292,17 @@ export function Composer(props: ComposerProps) {
               <Button
                 variant="ghost"
                 size="sm"
-                iconOnly
+                iconOnly={!isTerminal}
                 disabled={props.disabled || sending()}
                 tooltip="Add emoji"
                 accessibilityLabel="Add emoji"
-                class="size-8 text-muted-foreground hover:text-foreground"
+                class="size-8 text-muted-foreground hover:text-foreground terminal:size-auto terminal:px-0"
               >
-                <ChatIcon name="smile" size={20} class="tint-foreground/80" />
+                {isTerminal ? (
+                  <Text class="text-xs text-muted-foreground">:)</Text>
+                ) : (
+                  <ChatIcon name="smile" size={20} class="tint-foreground/80" />
+                )}
               </Button>
             }
           >
