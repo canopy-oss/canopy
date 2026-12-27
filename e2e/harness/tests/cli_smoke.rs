@@ -727,12 +727,20 @@ while proc.poll() is None and time.monotonic() < exit_deadline:
     if r:
         try:
             chunk = os.read(master, 4096)
-            if chunk:
-                buf.extend(chunk)
+            if not chunk:
+                break
+            buf.extend(chunk)
         except OSError:
             break
 
 rc = proc.poll()
+if rc is None:
+    remaining = exit_deadline - time.monotonic()
+    if remaining > 0:
+        try:
+            rc = proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            pass
 if rc is None:
     proc.kill()
     proc.wait()
