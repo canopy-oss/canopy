@@ -104,7 +104,7 @@ pub(crate) fn credential_store(data_dir: &Path) -> Arc<dyn CredentialStore> {
         return Arc::new(FileCredentialStore::new(Some(data_dir.to_path_buf())));
     }
 
-    Arc::new(KeyringCredentialStore::for_service("dev.canopy.app"))
+    Arc::new(KeyringCredentialStore::for_service(crate::APP_ID))
 }
 
 pub(crate) fn oauth_client() -> Result<Arc<dyn OAuthClient>, OAuthError> {
@@ -119,7 +119,7 @@ pub fn run(controller: Arc<HostController>) -> anyhow::Result<()> {
     set_ui_sets(vec![nsh_base::registry(), nsh_longbridge::registry()]);
 
     let options = AppOptions {
-        app_id: "dev.canopy.app".to_owned(),
+        app_id: crate::APP_ID.to_owned(),
         title: "Canopy".to_owned(),
         size: (1280, 820),
         appearance: controller.appearance(),

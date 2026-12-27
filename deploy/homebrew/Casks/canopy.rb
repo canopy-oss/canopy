@@ -12,8 +12,8 @@ cask "canopy" do
   app "Canopy.app"
 
   zap trash: [
-    "~/Library/Application Support/canopy",
-    "~/Library/Caches/dev.canopy.app",
-    "~/Library/Preferences/dev.canopy.app.plist",
+    "~/Library/Application Support/io.github.canopy-oss.app",
+    "~/Library/Caches/io.github.canopy-oss.app",
+    "~/Library/Preferences/io.github.canopy-oss.app.plist",
   ]
 end

@@ -25,10 +25,13 @@ use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
 
+/// Reverse-DNS application identifier and OS keyring service name.
+pub const APP_ID: &str = "io.github.canopy-oss.app";
+
 fn default_app_data_dir() -> PathBuf {
     std::env::var_os("CANOPY_APP_DATA_DIR")
         .map(PathBuf::from)
-        .or_else(|| dirs::data_local_dir().map(|path| path.join("dev.canopy.app")))
+        .or_else(|| dirs::data_local_dir().map(|path| path.join(APP_ID)))
         .unwrap_or_else(|| PathBuf::from(".canopy-app"))
 }
 
