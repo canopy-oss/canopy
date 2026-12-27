@@ -86,6 +86,7 @@ function App() {
   const detailNav = createNavStack(["detail"]);
   const compact = () => horizontalSizeClass() === "compact";
   const isIos = platform.os === "ios";
+  const isTerminal = platform.idiom === "terminal";
   let hidRail = false;
 
   const allowed = resource(
@@ -316,9 +317,9 @@ function App() {
     const isSelected = activeId() === entry.plugin.instance_id;
 
     return (
-      <View class="py-0.5">
+      <View class="py-0.5 terminal:py-0">
         <View
-          class={`group h-9 flex-row items-center gap-2 px-3.5 rounded-full border transition-colors duration-150 ${
+          class={`group h-9 flex-row items-center gap-2 px-3.5 rounded-full border transition-colors duration-150 terminal:h-auto terminal:px-2 terminal:py-0 terminal:gap-1 terminal:rounded-none terminal:border-0 ${
             isSelected
               ? "bg-accent/85 border-border/90 text-foreground shadow-xs"
               : "border-transparent hover:bg-accent/45 text-muted-foreground hover:text-foreground"
@@ -329,7 +330,7 @@ function App() {
             accessibilityLabel={entry.name}
             accessibilityState={{ selected: isSelected }}
             onPress={() => openEntry(entry)}
-            class="flex-1 min-w-0 h-full flex-row items-center"
+            class="flex-1 min-w-0 h-full flex-row items-center terminal:h-auto"
           >
             <Text
               class={`flex-1 min-w-0 truncate text-sm ${
@@ -338,21 +339,23 @@ function App() {
                   : "text-muted-foreground group-hover:text-foreground"
               }`}
             >
-              {entry.name}
+              {isTerminal ? `${isSelected ? "▸ " : "  "}${entry.name}` : entry.name}
             </Text>
           </View>
 
-          {!entry.pinned && (
+          {!entry.pinned && (!isTerminal || isSelected) && (
             <Button
               variant="ghost"
               size="xs"
-              icon="x"
-              iconOnly
+              icon={isTerminal ? undefined : "x"}
+              iconOnly={!isTerminal}
               disabled={busy() || isDisconnected()}
               onPress={() => pendingDelete.set({ kind: "space", entry })}
               accessibilityLabel={`Delete ${entry.name}`}
-              class="size-5 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground"
-            />
+              class="size-5 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground terminal:size-auto terminal:px-0 terminal:opacity-100"
+            >
+              {isTerminal ? <Text class="text-xs text-muted-foreground">×</Text> : undefined}
+            </Button>
           )}
         </View>
       </View>
@@ -364,7 +367,11 @@ function App() {
       <SplitView
         class="flex-1 bg-background"
         columnVisibility={visibility()}
-        sidebarWidth={{ min: 220, ideal: 268, max: 360 }}
+        sidebarWidth={
+          isTerminal
+            ? { min: 144, ideal: 192, max: 256 }
+            : { min: 220, ideal: 268, max: 360 }
+        }
         onColumnVisibilityChange={({ columnVisibility }) => visibility.set(columnVisibility)}
         sidebar={
           <NavStack state={sidebarNav}>
@@ -373,9 +380,9 @@ function App() {
                 title={tenant()?.name ?? "Canopy"}
                 headerClass="bg-background text-foreground tint-primary"
               >
-                <View class="flex-1 bg-background border-r border-border">
-                  <View class="h-12 flex-row items-center justify-between px-4 border-b border-border/60">
-                    <View class="flex-row items-center gap-2 min-w-0">
+                <View class="flex-1 bg-background border-r border-border terminal:border-r-0">
+                  <View class="h-12 flex-row items-center justify-between px-4 border-b border-border/60 terminal:h-auto terminal:px-2 terminal:py-0 terminal:gap-1">
+                    <View class="flex-row items-center gap-2 min-w-0 flex-1">
                       <Text class="text-base font-semibold text-foreground tracking-tight truncate">
                         {tenant()?.name ?? "Canopy"}
                       </Text>
@@ -384,34 +391,40 @@ function App() {
                       )}
                     </View>
 
-                    <View class="flex-row items-center gap-0.5">
+                    <View class="flex-row items-center gap-0.5 shrink-0 terminal:gap-1">
                       <Button
                         variant="ghost"
                         size="sm"
-                        icon="folder"
-                        iconOnly
+                        icon={isTerminal ? undefined : "folder"}
+                        iconOnly={!isTerminal}
                         disabled={busy() || isDisconnected()}
                         onPress={openCreateFolderDialog}
                         tooltip="New folder"
                         accessibilityLabel="Create folder"
-                        class="size-8 text-foreground/75 hover:text-foreground"
-                      />
+                        class="size-8 text-foreground/75 hover:text-foreground terminal:size-auto terminal:px-0"
+                      >
+                        {isTerminal ? <Text class="text-xs text-muted-foreground">+F</Text> : undefined}
+                      </Button>
                       <Button
                         variant="ghost"
                         size="sm"
-                        iconOnly
+                        iconOnly={!isTerminal}
                         disabled={!canCreate()}
                         onPress={() => openCreateDialog(null)}
                         tooltip="New space"
                         accessibilityLabel="Create space"
-                        class="size-8 text-foreground/80 hover:text-foreground"
+                        class="size-8 text-foreground/80 hover:text-foreground terminal:size-auto terminal:px-0"
                       >
-                        <LucideIcon name="squarePen" size={17} class="tint-foreground/80" />
+                        {isTerminal ? (
+                          <Text class="text-xs text-foreground">+</Text>
+                        ) : (
+                          <LucideIcon name="squarePen" size={17} class="tint-foreground/80" />
+                        )}
                       </Button>
                     </View>
                   </View>
 
-                  <View class="px-3 pt-2.5 pb-2">
+                  <View class="px-3 pt-2.5 pb-2 terminal:px-2 terminal:py-0">
                     <InputGroup size="sm">
                       <InputGroupAddon align="inlineStart">
                         <Icon name="search" />
@@ -427,12 +440,14 @@ function App() {
                           <Button
                             variant="ghost"
                             size="xs"
-                            icon="x"
-                            iconOnly
+                            icon={isTerminal ? undefined : "x"}
+                            iconOnly={!isTerminal}
                             onPress={() => filter.set("")}
                             accessibilityLabel="Clear filter"
-                            class="size-5"
-                          />
+                            class="size-5 terminal:size-auto terminal:px-0"
+                          >
+                            {isTerminal ? <Text class="text-xs">×</Text> : undefined}
+                          </Button>
                         </InputGroupAddon>
                       )}
                     </InputGroup>
@@ -493,7 +508,10 @@ function App() {
                     )}
 
                   {workspace() !== undefined && !workspace()!.isEmpty() && (
-                    <Scroll class="flex-1" contentClass="px-3 py-1 gap-0.5">
+                    <Scroll
+                      class="flex-1"
+                      contentClass="px-3 py-1 gap-0.5 terminal:px-0 terminal:py-0 terminal:gap-0"
+                    >
                       {ungroupedEntries().map(renderSpaceRow)}
 
                       {folders().map((folder) => {
@@ -506,8 +524,8 @@ function App() {
                         }
 
                         return (
-                          <View class="pt-3 gap-0.5">
-                            <View class="group flex-row items-center gap-1 px-2.5 py-1 rounded-md hover:bg-accent/30 transition-colors">
+                          <View class="pt-3 gap-0.5 terminal:pt-3 terminal:gap-0">
+                            <View class="group flex-row items-center gap-1 px-2.5 py-1 rounded-md hover:bg-accent/30 transition-colors terminal:px-2 terminal:py-0">
                               <View
                                 role="button"
                                 accessibilityLabel={`Toggle ${folder.name} folder`}
@@ -533,24 +551,24 @@ function App() {
                               <Button
                                 variant="ghost"
                                 size="xs"
-                                icon="plus"
-                                iconOnly
+                                icon={isTerminal ? undefined : "plus"}
+                                iconOnly={!isTerminal}
                                 disabled={!canCreate()}
                                 onPress={() => openCreateDialog(folder.id)}
                                 tooltip={`Add space to ${folder.name}`}
                                 accessibilityLabel={`Add space to ${folder.name}`}
-                                class="size-5 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground"
+                                class="size-5 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground terminal:hidden"
                               />
                               <Button
                                 variant="ghost"
                                 size="xs"
-                                icon="x"
-                                iconOnly
+                                icon={isTerminal ? undefined : "x"}
+                                iconOnly={!isTerminal}
                                 disabled={busy() || isDisconnected()}
                                 onPress={() => pendingDelete.set({ kind: "folder", folder })}
                                 tooltip={`Delete ${folder.name}`}
                                 accessibilityLabel={`Delete ${folder.name}`}
-                                class="size-5 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground"
+                                class="size-5 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground terminal:hidden"
                               />
                             </View>
 
@@ -574,7 +592,7 @@ function App() {
               >
                 <View class="flex-1 bg-card">
                   {!isIos && compact() && (
-                    <View class="h-12 flex-row items-center gap-2 px-2 border-b border-border bg-card">
+                    <View class="h-12 flex-row items-center gap-2 px-2 border-b border-border bg-card terminal:h-auto terminal:py-0 terminal:gap-1">
                       <Button
                         variant="ghost"
                         size="xs"
@@ -592,7 +610,7 @@ function App() {
                   )}
 
                   {!isIos && !compact() && activeEntry() && (
-                    <View class="h-12 flex-row items-center px-4 bg-card">
+                    <View class="h-12 flex-row items-center px-4 bg-card terminal:h-auto terminal:px-2 terminal:py-0">
                       <Text class="text-base font-semibold text-foreground truncate">
                         {activeEntry()!.name}
                       </Text>

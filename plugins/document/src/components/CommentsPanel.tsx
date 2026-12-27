@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { platform, Scroll, signal, Text, View } from "nsh";
 import { type MarkdownExtension, TextView, type TextViewCustomNode } from "nsh/base";
 import {
   Alert,
@@ -57,6 +57,7 @@ function CommentEntry(props: CommentEntryProps) {
   const editing = signal(false);
   const draft = signal("");
   const saving = signal(false);
+  const isTerminal = platform.idiom === "terminal";
 
   const author = () => props.users[props.comment.author_id] ?? null;
   const authorName = () => author()?.displayName ?? props.comment.author_id;
@@ -88,23 +89,27 @@ function CommentEntry(props: CommentEntryProps) {
 
   return (
     <View class="gap-1.5">
-      <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
-          <Avatar
-            size="sm"
-            name={authorName()}
-            fallbackClass={isAgent() ? "bg-primary/15 text-primary" : undefined}
-          >
-            {isAgent() && <AvatarBadge class="bg-primary" />}
-          </Avatar>
+      <View class="flex-row items-center justify-between gap-2 terminal:gap-1">
+        <View class="flex-row items-center gap-2.5 min-w-0 flex-1 terminal:gap-1">
+          {!isTerminal && (
+            <Avatar
+              size="sm"
+              name={authorName()}
+              fallbackClass={isAgent() ? "bg-primary/15 text-primary" : undefined}
+            >
+              {isAgent() && <AvatarBadge class="bg-primary" />}
+            </Avatar>
+          )}
 
-          <View class="flex-row items-baseline gap-2 min-w-0 flex-1 flex-wrap">
+          <View class="flex-row items-baseline gap-2 min-w-0 flex-1 flex-wrap terminal:gap-1">
             <Text class="text-sm font-semibold text-foreground truncate">{authorName()}</Text>
 
             {isAgent() && (
-              <View class="flex-row items-center gap-1 rounded-full bg-primary/12 border border-primary/25 px-2 py-0.5">
-                <DocIcon name="sparkles" size={11} class="tint-primary" />
-                <Text class="text-xs font-medium text-primary leading-none">Agent</Text>
+              <View class="flex-row items-center gap-1 rounded-full bg-primary/12 border border-primary/25 px-2 py-0.5 terminal:px-1 terminal:py-0 terminal:border-0">
+                {!isTerminal && <DocIcon name="sparkles" size={11} class="tint-primary" />}
+                <Text class="text-xs font-medium text-primary leading-none">
+                  {isTerminal ? "[✦ Agent]" : "Agent"}
+                </Text>
               </View>
             )}
 
@@ -119,36 +124,44 @@ function CommentEntry(props: CommentEntryProps) {
         </View>
 
         {isAuthor() && !editing() && !props.disabled && (
-          <View class="flex-row items-center gap-0.5 shrink-0">
+          <View class="flex-row items-center gap-0.5 shrink-0 terminal:gap-1">
             <Button
               size="xs"
               variant="ghost"
-              iconOnly
+              iconOnly={!isTerminal}
               onPress={startEdit}
               tooltip="Edit"
               accessibilityLabel="Edit comment"
-              class="size-7"
+              class="size-7 terminal:size-auto terminal:px-0"
             >
-              <DocIcon name="pencil" size={13} class="tint-muted-foreground" />
+              {isTerminal ? (
+                <Text class="text-xs text-muted-foreground">Edit</Text>
+              ) : (
+                <DocIcon name="pencil" size={13} class="tint-muted-foreground" />
+              )}
             </Button>
 
             <Button
               size="xs"
               variant="ghost"
-              iconOnly
+              iconOnly={!isTerminal}
               onPress={() => void props.onDelete(props.comment)}
               tooltip="Delete"
               accessibilityLabel="Delete comment"
-              class="size-7"
+              class="size-7 terminal:size-auto terminal:px-0"
             >
-              <DocIcon name="trash2" size={13} class="tint-muted-foreground" />
+              {isTerminal ? (
+                <Text class="text-xs text-muted-foreground">×</Text>
+              ) : (
+                <DocIcon name="trash2" size={13} class="tint-muted-foreground" />
+              )}
             </Button>
           </View>
         )}
       </View>
 
       {editing() ? (
-        <View class="gap-2 pl-9">
+        <View class="gap-2 pl-9 terminal:pl-0 terminal:gap-1">
           <Textarea
             value={draft()}
             size="md"
@@ -173,7 +186,7 @@ function CommentEntry(props: CommentEntryProps) {
           </View>
         </View>
       ) : (
-        <View class="pl-9">
+        <View class="pl-9 terminal:pl-0">
           <TextView
             markdown={props.comment.body}
             options={{ preserveLineBreaks: true, html: false }}
@@ -216,15 +229,17 @@ export interface CommentsPanelProps {
 }
 
 export function CommentsPanel(props: CommentsPanelProps) {
+  const isTerminal = platform.idiom === "terminal";
+
   return (
     <View
-      class="flex-1 bg-card border-l border-border min-h-0"
+      class="flex-1 bg-card border-l border-border min-h-0 terminal:border-l-0"
       testID="doc-comments-panel"
     >
       {/* Panel header */}
-      <View class="px-4 py-2.5 border-b border-border flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2">
-          <DocIcon name="messageSquare" size={14} class="tint-foreground/80" />
+      <View class="px-4 py-2.5 border-b border-border flex-row items-center justify-between gap-2 terminal:px-2 terminal:py-0 terminal:gap-1">
+        <View class="flex-row items-center gap-2 terminal:gap-1">
+          {!isTerminal && <DocIcon name="messageSquare" size={14} class="tint-foreground/80" />}
           <Text class="text-sm font-semibold text-foreground">Comments</Text>
           {props.openCount > 0 && (
             <Badge variant="secondary">
@@ -236,16 +251,19 @@ export function CommentsPanel(props: CommentsPanelProps) {
         <Button
           size="xs"
           variant="ghost"
-          icon="x"
-          iconOnly
+          icon={isTerminal ? undefined : "x"}
+          iconOnly={!isTerminal}
           onPress={props.onClose}
           tooltip="Close comments"
           accessibilityLabel="Close comments"
-        />
+          class="terminal:px-0"
+        >
+          {isTerminal ? <Text class="text-xs">×</Text> : undefined}
+        </Button>
       </View>
 
       {/* Open / Resolved filter tabs */}
-      <View class="px-4 py-2 border-b border-border/70 flex-row items-center gap-1.5">
+      <View class="px-4 py-2 border-b border-border/70 flex-row items-center gap-1.5 terminal:px-2 terminal:py-0 terminal:gap-1">
         <Button
           size="xs"
           variant={props.filter === "open" ? "secondary" : "ghost"}

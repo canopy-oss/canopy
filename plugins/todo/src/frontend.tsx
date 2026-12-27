@@ -3,6 +3,7 @@ import {
   horizontalSizeClass,
   List,
   mount,
+  platform,
   resource,
   Scroll,
   signal,
@@ -90,6 +91,7 @@ function App() {
   const busy = signal(false);
   const error = signal<string | null>(null);
   const compact = () => horizontalSizeClass() === "compact";
+  const isTerminal = platform.idiom === "terminal";
 
   const tasks = resource(
     () => (linkState() === "connected" ? true : null),
@@ -302,8 +304,8 @@ function App() {
 
   const mainPane = (
     <View class="flex-1 min-w-0 bg-card">
-      <View class="px-5 pt-4 pb-3 gap-3 border-b border-border/60">
-        <View class="flex-row items-center justify-between gap-3 flex-wrap">
+      <View class="px-5 pt-4 pb-3 gap-3 border-b border-border/60 terminal:px-2 terminal:pt-0 terminal:pb-1 terminal:gap-1">
+        <View class="flex-row items-center justify-between gap-3 flex-wrap terminal:gap-1">
           <Tabs
             value={filterMode()}
             onChange={({ value }) => filterMode.set(value as FilterMode)}
@@ -321,11 +323,11 @@ function App() {
             </TabsList>
           </Tabs>
 
-          <View class="flex-row items-center gap-2.5">
+          <View class="flex-row items-center gap-2.5 terminal:gap-1">
             {isDisconnected() && <Badge variant="outline">Offline</Badge>}
             {items().length > 0 && (
-              <View class="flex-row items-center gap-2">
-                <View class="w-24">
+              <View class="flex-row items-center gap-2 terminal:gap-1">
+                <View class="w-24 terminal:w-16">
                   <Progress value={progressPct()} />
                 </View>
                 <Text class="text-xs font-mono text-muted-foreground tabular-nums">
@@ -336,9 +338,9 @@ function App() {
           </View>
         </View>
 
-        <View class="rounded-xl border border-border bg-muted/75 px-3.5 py-2 gap-2">
-          <View class="flex-row items-center gap-2">
-            <Icon name="plus" size="sm" class="text-foreground/70" />
+        <View class="rounded-xl border border-border bg-muted/75 px-3.5 py-2 gap-2 terminal:px-1 terminal:py-0 terminal:gap-0">
+          <View class="flex-row items-center gap-2 terminal:gap-1">
+            {!isTerminal && <Icon name="plus" size="sm" class="text-foreground/70" />}
             <Input
               value={title()}
               variant="unstyled"
@@ -362,18 +364,20 @@ function App() {
             )}
           </View>
 
-          <View class="pl-6 pb-0.5 border-t border-border/50 pt-2">
-            <Textarea
-              value={description()}
-              variant="unstyled"
-              size="sm"
-              disabled={busy() || isDisconnected()}
-              onChange={({ value }) => description.set(value)}
-              placeholder="Add details or acceptance criteria..."
-              accessibilityLabel="Task description"
-              class="max-h-32 text-sm text-muted-foreground"
-            />
-          </View>
+          {(!isTerminal || title().trim().length > 0 || description().trim().length > 0) && (
+            <View class="pl-6 pb-0.5 border-t border-border/50 pt-2 terminal:pl-0 terminal:pt-0 terminal:pb-0">
+              <Textarea
+                value={description()}
+                variant="unstyled"
+                size="sm"
+                disabled={busy() || isDisconnected()}
+                onChange={({ value }) => description.set(value)}
+                placeholder="Add details or acceptance criteria..."
+                accessibilityLabel="Task description"
+                class="max-h-32 text-sm text-muted-foreground"
+              />
+            </View>
+          )}
         </View>
       </View>
 
@@ -421,20 +425,20 @@ function App() {
           keyExtractor={(item) => item.id}
           estimatedItemSize={48}
           class="flex-1"
-          contentClass="px-4 py-3 gap-0.5"
+          contentClass="px-4 py-3 gap-0.5 terminal:px-1 terminal:py-0 terminal:gap-0"
         >
           {(todo) => {
             const isSelected = () => selected()?.id === todo().id;
             const assignee = () => userProfile(todo().assignee_id);
 
             return (
-              <View class="py-0.5">
+              <View class="py-0.5 terminal:py-0">
                 <View
                   role="button"
                   accessibilityLabel={todo().title}
                   accessibilityState={{ selected: isSelected() }}
                   onPress={() => void selectTask(todo())}
-                  class={`group flex-row items-center gap-3 px-3.5 py-2.5 rounded-xl border transition-colors duration-150 ${
+                  class={`group flex-row items-center gap-3 px-3.5 py-2.5 rounded-xl border transition-colors duration-150 terminal:gap-1 terminal:px-2 terminal:py-0 terminal:rounded-none terminal:border-0 ${
                     isSelected()
                       ? "bg-accent/80 border-border/90"
                       : "border-transparent hover:bg-muted/45"
@@ -460,35 +464,39 @@ function App() {
                   </Text>
 
                   {todo().assignee_id && (
-                    <View class="flex-row items-center gap-1.5 shrink-0">
-                      <Avatar
-                        size="xs"
-                        name={userName(todo().assignee_id) ?? "?"}
-                        fallbackClass={
-                          assignee()?.kind === "agent"
-                            ? "bg-primary/15 text-primary"
-                            : undefined
-                        }
-                      >
-                        {assignee()?.kind === "agent" && <AvatarBadge class="bg-primary" />}
-                      </Avatar>
-                      <Text class="text-xs text-muted-foreground hidden sm:flex">
+                    <View class="flex-row items-center gap-1.5 shrink-0 terminal:gap-1">
+                      {!isTerminal && (
+                        <Avatar
+                          size="xs"
+                          name={userName(todo().assignee_id) ?? "?"}
+                          fallbackClass={
+                            assignee()?.kind === "agent"
+                              ? "bg-primary/15 text-primary"
+                              : undefined
+                          }
+                        >
+                          {assignee()?.kind === "agent" && <AvatarBadge class="bg-primary" />}
+                        </Avatar>
+                      )}
+                      <Text class="text-xs text-muted-foreground hidden sm:flex terminal:flex">
                         {userName(todo().assignee_id)}
                       </Text>
                     </View>
                   )}
 
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    icon="trash-2"
-                    iconOnly
-                    disabled={busy() || isDisconnected()}
-                    onPress={() => void deleteTask(todo())}
-                    tooltip="Delete task"
-                    accessibilityLabel={`Delete ${todo().title}`}
-                    class="size-7 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-destructive"
-                  />
+                  {!isTerminal && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      icon="trash-2"
+                      iconOnly
+                      disabled={busy() || isDisconnected()}
+                      onPress={() => void deleteTask(todo())}
+                      tooltip="Delete task"
+                      accessibilityLabel={`Delete ${todo().title}`}
+                      class="size-7 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-destructive"
+                    />
+                  )}
                 </View>
               </View>
             );
@@ -503,8 +511,8 @@ function App() {
 
     return (
       <View class="flex-1 bg-card">
-        <View class="h-11 flex-row items-center justify-between gap-2 px-4 border-b border-border">
-          <View class="flex-row items-center gap-2">
+        <View class="h-11 flex-row items-center justify-between gap-2 px-4 border-b border-border terminal:h-auto terminal:px-2 terminal:py-0 terminal:gap-1">
+          <View class="flex-row items-center gap-2 terminal:gap-1">
             {compact() && (
               <Button
                 variant="ghost"
@@ -521,15 +529,18 @@ function App() {
           <Button
             variant="ghost"
             size="xs"
-            icon="x"
-            iconOnly
+            icon={isTerminal ? undefined : "x"}
+            iconOnly={!isTerminal}
             onPress={closeInspector}
             tooltip="Close details"
             accessibilityLabel="Close task details"
-          />
+            class="terminal:px-0"
+          >
+            {isTerminal ? <Text class="text-xs">×</Text> : undefined}
+          </Button>
         </View>
 
-        <Scroll class="flex-1" contentClass="p-5 gap-5">
+        <Scroll class="flex-1" contentClass="p-5 gap-5 terminal:p-2 terminal:gap-2">
           <View class="gap-3">
             <View class="flex-row items-start gap-3">
               <View class="pt-0.5">
@@ -680,10 +691,10 @@ function App() {
         inspectorPane()
       ) : (
         <ResizablePanelGroup axis="horizontal" class="flex-1">
-          <ResizablePanel minSize={300}>{mainPane}</ResizablePanel>
+          <ResizablePanel minSize={isTerminal ? 200 : 300}>{mainPane}</ResizablePanel>
           <ResizablePanel
-            preferredSize={inspectorWidth()}
-            minSize={280}
+            preferredSize={isTerminal ? 240 : inspectorWidth()}
+            minSize={isTerminal ? 192 : 280}
             maxSize={480}
             fixed
             onResize={({ size }) => inspectorWidth.set(size)}

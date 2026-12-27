@@ -1,4 +1,4 @@
-import { computed, List, type ListRef, Text, View } from "nsh";
+import { computed, List, type ListRef, platform, Text, View } from "nsh";
 import {
   Alert,
   AlertDescription,
@@ -60,6 +60,7 @@ function ThreadSkeleton() {
 
 export function ThreadPanel(props: ThreadPanelProps) {
   let listRef: ListRef | null = null;
+  const isTerminal = platform.idiom === "terminal";
   const rows = (): TimelineRow[] => buildTimelineRows(props.replies);
   const subscribedAgents = () => props.parent.subscribed_agent_ids;
   const repliesReady = computed(() => props.repliesLoaded);
@@ -83,8 +84,8 @@ export function ThreadPanel(props: ThreadPanelProps) {
 
   return (
     <View class="flex-1 bg-card">
-      <View class="h-11 flex-row items-center justify-between gap-2 px-4 border-b border-border bg-card">
-        <View class="flex-row items-center gap-2 min-w-0">
+      <View class="h-11 flex-row items-center justify-between gap-2 px-4 border-b border-border bg-card terminal:h-auto terminal:px-2 terminal:py-0 terminal:gap-1">
+        <View class="flex-row items-center gap-2 min-w-0 terminal:gap-1">
           {props.compact && (
             <Button
               variant="ghost"
@@ -97,25 +98,27 @@ export function ThreadPanel(props: ThreadPanelProps) {
             </Button>
           )}
 
-          <ChatIcon name="messageSquare" size={14} class="tint-foreground/80" />
+          {!isTerminal && <ChatIcon name="messageSquare" size={14} class="tint-foreground/80" />}
           <Text class="text-sm font-semibold text-foreground">Thread</Text>
         </View>
 
         <Button
           variant="ghost"
           size="xs"
-          icon="x"
-          iconOnly
+          icon={isTerminal ? undefined : "x"}
+          iconOnly={!isTerminal}
           onPress={props.onClose}
           tooltip="Close thread"
           accessibilityLabel="Close thread"
-          class="text-muted-foreground hover:text-foreground"
-        />
+          class="text-muted-foreground hover:text-foreground terminal:px-0"
+        >
+          {isTerminal ? <Text class="text-xs">×</Text> : undefined}
+        </Button>
       </View>
 
       {subscribedAgents().length > 0 && (
-        <View class="flex-row items-center flex-wrap gap-1.5 px-4 py-2 border-b border-border/60 bg-primary/5">
-          <ChatIcon name="sparkles" size={12} class="tint-primary" />
+        <View class="flex-row items-center flex-wrap gap-1.5 px-4 py-2 border-b border-border/60 bg-primary/5 terminal:px-2 terminal:py-0 terminal:gap-1">
+          {!isTerminal && <ChatIcon name="sparkles" size={12} class="tint-primary" />}
           <Text class="text-xs text-muted-foreground">Auto-prompting</Text>
           {subscribedAgents().map((agentId) => (
             <Text class="text-xs font-medium text-primary">
@@ -158,7 +161,7 @@ export function ThreadPanel(props: ThreadPanelProps) {
                 onToggleReaction={props.onToggleReaction}
               />
 
-              <View class="flex-row items-center gap-3 px-5 py-2">
+              <View class="flex-row items-center gap-3 px-5 py-2 terminal:px-2 terminal:py-0 terminal:gap-1">
                 <Text class="text-xs font-medium text-muted-foreground shrink-0">
                   {props.parent.reply_count === 0
                     ? "No replies yet"
@@ -231,9 +234,9 @@ export function ThreadPanel(props: ThreadPanelProps) {
         >
           {(row) =>
             row().kind === "date" ? (
-              <View class="flex-row items-center gap-3 px-5 py-2.5">
+              <View class="flex-row items-center gap-3 px-5 py-2.5 terminal:px-2 terminal:py-0 terminal:gap-1">
                 <Separator class="flex-1" />
-                <View class="rounded-full border border-border bg-card px-2.5 py-0.5">
+                <View class="rounded-full border border-border bg-card px-2.5 py-0.5 terminal:border-0 terminal:px-1 terminal:py-0">
                   <Text class="text-xs font-medium text-muted-foreground">
                     {(row() as { kind: "date"; label: string }).label}
                   </Text>

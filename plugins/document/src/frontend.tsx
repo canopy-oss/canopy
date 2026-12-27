@@ -4,6 +4,7 @@ import {
   effect,
   horizontalSizeClass,
   mount,
+  platform,
   resource,
   signal,
   Text,
@@ -99,7 +100,7 @@ function ToolbarButton(props: ToolbarButtonProps) {
       variant={props.active() ? "secondary" : "ghost"}
       disabled={props.disabled()}
       onPress={props.onPress}
-      class="px-2.5 h-7"
+      class="px-2.5 h-7 terminal:px-1 terminal:h-auto"
     >
       <Text class="text-xs font-medium">{props.label}</Text>
     </Button>
@@ -119,6 +120,7 @@ function DocumentApp() {
 
   let editorRef: RichEditorRef | null = null;
   const compact = () => horizontalSizeClass() === "compact";
+  const isTerminal = platform.idiom === "terminal";
 
   const opened = resource(
     () => (linkState() === "connected" ? true : null),
@@ -800,7 +802,7 @@ function DocumentApp() {
         class="flex-1"
         classes={{
           root: "flex-1",
-          content: "px-8 py-6 max-w-3xl w-full self-center",
+          content: "px-8 py-6 max-w-3xl w-full self-center terminal:px-2 terminal:py-1",
           nodes: {
             paragraph: "text-sm leading-relaxed text-foreground my-1.5",
             "heading[level=1]": "text-2xl font-bold text-foreground mt-4 mb-2",
@@ -904,9 +906,9 @@ function DocumentApp() {
   return (
     <View class="flex-1 bg-background">
       {/* Top header: title, collaborator avatars, sync status, comments toggle, undo/redo */}
-      <View class="px-5 py-3 border-b border-border flex-row items-center gap-3 flex-wrap">
-        <View class="flex-row items-center gap-2 flex-1 min-w-48">
-          <Icon name="file" size="sm" class="text-muted-foreground shrink-0" />
+      <View class="px-5 py-3 border-b border-border flex-row items-center gap-3 flex-wrap terminal:px-2 terminal:py-0 terminal:gap-1">
+        <View class="flex-row items-center gap-2 flex-1 min-w-48 terminal:min-w-16 terminal:gap-1">
+          {!isTerminal && <Icon name="file" size="sm" class="text-muted-foreground shrink-0" />}
           <Input
             variant="unstyled"
             value={title()}
@@ -918,17 +920,19 @@ function DocumentApp() {
           />
         </View>
 
-        <View class="flex-row items-center gap-2 shrink-0">
+        <View class="flex-row items-center gap-2 shrink-0 terminal:gap-1">
           {/* Active collaborators */}
           <View class="flex-row items-center gap-1" testID="doc-collaborators">
             {collaborators().map((peer) => (
               <View
                 style={{ backgroundColor: peer.color }}
-                class="h-6 px-2 rounded-full items-center justify-center flex-row gap-1"
+                class="h-6 px-2 rounded-full items-center justify-center flex-row gap-1 terminal:h-auto terminal:px-1"
               >
-                <Text class="text-xs font-semibold" style={{ color: "#ffffff" }}>
-                  {initialsFor(peer.name)}
-                </Text>
+                {!isTerminal && (
+                  <Text class="text-xs font-semibold" style={{ color: "#ffffff" }}>
+                    {initialsFor(peer.name)}
+                  </Text>
+                )}
                 <Text class="text-xs" style={{ color: "#ffffff" }}>
                   {peer.isSelf ? `${peer.name.split(" ")[0]} (you)` : peer.name.split(" ")[0]}
                 </Text>
@@ -940,28 +944,29 @@ function DocumentApp() {
             <Text class="text-xs">{syncBadge().label}</Text>
           </Badge>
 
-          <Separator orientation="vertical" class="h-4" />
+          {!isTerminal && <Separator orientation="vertical" class="h-4" />}
 
           <Button
             size="sm"
             variant={commentsOpen() ? "secondary" : "ghost"}
             onPress={() => commentsOpen.update((open) => !open)}
-            class="gap-1.5"
+            class="gap-1.5 terminal:px-1"
             testID="doc-comments-toggle"
           >
-            <DocIcon name="messageSquare" size={13} class="tint-foreground/80" />
+            {!isTerminal && <DocIcon name="messageSquare" size={13} class="tint-foreground/80" />}
             <Text class="text-xs">
               {openCommentsCount() > 0 ? `Comments (${openCommentsCount()})` : "Comments"}
             </Text>
           </Button>
 
-          <Separator orientation="vertical" class="h-4" />
+          {!isTerminal && <Separator orientation="vertical" class="h-4" />}
 
           <Button
             size="sm"
             variant="ghost"
             disabled={!live.canUndo() || isDisabled()}
             onPress={() => void handleUndo()}
+            class="terminal:px-1"
             testID="doc-undo-btn"
           >
             <Text class="text-xs">Undo</Text>
@@ -971,6 +976,7 @@ function DocumentApp() {
             variant="ghost"
             disabled={!live.canRedo() || isDisabled()}
             onPress={() => void handleRedo()}
+            class="terminal:px-1"
             testID="doc-redo-btn"
           >
             <Text class="text-xs">Redo</Text>
@@ -979,7 +985,7 @@ function DocumentApp() {
       </View>
 
       {/* Rich text formatting toolbar */}
-      <View class="px-5 py-1.5 border-b border-border bg-muted/30 flex-row items-center justify-between gap-2 flex-wrap">
+      <View class="px-5 py-1.5 border-b border-border bg-muted/30 flex-row items-center justify-between gap-2 flex-wrap terminal:px-2 terminal:py-0 terminal:gap-1 terminal:bg-transparent">
         <View class="flex-row items-center gap-1 flex-wrap">
           <ToolbarButton
             label="B"
@@ -1000,13 +1006,13 @@ function DocumentApp() {
             onPress={() => runCommand(toggleMark("strike"))}
           />
           <ToolbarButton
-            label="Code"
+            label={isTerminal ? "`" : "Code"}
             active={() => isFormatActive("code")}
             disabled={isDisabled}
             onPress={() => runCommand(toggleMark("code"))}
           />
 
-          <Separator orientation="vertical" class="h-4 mx-1" />
+          {!isTerminal && <Separator orientation="vertical" class="h-4 mx-1" />}
 
           <ToolbarButton
             label="H1"
@@ -1027,34 +1033,34 @@ function DocumentApp() {
             onPress={() => runCommand(toggleNode("heading", "paragraph", { level: 3 }))}
           />
 
-          <Separator orientation="vertical" class="h-4 mx-1" />
+          {!isTerminal && <Separator orientation="vertical" class="h-4 mx-1" />}
 
           <ToolbarButton
-            label="Bullets"
+            label={isTerminal ? "•" : "Bullets"}
             active={() => isFormatActive("bulletList")}
             disabled={isDisabled}
             onPress={() => runCommand(toggleList("bulletList", "listItem"))}
           />
           <ToolbarButton
-            label="Numbered"
+            label={isTerminal ? "1." : "Numbered"}
             active={() => isFormatActive("orderedList")}
             disabled={isDisabled}
             onPress={() => runCommand(toggleList("orderedList", "listItem"))}
           />
           <ToolbarButton
-            label="Quote"
+            label={isTerminal ? ">" : "Quote"}
             active={() => isFormatActive("blockquote")}
             disabled={isDisabled}
             onPress={() => runCommand(toggleWrap("blockquote"))}
           />
           <ToolbarButton
-            label="Code Block"
+            label={isTerminal ? "```" : "Code Block"}
             active={() => isFormatActive("codeBlock")}
             disabled={isDisabled}
             onPress={() => runCommand(toggleNode("codeBlock", "paragraph"))}
           />
 
-          <Separator orientation="vertical" class="h-4 mx-1" />
+          {!isTerminal && <Separator orientation="vertical" class="h-4 mx-1" />}
 
           <Button
             size="sm"
@@ -1066,10 +1072,12 @@ function DocumentApp() {
                 ? "Add a comment anchored to the selected text"
                 : "Select text in the document to add a comment"
             }
-            class="px-2.5 h-7 gap-1.5"
+            class="px-2.5 h-7 gap-1.5 terminal:px-1 terminal:h-auto"
             testID="doc-toolbar-comment-btn"
           >
-            <DocIcon name="messageSquarePlus" size={12} class="tint-foreground/80" />
+            {!isTerminal && (
+              <DocIcon name="messageSquarePlus" size={12} class="tint-foreground/80" />
+            )}
             <Text class="text-xs font-medium">Comment</Text>
           </Button>
         </View>
@@ -1091,9 +1099,11 @@ function DocumentApp() {
       )}
 
       {/* Main collaborative document body + optional comments panel */}
-      {opened.loading() || live.status() === "loading" ? (
+      {!opened.error() &&
+      !live.error() &&
+      (opened.loading() || (objectId() !== null && live.status() === "loading")) ? (
         <View class="flex-1">
-          <View class="px-5 pt-4 flex-row items-center gap-2">
+          <View class="px-5 pt-4 flex-row items-center gap-2 terminal:px-2 terminal:pt-1">
             <Spinner size="sm" />
             <Text class="text-xs text-muted-foreground">Opening live document...</Text>
           </View>
@@ -1105,10 +1115,10 @@ function DocumentApp() {
         commentsNode()
       ) : (
         <ResizablePanelGroup axis="horizontal" class="flex-1 min-h-0">
-          <ResizablePanel minSize={360}>{editorPane}</ResizablePanel>
+          <ResizablePanel minSize={isTerminal ? 200 : 360}>{editorPane}</ResizablePanel>
           <ResizablePanel
-            preferredSize={commentsPanelWidth()}
-            minSize={300}
+            preferredSize={isTerminal ? 260 : commentsPanelWidth()}
+            minSize={isTerminal ? 192 : 300}
             maxSize={560}
             fixed
             onResize={({ size }) => commentsPanelWidth.set(size)}

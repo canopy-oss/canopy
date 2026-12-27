@@ -4,6 +4,7 @@ import {
   List,
   type ListRef,
   mount,
+  platform,
   resource,
   signal,
   Text,
@@ -81,6 +82,7 @@ function App() {
   const error = signal<string | null>(null);
   let mainListRef: ListRef | null = null;
   const compact = () => horizontalSizeClass() === "compact";
+  const isTerminal = platform.idiom === "terminal";
   const isDisconnected = () => linkState() !== "connected";
 
   const allowedTabPlugins = resource(
@@ -529,10 +531,10 @@ function App() {
           onLoadMoreAtStart={() => void loadOlderMain()}
           loadMoreAtStartThreshold={0.5}
           class="flex-1"
-          contentClass="py-3"
+          contentClass="py-3 terminal:py-0"
           header={
             loadingOlderMain() ? (
-              <View class="flex-row items-center justify-center gap-2 py-2.5">
+              <View class="flex-row items-center justify-center gap-2 py-2.5 terminal:py-0">
                 <Spinner size="xs" />
                 <Text class="text-xs text-muted-foreground">Loading older messages...</Text>
               </View>
@@ -554,9 +556,9 @@ function App() {
         >
           {(row) =>
             row().kind === "date" ? (
-              <View class="flex-row items-center gap-3 px-5 py-3">
+              <View class="flex-row items-center gap-3 px-5 py-3 terminal:px-2 terminal:py-0 terminal:gap-1">
                 <Separator class="flex-1" />
-                <View class="rounded-full border border-border bg-card px-3 py-0.5">
+                <View class="rounded-full border border-border bg-card px-3 py-0.5 terminal:border-0 terminal:px-1 terminal:py-0">
                   <Text class="text-xs font-medium text-muted-foreground">
                     {(row() as { kind: "date"; label: string }).label}
                   </Text>
@@ -621,27 +623,33 @@ function App() {
   return (
     <View class="flex-1 bg-card">
       {showTabBar() && (
-        <View class="h-11 flex-row items-center gap-1 px-4 border-b border-border bg-card">
+        <View class="h-11 flex-row items-center gap-1 px-4 border-b border-border bg-card terminal:h-auto terminal:px-2 terminal:py-0 terminal:gap-2 terminal:border-b-0">
           <Tabs
             value={activeTabId()}
             onChange={({ value }) => activeTabId.set(value)}
-            class="shrink min-w-0 h-full justify-end"
+            class="shrink min-w-0 h-full justify-end terminal:h-auto"
           >
-            <TabsList variant="line" size="md" class="border-b-0 gap-0.5 h-full items-center">
+            <TabsList
+              variant="line"
+              size="md"
+              class="border-b-0 gap-0.5 h-full items-center terminal:h-auto"
+            >
               <TabsTrigger
                 value={MESSAGES_TAB_ID}
                 textValue="Messages"
-                class="h-full px-3 gap-2"
+                class="h-full px-3 gap-2 terminal:h-auto terminal:px-0"
               >
-                <ChatIcon
-                  name="messageSquare"
-                  size={15}
-                  class={
-                    activeTabId() === MESSAGES_TAB_ID
-                      ? "tint-foreground"
-                      : "tint-foreground/65"
-                  }
-                />
+                {!isTerminal && (
+                  <ChatIcon
+                    name="messageSquare"
+                    size={15}
+                    class={
+                      activeTabId() === MESSAGES_TAB_ID
+                        ? "tint-foreground"
+                        : "tint-foreground/65"
+                    }
+                  />
+                )}
                 <Text
                   class={`text-sm ${
                     activeTabId() === MESSAGES_TAB_ID
@@ -660,7 +668,7 @@ function App() {
                   <TabsTrigger
                     value={tab.plugin.instance_id}
                     textValue={tab.name}
-                    class="group h-full pl-3 pr-2 gap-2"
+                    class="group h-full pl-3 pr-2 gap-2 terminal:h-auto terminal:px-0"
                     onClose={() => void deleteTab(tab)}
                   >
                     <Text
@@ -672,10 +680,12 @@ function App() {
                     >
                       {tab.name}
                     </Text>
-                    <TabsClose
-                      class="opacity-0 group-hover:opacity-100 transition-opacity -mr-1"
-                      accessibilityLabel={`Close ${tab.name}`}
-                    />
+                    {!isTerminal && (
+                      <TabsClose
+                        class="opacity-0 group-hover:opacity-100 transition-opacity -mr-1"
+                        accessibilityLabel={`Close ${tab.name}`}
+                      />
+                    )}
                   </TabsTrigger>
                 );
               })}
@@ -686,17 +696,20 @@ function App() {
             <Button
               variant="outline"
               size="xs"
-              icon="plus"
-              iconOnly
+              icon={isTerminal ? undefined : "plus"}
+              iconOnly={!isTerminal}
               disabled={tabBusy() || isDisconnected()}
               onPress={openAddTabDialog}
               tooltip="Add tab"
               accessibilityLabel="Add tab"
-              class="ml-1 size-7 rounded-md text-muted-foreground hover:text-foreground"
-            />
+              class="ml-1 size-7 rounded-md text-muted-foreground hover:text-foreground terminal:ml-0 terminal:size-auto terminal:px-0 terminal:border-0"
+            >
+              {isTerminal ? <Text class="text-xs text-muted-foreground">+</Text> : undefined}
+            </Button>
           )}
         </View>
       )}
+      {isTerminal && showTabBar() && <Separator />}
 
       {activeTab() ? (
         <PluginSurface
@@ -710,10 +723,10 @@ function App() {
         threadNode()
       ) : (
         <ResizablePanelGroup axis="horizontal" class="flex-1">
-          <ResizablePanel minSize={320}>{mainPane}</ResizablePanel>
+          <ResizablePanel minSize={isTerminal ? 200 : 320}>{mainPane}</ResizablePanel>
           <ResizablePanel
-            preferredSize={threadWidth()}
-            minSize={320}
+            preferredSize={isTerminal ? 280 : threadWidth()}
+            minSize={isTerminal ? 192 : 320}
             maxSize={640}
             fixed
             onResize={({ size }) => threadWidth.set(size)}

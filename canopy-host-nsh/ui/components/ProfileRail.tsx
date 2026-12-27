@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { platform, Text, View } from "nsh";
 import {
   Avatar,
   AvatarBadge,
@@ -29,9 +29,11 @@ export function ProfileRail(props: {
   onOpenSettings: () => void;
   onSignOut: () => void;
 }) {
+  const isTerminal = platform.idiom === "terminal";
+
   return (
-    <View class="w-[60px] bg-muted/45 border-r border-border py-3 items-center justify-between">
-      <View class="w-full items-center gap-2">
+    <View class="w-[60px] bg-muted/45 border-r border-border py-3 items-center justify-between terminal:w-10 terminal:bg-transparent terminal:py-0">
+      <View class="w-full items-center gap-2 terminal:gap-0">
         {props.state().profiles.map((profile) => {
           const isSelected = props.state().selectedProfile === profile.name;
           const needsAuth = profile.status === "signed-out";
@@ -78,7 +80,7 @@ export function ProfileRail(props: {
         })}
 
         {props.state().profiles.length > 0 && (
-          <View class="w-7 py-0.5">
+          <View class="w-7 py-0.5 terminal:w-full terminal:py-0">
             <Separator />
           </View>
         )}
@@ -96,9 +98,9 @@ export function ProfileRail(props: {
                 size="sm"
                 variant={isAdding ? "default" : "ghost"}
                 selected={isAdding}
-                iconOnly
-                icon="plus"
-                class={`w-10 h-10 px-0 border border-dashed border-border transition-all duration-150 ${
+                iconOnly={!isTerminal}
+                icon={isTerminal ? undefined : "plus"}
+                class={`w-10 h-10 px-0 border border-dashed border-border transition-all duration-150 terminal:w-auto terminal:h-auto terminal:border-0 ${
                   isAdding
                     ? "rounded-xl border-solid border-primary"
                     : "rounded-2xl hover:rounded-xl hover:border-foreground/30 text-muted-foreground hover:text-foreground"
@@ -106,13 +108,15 @@ export function ProfileRail(props: {
                 tooltip="Add workspace"
                 accessibilityLabel="Add workspace"
                 onPress={props.onAdd}
-              />
+              >
+                {isTerminal ? <Text>+</Text> : undefined}
+              </Button>
             </View>
           );
         })()}
       </View>
 
-      <View class="w-full items-center gap-2.5">
+      <View class="w-full items-center gap-2.5 terminal:gap-0">
         {(() => {
           const user = props.state().currentUser;
 

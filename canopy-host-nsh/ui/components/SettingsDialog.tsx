@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { platform, signal, Text, View } from "nsh";
 import {
   Avatar,
   AvatarBadge,
@@ -70,6 +70,7 @@ export function SettingsDialog(props: {
   onUpdateTheme: (patch: ThemePatch) => void;
 }) {
   const section = signal<SettingsSection>("look-and-feel");
+  const isTerminal = platform.idiom === "terminal";
 
   const currentProfile = () => {
     const selected = props.state().selectedProfile;
@@ -137,19 +138,19 @@ export function SettingsDialog(props: {
       onOpenChange={({ open }) => props.onOpenChange(open)}
     >
       <DialogContent class="max-w-3xl w-full p-0 gap-0 overflow-hidden">
-        <View class="h-12 flex-row items-center justify-between px-5 border-b border-border bg-card/50">
+        <View class="h-12 flex-row items-center justify-between px-5 border-b border-border bg-card/50 terminal:h-auto terminal:px-2 terminal:py-0">
           <DialogTitle>Settings</DialogTitle>
         </View>
 
-        <View class="flex-row h-[580px] bg-background">
-          <View class="w-48 shrink-0 border-r border-border bg-card/40 p-2.5 gap-1">
+        <View class="flex-row h-[580px] bg-background terminal:h-auto terminal:max-h-[80vh]">
+          <View class="w-48 shrink-0 border-r border-border bg-card/40 p-2.5 gap-1 terminal:w-36 terminal:bg-transparent terminal:p-1 terminal:gap-0">
             {navItem("look-and-feel", "Look & Feel", "palette")}
             {navItem("account", "Account", "user")}
           </View>
 
           <ScrollArea class="flex-1">
             {section() === "look-and-feel" ? (
-              <View class="p-6 gap-6">
+              <View class="p-6 gap-6 terminal:p-2 terminal:gap-2">
                 <View class="gap-1">
                   <Text class="text-base font-semibold text-foreground">
                     Look & Feel
@@ -181,11 +182,13 @@ export function SettingsDialog(props: {
 
                         return (
                           <TabsTrigger value={opt.id} class="gap-1.5 px-2.5">
-                            <ShellIcon
-                              name={opt.icon}
-                              size={13}
-                              class={active ? "tint-foreground" : "tint-muted-foreground"}
-                            />
+                            {!isTerminal && (
+                              <ShellIcon
+                                name={opt.icon}
+                                size={13}
+                                class={active ? "tint-foreground" : "tint-muted-foreground"}
+                              />
+                            )}
                             <Text class="text-xs font-medium">{opt.label}</Text>
                           </TabsTrigger>
                         );
@@ -494,7 +497,7 @@ export function SettingsDialog(props: {
                 </View>
               </View>
             ) : (
-              <View class="p-6 gap-5">
+              <View class="p-6 gap-5 terminal:p-2 terminal:gap-2">
                 <View class="gap-1">
                   <Text class="text-base font-semibold text-foreground">
                     Account

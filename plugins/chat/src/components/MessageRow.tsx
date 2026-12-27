@@ -71,14 +71,15 @@ function renderCustomNode(node: TextViewCustomNode) {
 
 function InlinePluginCard(props: { plugin: PluginMessageContent["plugin"] }) {
   const expanded = signal(false);
+  const isTerminal = platform.idiom === "terminal";
   const height = () => props.plugin.height ?? DEFAULT_INLINE_PLUGIN_HEIGHT;
   const showPackageName = () => props.plugin.title !== props.plugin.name;
 
   return (
-    <View class="mt-1.5 rounded-xl border border-border bg-card overflow-hidden">
-      <View class="flex-row items-center justify-between gap-2 px-3 py-2 border-b border-border/80 bg-muted/40">
-        <View class="flex-row items-center gap-2 min-w-0 flex-1 overflow-hidden">
-          <ChatIcon name="blocks" size={14} class="tint-primary" />
+    <View class="mt-1.5 rounded-xl border border-border bg-card overflow-hidden terminal:mt-0">
+      <View class="flex-row items-center justify-between gap-2 px-3 py-2 border-b border-border/80 bg-muted/40 terminal:px-2 terminal:py-0 terminal:gap-1">
+        <View class="flex-row items-center gap-2 min-w-0 flex-1 overflow-hidden terminal:gap-1">
+          {!isTerminal && <ChatIcon name="blocks" size={14} class="tint-primary" />}
           <Text class="text-xs font-semibold text-foreground truncate shrink-0 max-w-[70%]">
             {props.plugin.title}
           </Text>
@@ -92,13 +93,17 @@ function InlinePluginCard(props: { plugin: PluginMessageContent["plugin"] }) {
         <Button
           variant="ghost"
           size="xs"
-          iconOnly
+          iconOnly={!isTerminal}
           onPress={() => expanded.set(true)}
           tooltip="Expand plugin"
           accessibilityLabel="Expand plugin"
-          class="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+          class="size-6 shrink-0 text-muted-foreground hover:text-foreground terminal:size-auto terminal:px-0"
         >
-          <ChatIcon name="maximize2" size={13} class="tint-foreground/80" />
+          {isTerminal ? (
+            <Text class="text-xs text-muted-foreground">⤢</Text>
+          ) : (
+            <ChatIcon name="maximize2" size={13} class="tint-foreground/80" />
+          )}
         </Button>
       </View>
 
@@ -169,8 +174,10 @@ export function MessageRow(props: MessageRowProps) {
   const isAgent = () => props.message.author_kind === "agent" || author()?.kind === "agent";
   const isAuthor = () => props.currentUserId !== null && props.currentUserId === props.message.author_id;
 
+  const isTerminal = platform.idiom === "terminal";
+
   const showHoverToolbar = computed(
-    () => platform.desktop && !editing() && (hovered() || pickerOpen()),
+    () => platform.desktop && !isTerminal && !editing() && (hovered() || pickerOpen()),
   );
 
   const reactionEntries = () =>
@@ -255,41 +262,43 @@ export function MessageRow(props: MessageRowProps) {
 
   const rowContent = (
     <View
-      class={`group relative flex-row items-start gap-3 px-5 transition-colors duration-100 hover:bg-muted/30 ${
-        props.grouped ? "py-0.5" : "pt-3 pb-1"
+      class={`group relative flex-row items-start gap-3 px-5 transition-colors duration-100 hover:bg-muted/30 terminal:px-2 terminal:gap-0 ${
+        props.grouped ? "py-0.5 terminal:py-0" : "pt-3 pb-1 terminal:pt-3 terminal:pb-0"
       }`}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
     >
-      <View class="w-11 shrink-0 items-center pt-0.5">
-        {props.grouped ? (
-          <Text class="text-xs font-mono tabular-nums text-muted-foreground/70 opacity-0 group-hover:opacity-100 transition-opacity pt-0.5">
-            {formatTime(props.message.created_at)}
-          </Text>
-        ) : (
-          <HoverCard
-            openDelay={450}
-            closeDelay={200}
-            placement="right"
-            align="start"
-            trigger={
-              <Avatar
-                size="lg"
-                name={authorName()}
-                fallbackClass={isAgent() ? "bg-primary/15 text-primary" : undefined}
-              >
-                {isAgent() && <AvatarBadge class="bg-primary" />}
-              </Avatar>
-            }
-          >
-            {authorHoverContent}
-          </HoverCard>
-        )}
-      </View>
+      {!isTerminal && (
+        <View class="w-11 shrink-0 items-center pt-0.5">
+          {props.grouped ? (
+            <Text class="text-xs font-mono tabular-nums text-muted-foreground/70 opacity-0 group-hover:opacity-100 transition-opacity pt-0.5">
+              {formatTime(props.message.created_at)}
+            </Text>
+          ) : (
+            <HoverCard
+              openDelay={450}
+              closeDelay={200}
+              placement="right"
+              align="start"
+              trigger={
+                <Avatar
+                  size="lg"
+                  name={authorName()}
+                  fallbackClass={isAgent() ? "bg-primary/15 text-primary" : undefined}
+                >
+                  {isAgent() && <AvatarBadge class="bg-primary" />}
+                </Avatar>
+              }
+            >
+              {authorHoverContent}
+            </HoverCard>
+          )}
+        </View>
+      )}
 
-      <View class="flex-1 min-w-0 gap-1">
+      <View class="flex-1 min-w-0 gap-1 terminal:gap-0">
         {!props.grouped && (
-          <View class="flex-row items-baseline gap-2 flex-wrap min-w-0">
+          <View class="flex-row items-baseline gap-2 flex-wrap min-w-0 terminal:gap-1">
             <HoverCard
               openDelay={450}
               closeDelay={200}
@@ -305,9 +314,11 @@ export function MessageRow(props: MessageRowProps) {
             </HoverCard>
 
             {isAgent() && (
-              <View class="flex-row items-center gap-1 rounded-full bg-primary/12 border border-primary/25 px-2 py-0.5">
-                <ChatIcon name="sparkles" size={11} class="tint-primary" />
-                <Text class="text-xs font-medium text-primary leading-none">Agent</Text>
+              <View class="flex-row items-center gap-1 rounded-full bg-primary/12 border border-primary/25 px-2 py-0.5 terminal:px-1 terminal:py-0 terminal:border-0">
+                {!isTerminal && <ChatIcon name="sparkles" size={11} class="tint-primary" />}
+                <Text class="text-xs font-medium text-primary leading-none">
+                  {isTerminal ? "[✦ Agent]" : "Agent"}
+                </Text>
               </View>
             )}
 
@@ -382,7 +393,7 @@ export function MessageRow(props: MessageRowProps) {
           )}
 
         {reactionEntries().length > 0 && (
-          <View class="flex-row flex-wrap items-center gap-1.5 pt-1">
+          <View class="flex-row flex-wrap items-center gap-1.5 pt-1 terminal:pt-0 terminal:gap-1">
             {reactionEntries().map(([emoji, userIds]) => {
               const reacted = props.currentUserId !== null && userIds.includes(props.currentUserId);
 
@@ -396,7 +407,7 @@ export function MessageRow(props: MessageRowProps) {
                       void props.onToggleReaction(props.message, emoji);
                     }
                   }}
-                  class={`h-7 flex-row items-center gap-1.5 rounded-lg px-2.5 border transition-colors duration-100 ${
+                  class={`h-7 flex-row items-center gap-1.5 rounded-lg px-2.5 border transition-colors duration-100 terminal:h-auto terminal:px-1 terminal:gap-1 ${
                     reacted
                       ? "bg-primary/12 border-primary/45 text-primary"
                       : "bg-card/80 border-border hover:border-foreground/25 hover:bg-accent/50"
@@ -414,7 +425,7 @@ export function MessageRow(props: MessageRowProps) {
               );
             })}
 
-            {platform.desktop && !props.disabled && (
+            {platform.desktop && !isTerminal && !props.disabled && (
               <Popover
                 open={inlinePickerOpen()}
                 onOpenChange={({ open }) => inlinePickerOpen.set(open)}
@@ -457,14 +468,14 @@ export function MessageRow(props: MessageRowProps) {
         )}
 
         {hasThreadSummary() && props.onOpenThread && (
-          <View class="pt-1.5">
+          <View class="pt-1.5 terminal:pt-0">
             <View
               role="button"
               accessibilityLabel="Open thread"
               onPress={() => props.onOpenThread!(props.message)}
-              class="flex-row items-center gap-2.5 self-start max-w-full rounded-lg border border-transparent hover:border-border hover:bg-card/80 px-2 py-1.5 -ml-2 transition-colors duration-150"
+              class="flex-row items-center gap-2.5 self-start max-w-full rounded-lg border border-transparent hover:border-border hover:bg-card/80 px-2 py-1.5 -ml-2 transition-colors duration-150 terminal:px-0 terminal:py-0 terminal:ml-0 terminal:gap-1"
             >
-              {props.message.reply_author_ids.length > 0 && (
+              {!isTerminal && props.message.reply_author_ids.length > 0 && (
                 <AvatarGroup size="sm" limit={3}>
                   {props.message.reply_author_ids.map((uid) => (
                     <Avatar
