@@ -21,6 +21,9 @@ cleanup() {
     local status=$?
     trap - EXIT
     trap '' INT TERM
+    if [[ -t 1 ]]; then
+        printf '\033[r\033[?25h'
+    fi
     if [[ -n "$child_pid" ]]; then
         kill -TERM -- "-$child_pid" 2>/dev/null || true
         wait "$child_pid" 2>/dev/null || true
@@ -316,30 +319,31 @@ export CANOPY_SERVER_DEFAULT_PLUGINS__DIRECTORY="$dev_plugins_dir"
 export CANOPY_SERVER_LOG_FORMAT="${CANOPY_SERVER_LOG_FORMAT:-pretty}"
 export RUST_LOG="${RUST_LOG:-info,sqlx=warn}"
 
-./target/debug/canopy-server &
-server_pid=$!
-
-for _ in $(seq 1 100); do
-    if curl -fsS "${server_origin}/api/health" >/dev/null 2>&1; then
-        break
-    fi
-    if ! kill -0 "$server_pid" 2>/dev/null; then
-        echo "canopy-server exited unexpectedly before becoming healthy" >&2
-        exit 1
-    fi
-    sleep 0.1
-done
-
-curl -fsS "${server_origin}/api/health" >/dev/null
-
-python3 - "$config_summary_path" "$dev_config_source" "$compose_file" <<'PY'
-import json, pathlib, re, sys
+python3 - "$config_summary_path" "$dev_config_source" "$compose_file" "$server_origin" <<'PY'
+import errno
+import fcntl
+import json
+import os
+import pathlib
+import pty
+import re
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import time
+import urllib.error
+import urllib.request
 
 summary = json.loads(pathlib.Path(sys.argv[1]).read_text())
 origin = summary["origin"].rstrip("/")
 tenants = summary["tenants"]
 config_source = sys.argv[2]
 compose_file = sys.argv[3]
+server_origin = sys.argv[4].rstrip("/")
 mcp_url = f"{origin}/mcp"
 
 tenant_labels = ", ".join(f"{t['slug']} ({t['auth']})" for t in tenants)
@@ -350,7 +354,6 @@ lines = [
     ("KV", "Web App / API", f"{origin}/"),
     ("KV", "Tenants", tenant_labels),
     ("KV", "MCP Endpoint", f"{mcp_url}  (Streamable HTTP + OAuth 2.1)"),
-    ("KV", "Plugins", "@canopy/plugin-{workspace,chat,todo,document}"),
 ]
 
 if config_source:
@@ -371,11 +374,6 @@ if has_passkey:
 
 lines.extend([
     ("BLANK", "", ""),
-    ("SECTION", "CONNECT MCP", ""),
-    ("KV", "Claude Code", f"claude mcp add --transport http canopy {mcp_url}"),
-    ("KV", "Codex CLI", f"codex mcp add canopy --url {mcp_url}"),
-    ("KV", "Antigravity", f"agy mcp add canopy {mcp_url}"),
-    ("BLANK", "", ""),
     ("SECTION", "CLI / NATIVE APP", ""),
     ("KV", "Login", f"canopy auth login --server {origin}"),
     ("KV", "Agents", "canopy agent create --help"),
@@ -394,24 +392,260 @@ for kind, left, right in lines:
         rendered.append("")
 
 ansi_re = re.compile(r"\x1b\[[0-9;]*m")
+
 def vis_len(s: str) -> int:
     return len(ansi_re.sub("", s))
 
+def truncate_ansi(s: str, max_width: int) -> str:
+    if vis_len(s) <= max_width:
+        return s
+    if max_width <= 1:
+        return "…"[:max_width]
+    out = []
+    visible = 0
+    pos = 0
+    target = max_width - 1
+    for m in ansi_re.finditer(s):
+        chunk = s[pos:m.start()]
+        if visible + len(chunk) >= target:
+            out.append(chunk[: target - visible])
+            out.append("…\033[0m")
+            return "".join(out)
+        out.append(chunk)
+        visible += len(chunk)
+        out.append(m.group(0))
+        pos = m.end()
+    rem = s[pos:]
+    if visible < target:
+        out.append(rem[: target - visible])
+    out.append("…\033[0m")
+    return "".join(out)
+
 title = " Canopy Dev Environment Ready (Ctrl-C to stop) "
-width = max(len(title) + 4, *(vis_len(r) + 2 for r in rendered))
 
-top = f"\033[36m╭─\033[1m{title}\033[0;36m{'─' * (width - len(title) - 1)}╮\033[0m"
-bot = f"\033[36m╰{'─' * width}╯\033[0m"
+def build_banner(max_cols: int | None) -> list[str]:
+    natural_width = max(len(title) + 4, *(vis_len(r) + 2 for r in rendered))
+    width = min(natural_width, max(20, max_cols - 2)) if max_cols else natural_width
+    shown_title = title if len(title) <= width - 2 else title[: max(1, width - 3)] + "… "
+    fill = max(0, width - len(shown_title) - 1)
+    top = f"\033[36m╭─\033[1m{shown_title}\033[0;36m{'─' * fill}╮\033[0m"
+    bot = f"\033[36m╰{'─' * width}╯\033[0m"
+    box = [top]
+    for r in rendered:
+        clipped = truncate_ansi(r, width)
+        pad = max(0, width - vis_len(clipped))
+        box.append(f"\033[36m│\033[0m{clipped}{' ' * pad}\033[36m│\033[0m")
+    box.append(bot)
+    return box
 
-print()
-print(top)
-print(f"\033[36m│\033[0m{' ' * width}\033[36m│\033[0m")
-for r in rendered:
-    pad = width - vis_len(r)
-    print(f"\033[36m│\033[0m{r}{' ' * pad}\033[36m│\033[0m")
-print(f"\033[36m│\033[0m{' ' * width}\033[36m│\033[0m")
-print(bot)
-print()
+is_tty = sys.stdout.isatty()
+health_url = f"{server_origin}/api/health"
+stop_requested = False
+resized = False
+pinned = False
+
+def set_pty_size(fd: int, rows: int, cols: int) -> None:
+    try:
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", max(4, rows), max(20, cols), 0, 0))
+    except OSError:
+        pass
+
+def handle_stop(_signum, _frame) -> None:
+    global stop_requested
+    stop_requested = True
+
+def handle_winch(_signum, _frame) -> None:
+    global resized
+    resized = True
+
+signal.signal(signal.SIGINT, handle_stop)
+signal.signal(signal.SIGTERM, handle_stop)
+if hasattr(signal, "SIGWINCH"):
+    signal.signal(signal.SIGWINCH, handle_winch)
+
+def write_stdout(data: bytes) -> None:
+    if not data:
+        return
+    view = memoryview(data)
+    while view:
+        try:
+            written = os.write(sys.stdout.fileno(), view)
+            view = view[written:]
+        except BlockingIOError:
+            select.select([], [sys.stdout.fileno()], [], 0.05)
+        except OSError:
+            return
+
+def draw_pinned(clear_all: bool) -> tuple[bool, int, int]:
+    global pinned
+    size = shutil.get_terminal_size((100, 30))
+    cols, rows = size.columns, size.lines
+    box = build_banner(cols)
+    scroll_top = len(box) + 2  # 1-based row after box + 1 blank separator row
+    if rows < scroll_top + 3:
+        if pinned:
+            write_stdout(b"\033[r")
+            pinned = False
+        if clear_all:
+            write_stdout(("\n" + "\n".join(box) + "\n\n").encode())
+        return False, rows, cols
+
+    parts = []
+    if clear_all:
+        parts.append("\033[2J\033[H")
+    else:
+        parts.append("\033[r\033[H")
+    for line in box:
+        parts.append(f"\033[2K{line}\r\n")
+    parts.append("\033[2K\r\n")
+    parts.append(f"\033[{scroll_top};{rows}r")
+    if clear_all:
+        parts.append(f"\033[{scroll_top};1H")
+    else:
+        parts.append(f"\033[{rows};1H")
+    write_stdout("".join(parts).encode())
+    pinned = True
+    return True, max(4, rows - scroll_top + 1), cols
+
+def restore_terminal() -> None:
+    global pinned
+    if not is_tty:
+        return
+    if pinned:
+        rows = shutil.get_terminal_size((100, 30)).lines
+        write_stdout(f"\033[r\033[{rows};1H\n".encode())
+        pinned = False
+
+master_fd, slave_fd = pty.openpty()
+init_size = shutil.get_terminal_size((100, 30))
+set_pty_size(slave_fd, init_size.lines, init_size.columns)
+
+proc = subprocess.Popen(
+    ["./target/debug/canopy-server"],
+    stdin=subprocess.DEVNULL,
+    stdout=slave_fd,
+    stderr=slave_fd,
+    start_new_session=True,
+)
+os.close(slave_fd)
+
+def terminate_server() -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + 5.0
+    while proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.wait()
+
+def read_available(fd: int) -> tuple[bytes, bool]:
+    chunks = []
+    eof = False
+    while True:
+        r, _, _ = select.select([fd], [], [], 0)
+        if not r:
+            break
+        try:
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                eof = True
+                break
+            chunks.append(chunk)
+        except OSError as exc:
+            if exc.errno in (errno.EIO, errno.EBADF):
+                eof = True
+            break
+    return b"".join(chunks), eof
+
+def check_health() -> bool:
+    try:
+        with urllib.request.urlopen(health_url, timeout=0.5) as resp:
+            return resp.status == 200
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False
+
+exit_code = 0
+try:
+    startup_buf = bytearray()
+    healthy = False
+    deadline = time.monotonic() + 10.0
+
+    while not stop_requested and time.monotonic() < deadline:
+        data, _ = read_available(master_fd)
+        if data:
+            startup_buf.extend(data)
+        if check_health():
+            healthy = True
+            break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.1)
+
+    if stop_requested:
+        exit_code = 0
+    elif not healthy:
+        if startup_buf:
+            write_stdout(bytes(startup_buf))
+        if proc.poll() is None:
+            sys.stderr.write("canopy-server did not become healthy in time\n")
+        else:
+            sys.stderr.write("canopy-server exited unexpectedly before becoming healthy\n")
+        exit_code = 1
+    else:
+        if is_tty:
+            _, scroll_rows, cols = draw_pinned(clear_all=True)
+            set_pty_size(master_fd, scroll_rows, cols)
+        else:
+            box = build_banner(None)
+            write_stdout(("\n" + "\n".join(box) + "\n\n").encode())
+
+        if startup_buf:
+            write_stdout(bytes(startup_buf))
+
+        while not stop_requested:
+            if resized and is_tty:
+                resized = False
+                _, scroll_rows, cols = draw_pinned(clear_all=False)
+                set_pty_size(master_fd, scroll_rows, cols)
+
+            try:
+                r, _, _ = select.select([master_fd], [], [], 0.2)
+            except InterruptedError:
+                continue
+
+            if r:
+                try:
+                    chunk = os.read(master_fd, 8192)
+                except OSError as exc:
+                    if exc.errno == errno.EIO:
+                        break
+                    raise
+                if not chunk:
+                    break
+                write_stdout(chunk)
+            elif proc.poll() is not None:
+                data, _ = read_available(master_fd)
+                if data:
+                    write_stdout(data)
+                break
+
+        if not stop_requested and proc.poll() is not None:
+            exit_code = proc.returncode or 0
+finally:
+    terminate_server()
+    try:
+        os.close(master_fd)
+    except OSError:
+        pass
+    restore_terminal()
+
+sys.exit(exit_code)
 PY
-
-wait "$server_pid"
