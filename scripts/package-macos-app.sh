@@ -6,6 +6,7 @@ set -euo pipefail
 # Optional signing & notarization environment variables:
 #   APPLE_SIGNING_IDENTITY  Developer ID Application identity (falls back to ad-hoc `-` locally)
 #   APPLE_NOTARY_PROFILE    keychain profile name from `xcrun notarytool store-credentials`
+#   APPLE_NOTARY_KEYCHAIN   optional keychain path containing APPLE_NOTARY_PROFILE
 #
 # Usage:
 #   scripts/package-macos-app.sh [--version 0.1.0] [--profile release|debug] [--universal] [--out-dir dist/release]
@@ -170,20 +171,36 @@ dmg_path="${out_dir}/Canopy-${version}-darwin-${arch_label}.dmg"
 rm -f "${dmg_path}"
 
 echo "Creating ${dmg_path}..."
-hdiutil create \
-    -volname "${app_name}" \
-    -srcfolder "${stage_dir}/dmg-root" \
-    -ov \
-    -format UDZO \
-    "${dmg_path}" >/dev/null
+if diskutil image create from --help >/dev/null 2>&1; then
+    diskutil image create from \
+        --format UDZO \
+        --volumeName "${app_name}" \
+        "${stage_dir}/dmg-root" \
+        "${dmg_path}"
+else
+    src_mb="$(du -sm "${stage_dir}/dmg-root" | awk '{print $1}')"
+    dmg_size_mb=$((src_mb + 64))
+    hdiutil create \
+        -volname "${app_name}" \
+        -srcfolder "${stage_dir}/dmg-root" \
+        -fs HFS+ \
+        -size "${dmg_size_mb}m" \
+        -ov \
+        -format UDZO \
+        "${dmg_path}" >/dev/null
+fi
 
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
     codesign --force --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${dmg_path}"
 
     if [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
         echo "Submitting ${dmg_path} for Apple notarization..."
+        notary_args=(--keychain-profile "${APPLE_NOTARY_PROFILE}")
+        if [[ -n "${APPLE_NOTARY_KEYCHAIN:-}" ]]; then
+            notary_args+=(--keychain "${APPLE_NOTARY_KEYCHAIN}")
+        fi
         xcrun notarytool submit "${dmg_path}" \
-            --keychain-profile "${APPLE_NOTARY_PROFILE}" \
+            "${notary_args[@]}" \
             --wait
         xcrun stapler staple "${dmg_path}"
         xcrun stapler validate "${dmg_path}"
