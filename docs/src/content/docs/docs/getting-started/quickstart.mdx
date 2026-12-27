@@ -16,13 +16,19 @@ When started on localhost without a `canopy.toml`, `canopy-server` automatically
     1. **Install `canopy-server` (also installs the `canopy` CLI)**
 
        ```bash
-       brew install canopy-server
+       brew install canopy-oss/tap/canopy-server
+       ```
+
+       Or install only the standalone `canopy` CLI / TUI / plugin developer tools without the server:
+
+       ```bash
+       brew install canopy-oss/tap/canopy
        ```
 
        Optional native macOS desktop app:
 
        ```bash
-       brew install --cask canopy
+       brew install --cask canopy-oss/tap/canopy
        ```
 
     2. **Start the server**
@@ -36,7 +42,7 @@ When started on localhost without a `canopy.toml`, `canopy-server` automatically
        Or run as a background service:
 
        ```bash
-       brew services start canopy-server
+       brew services start canopy-oss/tap/canopy-server
        ```
 
     3. **Register your passkey**

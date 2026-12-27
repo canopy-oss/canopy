@@ -407,7 +407,7 @@ impl PasskeyService {
             .map_err(|err| PasskeyServiceError::VerificationFailed(err.into()))?;
 
         let now = Utc::now();
-        let credential_id = passkey.cred_id().as_slice().to_vec();
+        let credential_id = passkey.cred_id().to_vec();
 
         let passkey_json = serde_json::to_value(&passkey)
             .map_err(|err| PasskeyServiceError::Internal(err.into()))?;

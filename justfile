@@ -28,8 +28,8 @@ run target *args:
         *) echo "Unknown target: {{target}} (supported: ios)" >&2; exit 1 ;;
     esac
 
-# Build a Docker Hub-ready Canopy server container image (pass `push="true"` for multi-arch publish).
-docker-build image="canopy/canopy-server" tag="latest" platform="linux/amd64,linux/arm64" push="false":
+# Build a GHCR-ready Canopy server container image (pass `push="true"` for multi-arch publish).
+docker-build image="ghcr.io/canopy-oss/canopy-server" tag="latest" platform="linux/amd64,linux/arm64" push="false":
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ "{{push}}" == "true" ]]; then

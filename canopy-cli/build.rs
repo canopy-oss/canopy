@@ -37,7 +37,12 @@ fn embed_web_runtime() {
         .arg("--release");
 
     // Clear Cargo's outer build-script environment overrides that would interfere with cross-compilation.
-    for key in ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", "CARGO_TARGET_DIR"] {
+    for key in [
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTFLAGS",
+        "CARGO_TARGET_DIR",
+        "RUSTC_WORKSPACE_WRAPPER",
+    ] {
         build.env_remove(key);
     }
 

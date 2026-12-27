@@ -1,7 +1,7 @@
 # Canopy server production image with embedded web UI and shipped first-party plugins.
 #
 # Customizing default plugins in a derived image:
-#   FROM ghcr.io/canopy/canopy-server:latest
+#   FROM ghcr.io/canopy-oss/canopy-server:latest
 #   COPY ./my-plugins/*.tgz /etc/canopy/plugins/
 #
 # Shipped plugins live in /usr/local/share/canopy/plugins and are discovered
@@ -21,6 +21,7 @@ RUN apt-get update \
         ca-certificates \
         clang \
         cmake \
+        libdbus-1-dev \
         libssl-dev \
         nodejs \
         npm \

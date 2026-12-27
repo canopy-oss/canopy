@@ -4,7 +4,7 @@ class CanopyServer < Formula
   license "MIT"
   version "0.1.0"
 
-  depends_on "canopy"
+  depends_on "canopy-oss/tap/canopy"
 
   on_macos do
     on_arm do
@@ -45,7 +45,7 @@ class CanopyServer < Formula
   def caveats
     <<~EOS
       Start Canopy in the background:
-        brew services start canopy-server
+        brew services start canopy-oss/tap/canopy-server
 
       Or run in the foreground:
         canopy-server

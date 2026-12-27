@@ -36,7 +36,7 @@ releases:
     timeout: 300
     values:
       - image:
-          repository: {{ env "CANOPY_IMAGE_REPOSITORY" | default "ghcr.io/canopy/canopy-server" | quote }}
+          repository: {{ env "CANOPY_IMAGE_REPOSITORY" | default "ghcr.io/canopy-oss/canopy-server" | quote }}
           tag: {{ env "CANOPY_IMAGE_TAG" | default "" | quote }}
         server:
           replicaCount: {{ .Values.serverReplicas }}

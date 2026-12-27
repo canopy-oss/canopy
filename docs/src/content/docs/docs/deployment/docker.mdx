@@ -5,7 +5,11 @@ description: Build and run the official multi-stage canopy-server container imag
 
 import { Aside } from '@astrojs/starlight/components';
 
-Canopy ships a multi-stage `Dockerfile` that compiles `canopy-server` (including the embedded NSH WebAssembly frontend) and bundles the starter plugins into a minimal `debian:bookworm-slim` runtime image running as non-root user `10001:10001`.
+Canopy publishes official multi-arch (`linux/amd64` and `linux/arm64`) container images to **GitHub Container Registry** at `ghcr.io/canopy-oss/canopy-server`. Each image compiles `canopy-server` (including the embedded NSH WebAssembly frontend) and bundles the starter plugins into a minimal `debian:bookworm-slim` runtime image running as non-root user `10001:10001`.
+
+```bash
+docker pull ghcr.io/canopy-oss/canopy-server:latest
+```
 
 ## Container defaults
 
@@ -32,9 +36,9 @@ Use the `just docker-build` helper from the repository root:
 # Build and load locally
 just docker-build
 
-# Build and push a multi-arch image (linux/amd64 + linux/arm64)
+# Build and push a multi-arch image (linux/amd64 + linux/arm64) to GHCR
 just docker-build \
-  image="ghcr.io/canopy/canopy-server" \
+  image="ghcr.io/canopy-oss/canopy-server" \
   tag="0.1.0" \
   platform="linux/amd64,linux/arm64" \
   push="true"
@@ -52,7 +56,7 @@ docker run --rm -it \
   -e CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK="true" \
   -e CANOPY_SERVER_TENANTS__0__SLUG="default" \
   -e CANOPY_SERVER_TENANTS__0__AUTH__TYPE="passkey" \
-  canopy/canopy-server:latest
+  ghcr.io/canopy-oss/canopy-server:latest
 ```
 
 Then mint a passkey setup link inside the running container:
@@ -71,7 +75,7 @@ docker run -d --name canopy \
   -v ./canopy.toml:/etc/canopy/canopy.toml:ro \
   -v canopy-data:/var/lib/canopy \
   -e CANOPY_SERVER_CONFIG="/etc/canopy/canopy.toml" \
-  canopy/canopy-server:latest serve
+  ghcr.io/canopy-oss/canopy-server:latest serve
 ```
 
 ## Baking custom default plugins into an image
@@ -79,7 +83,7 @@ docker run -d --name canopy \
 To ship your team's custom plugins out of the box, copy their packaged `.tgz` archives into `/etc/canopy/plugins/`:
 
 ```dockerfile
-FROM canopy/canopy-server:latest
+FROM ghcr.io/canopy-oss/canopy-server:latest
 
 COPY ./dist/acme-incident-board-0.1.0.tgz /etc/canopy/plugins/
 COPY ./dist/acme-workspace-1.0.0.tgz /etc/canopy/plugins/

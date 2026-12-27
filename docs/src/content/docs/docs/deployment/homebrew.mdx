@@ -5,15 +5,23 @@ description: Install canopy-server, the canopy CLI, and the native macOS Canopy.
 
 import { Aside, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
 
-Canopy ships Homebrew formulae and a macOS desktop Cask under `deploy/homebrew/`, making local self-hosting a single-command experience.
+Canopy publishes official Homebrew formulae and a macOS desktop Cask to [`canopy-oss/homebrew-tap`](https://github.com/canopy-oss/homebrew-tap), making both standalone CLI installation and local self-hosting a single-command experience.
 
 ## Formulae and Casks
 
-| Artifact | File | What it installs |
+| Artifact | Install command | What it installs |
 | --- | --- | --- |
-| **CLI** | `deploy/homebrew/canopy.rb` | `canopy` binary (TUI, OAuth login, tenant admin, `canopy plugin new/dev/build/add`). |
-| **Server** | `deploy/homebrew/canopy-server.rb` | `canopy-server` (with embedded web UI + WASM), bundled starter `.tgz` plugins in `share/canopy/plugins`, and a `brew services` unit. Automatically installs `canopy`. |
-| **macOS App** | `deploy/homebrew/Casks/canopy.rb` | Native `Canopy.app` desktop client (macOS 13 Ventura or later). |
+| **CLI (standalone)** | `brew install canopy-oss/tap/canopy` | `canopy` binary only (TUI, OAuth login, tenant admin, `canopy plugin new/dev/build/add`)—no server required. |
+| **Server** | `brew install canopy-oss/tap/canopy-server` | `canopy-server` (with embedded web UI + WASM), bundled starter `.tgz` plugins in `share/canopy/plugins`, and a `brew services` unit. Automatically installs `canopy-oss/tap/canopy`. |
+| **macOS App** | `brew install --cask canopy-oss/tap/canopy` | Native `Canopy.app` desktop client (macOS 13 Ventura or later). |
+
+## Installing only the CLI
+
+If you are connecting to a remote Canopy server or developing plugins locally with `canopy plugin dev`, install the CLI independently without `canopy-server`:
+
+```bash
+brew install canopy-oss/tap/canopy
+```
 
 ## Running a local server with Homebrew
 
@@ -22,19 +30,19 @@ Canopy ships Homebrew formulae and a macOS desktop Cask under `deploy/homebrew/`
 1. **Install the server and CLI**
 
    ```bash
-   brew install canopy-server
+   brew install canopy-oss/tap/canopy-server
    ```
 
    Optionally install the native macOS desktop app:
 
    ```bash
-   brew install --cask canopy
+   brew install --cask canopy-oss/tap/canopy
    ```
 
 2. **Start Canopy as a background service**
 
    ```bash
-   brew services start canopy-server
+   brew services start canopy-oss/tap/canopy-server
    ```
 
    Or run it in the foreground during testing:

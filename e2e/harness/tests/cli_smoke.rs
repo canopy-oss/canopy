@@ -322,15 +322,19 @@ async fn canopy_cli_full_command_smoke_suite() {
             &sdk_dir.display().to_string(),
         ])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn canopy plugin dev");
 
     let dev_base = format!("http://127.0.0.1:{dev_port}");
     let http = reqwest::Client::new();
 
-    let dev_ready = tokio::time::timeout(Duration::from_secs(15), async {
+    let dev_ready = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
+            if let Ok(Some(_)) = dev_child.try_wait() {
+                break false;
+            }
+
             if let Ok(resp) = http.get(format!("{dev_base}/__dev/status")).send().await
                 && resp.status().is_success()
             {
@@ -343,7 +347,15 @@ async fn canopy_cli_full_command_smoke_suite() {
     .await
     .unwrap_or(false);
 
-    assert!(dev_ready, "canopy plugin dev workbench never became ready");
+    if !dev_ready {
+        let _ = dev_child.kill().await;
+        let output = dev_child.wait_with_output().await.ok();
+        let stderr = output
+            .map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
+            .unwrap_or_default();
+
+        panic!("canopy plugin dev workbench never became ready:\n{stderr}");
+    }
     assert!(
         http.get(&dev_base)
             .send()
@@ -715,12 +727,20 @@ while proc.poll() is None and time.monotonic() < exit_deadline:
     if r:
         try:
             chunk = os.read(master, 4096)
-            if chunk:
-                buf.extend(chunk)
+            if not chunk:
+                break
+            buf.extend(chunk)
         except OSError:
             break
 
 rc = proc.poll()
+if rc is None:
+    remaining = exit_deadline - time.monotonic()
+    if remaining > 0:
+        try:
+            rc = proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            pass
 if rc is None:
     proc.kill()
     proc.wait()

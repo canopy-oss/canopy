@@ -94,6 +94,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang \
             cmake \
+            libdbus-1-dev \
             libssl-dev \
             pkg-config
 
@@ -195,14 +196,20 @@ jobs:
         run: docker rm -f e2e-postgres e2e-redis >/dev/null 2>&1 || true
 
   build-production-packages:
-    name: Production Release Packages (${{ matrix.os }})
+    name: Production Release Packages (${{ matrix.label }})
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [unit-and-contract, e2e-matrix]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - label: linux-x86_64
+            runner: ubuntu-latest
+          - label: linux-arm64
+            runner: ubuntu-24.04-arm
+          - label: darwin-arm64
+            runner: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -213,6 +220,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang \
             cmake \
+            libdbus-1-dev \
             libssl-dev \
             pkg-config
 
@@ -235,7 +243,7 @@ jobs:
       - name: Cache Cargo & WASM runtime
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-${{ runner.os }}
+          shared-key: release-${{ matrix.label }}
           workspaces: |
             . -> target
             canopy-app-web/runtime -> target
@@ -244,11 +252,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: canopy-app-web/bridge/target
-          key: wasm-bridge-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'canopy-app-web/bridge/**', 'canopy-client/**', 'canopy-host-nsh/**') }}
+          key: wasm-bridge-${{ matrix.label }}-${{ hashFiles('Cargo.lock', 'canopy-app-web/bridge/**', 'canopy-client/**', 'canopy-host-nsh/**') }}
           restore-keys: |
-            wasm-bridge-${{ runner.os }}-
+            wasm-bridge-${{ matrix.label }}-
 
       - name: Configure macOS code signing and notarization
+        id: apple_signing
         if: runner.os == 'macOS'
         env:
           APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
@@ -274,7 +283,12 @@ jobs:
           done
 
           if (( ${#missing[@]} > 0 )); then
-            echo "::error::Missing required macOS signing/notarization GitHub secrets: ${missing[*]}"
+            if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+              echo "::warning::Prerelease tag ${GITHUB_REF_NAME}: missing Apple signing secrets (${missing[*]}). Packaging ad-hoc signed CLI/server tarballs and skipping Canopy.app DMG."
+              echo "enabled=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            echo "::error::Missing required macOS signing/notarization GitHub secrets for stable release ${GITHUB_REF_NAME}: ${missing[*]}"
             exit 1
           fi
 
@@ -315,15 +329,24 @@ jobs:
 
           echo "APPLE_SIGNING_IDENTITY=${APPLE_SIGNING_IDENTITY}" >> "${GITHUB_ENV}"
           echo "APPLE_NOTARY_PROFILE=canopy-notary" >> "${GITHUB_ENV}"
+          echo "enabled=true" >> "${GITHUB_OUTPUT}"
 
       - name: Package server and CLI release tarballs
         run: just package-release version="${GITHUB_REF_NAME#v}"
 
-      - name: Smoke-test packaged server tarball with shipped plugins
+      - name: Smoke-test packaged CLI and server tarballs
         run: |
           stage="$(mktemp -d)"
           trap 'rm -rf "$stage"' EXIT
-          tar -xzf dist/release/canopy-server-*.tar.gz -C "$stage"
+          tar -xzf dist/release/canopy-*-*.tar.gz -C "$stage" --exclude='*server*' || true
+          for tgz in dist/release/canopy-*.tar.gz; do
+            case "$(basename "$tgz")" in
+              canopy-server-*) tar -xzf "$tgz" -C "$stage" ;;
+              *) tar -xzf "$tgz" -C "$stage" ;;
+            esac
+          done
+          cli_root="$(find "$stage" -maxdepth 1 -type d -name 'canopy-*' ! -name 'canopy-server-*' | head -n 1)"
+          "$cli_root/bin/canopy" --version
           server_root="$(find "$stage" -maxdepth 1 -type d -name 'canopy-server-*' | head -n 1)"
           data_dir="$(mktemp -d)"
           CANOPY_SERVER_DATA_DIR="$data_dir" \
@@ -341,7 +364,7 @@ jobs:
           curl -fsS http://localhost:18300/ | grep -q "Canopy"
 
       - name: Package macOS Canopy.app and DMG
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.apple_signing.outputs.enabled == 'true'
         run: |
           just package-macos-app version="${GITHUB_REF_NAME#v}"
           spctl --assess --type execute --verbose=2 dist/release/Canopy.app
@@ -358,31 +381,164 @@ jobs:
       - name: Upload release package artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-packages-${{ runner.os }}
+          name: release-packages-${{ matrix.label }}
           path: |
             dist/release/*.tar.gz
             dist/release/*.dmg
             dist/release/*.sha256
           retention-days: 7
 
+  publish-github-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-production-packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/release
+          pattern: release-packages-*
+          merge-multiple: true
+
+      - name: Generate combined SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cat dist/release/*.sha256 | sort -k2 > dist/release/SHA256SUMS.txt
+          cat dist/release/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          files=(dist/release/*.tar.gz dist/release/*.sha256 dist/release/SHA256SUMS.txt)
+          shopt -s nullglob
+          dmg_files=(dist/release/*.dmg)
+          if (( ${#dmg_files[@]} > 0 )); then
+            files+=("${dmg_files[@]}")
+          fi
+
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            gh release upload "${tag}" "${files[@]}" --clobber
+          else
+            flags=(--generate-notes --title "${tag}")
+            if [[ "${tag}" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "${tag}" "${files[@]}" "${flags[@]}"
+          fi
+
+  publish-homebrew-tap:
+    name: Publish Homebrew Tap
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-github-release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify HOMEBREW_TAP_TOKEN secret
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "${HOMEBREW_TAP_TOKEN}" ]]; then
+            echo "::error::Missing HOMEBREW_TAP_TOKEN secret (fine-grained PAT with Contents: Read and write on canopy-oss/homebrew-tap)"
+            exit 1
+          fi
+
+      - name: Checkout canopy-oss/homebrew-tap
+        uses: actions/checkout@v4
+        with:
+          repository: canopy-oss/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/release
+          pattern: release-packages-*
+          merge-multiple: true
+
+      - name: Render Homebrew formulae and cask
+        run: |
+          bash scripts/render-homebrew-tap.sh \
+            --version "${GITHUB_REF_NAME#v}" \
+            --dist-dir dist/release \
+            --out-dir homebrew-tap \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tap "canopy-oss/tap"
+
+      - name: Commit and push updated tap formulae
+        working-directory: homebrew-tap
+        run: |
+          set -euo pipefail
+          git config user.name "canopy-release-bot"
+          git config user.email "release-bot@canopy-oss.github.io"
+          git add Formula/ Casks/ 2>/dev/null || git add Formula/
+          if git diff --cached --quiet; then
+            echo "No Homebrew tap changes to commit."
+            exit 0
+          fi
+          git commit -m "chore: release ${GITHUB_REF_NAME}"
+          git push origin HEAD:main
+
   build-production-docker:
-    name: Production Docker Image
+    name: Production Docker Image (${{ matrix.platform }})
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [unit-and-contract, e2e-matrix]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            cache_scope: docker-amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            cache_scope: docker-arm64
     steps:
       - uses: actions/checkout@v4
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: Build production canopy-server image with GHA cache
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/canopy-oss/canopy-server
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build production canopy-server image for smoke test
         uses: docker/build-push-action@v6
         with:
           context: .
+          platforms: ${{ matrix.platform }}
           load: true
-          tags: canopy/canopy-server:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: canopy-server:smoke
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
 
       - name: Smoke-test production container
         run: |
@@ -390,7 +546,7 @@ jobs:
             -p 127.0.0.1:18400:3000 \
             -e CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK=true \
             -e CANOPY_SERVER_PUBLIC_ORIGIN=http://localhost:18400 \
-            canopy/canopy-server:ci
+            canopy-server:smoke
           trap 'docker rm -f canopy-ci-smoke >/dev/null 2>&1 || true' EXIT
           for _ in $(seq 1 60); do
             if curl -fsS http://localhost:18400/api/health >/dev/null 2>&1; then
@@ -400,3 +556,84 @@ jobs:
           done
           curl -fsS http://localhost:18400/api/health >/dev/null
           curl -fsS http://localhost:18400/ | grep -q "Canopy"
+
+      - name: Push architecture image by digest to GHCR
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=ghcr.io/canopy-oss/canopy-server,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+
+      - name: Export pushed image digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.push.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload image digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-digest-${{ matrix.cache_scope }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-production-docker-manifest:
+    name: Publish Multi-Arch GHCR Manifest
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-production-docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download architecture digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: docker-digest-*
+          merge-multiple: true
+
+      - name: Generate release tags and OCI annotations
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/canopy-oss/canopy-server
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          annotations-levels: index,manifest
+
+      - name: Create and push multi-arch manifest list
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          ANNOTATIONS: ${{ steps.meta.outputs.annotations }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r tag; do
+            [[ -n "${tag}" ]] && args+=(-t "${tag}")
+          done <<< "${TAGS}"
+          while IFS= read -r annotation; do
+            [[ -n "${annotation}" ]] && args+=(--annotation "${annotation}")
+          done <<< "${ANNOTATIONS}"
+          for file in /tmp/digests/*; do
+            args+=("ghcr.io/canopy-oss/canopy-server@sha256:$(basename "${file}")")
+          done
+          docker buildx imagetools create "${args[@]}"

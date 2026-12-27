@@ -347,10 +347,10 @@ fn resolve_web_assets(
         let wasm = zstd::stream::decode_all(EMBEDDED_WASM_ZST)
             .map_err(|err| PluginDevError::WebAssetsNotFound(err.to_string()))?;
 
-        return Ok(WebRuntimeAssets::Embedded {
+        Ok(WebRuntimeAssets::Embedded {
             js: EMBEDDED_JS,
             wasm: Arc::new(wasm),
-        });
+        })
     }
 
     #[cfg(not(feature = "embed-web-runtime"))]

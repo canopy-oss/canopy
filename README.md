@@ -33,10 +33,13 @@
 
 ```bash
 # Install canopy-server (includes the canopy CLI and starter plugins)
-brew install canopy-server
+brew install canopy-oss/tap/canopy-server
+
+# Or install only the standalone CLI / TUI / plugin SDK without the server
+brew install canopy-oss/tap/canopy
 
 # Start in the background (or run `canopy-server` in the foreground)
-brew services start canopy-server
+brew services start canopy-oss/tap/canopy-server
 
 # Register your local WebAuthn passkey and open http://localhost:3000
 canopy-server tenant setup --open
