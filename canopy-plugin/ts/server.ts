@@ -129,6 +129,7 @@ if (typeof reflectObj.metadata !== "function") {
   };
 }
 
+/** JSON Schema object generated from `@field`, `@optional`, `@param`, and `@rpc` decorators. */
 export interface JsonSchema {
   type: string;
   description?: string;
@@ -145,6 +146,7 @@ export interface JsonSchema {
   items?: JsonSchema;
 }
 
+/** Runtime constructor accepted by schema decorator options for type inference. */
 export type TypeConstructor =
   | StringConstructor
   | NumberConstructor
@@ -153,6 +155,7 @@ export type TypeConstructor =
   | ArrayConstructor
   | (abstract new (...args: any[]) => any);
 
+/** Additional JSON Schema constraints passed to `@field`, `@optional`, and `@param`. */
 export interface SchemaOptions {
   /** Marks a numeric field or parameter as an integer (`type: "integer"`). */
   integer?: boolean;
@@ -162,11 +165,17 @@ export interface SchemaOptions {
   items?: TypeConstructor;
   /** Explicit JSON Schema format (e.g. `"uuid"`, `"date-time"`). */
   format?: string;
+  /** Inclusive lower bound for numeric values. */
   minimum?: number;
+  /** Inclusive upper bound for numeric values. */
   maximum?: number;
+  /** Minimum character length for string values. */
   minLength?: number;
+  /** Maximum character length for string values. */
   maxLength?: number;
+  /** Regular expression pattern constraint for string values. */
   pattern?: string;
+  /** Allowed string enumeration values. */
   enum?: string[];
   /** Explicit type constructor override when TypeScript metadata emits `Object`. */
   type?: TypeConstructor;
@@ -421,8 +430,11 @@ export function event(description?: string): PropertyDecorator {
   };
 }
 
+/** Options passed to `@service(description, options)`. */
 export interface ServiceOptions<Config extends object = any, Events extends object = any> {
+  /** DTO class describing the instance configuration JSON Schema. */
   config?: abstract new (...args: any[]) => Config;
+  /** Descriptor class decorated with `@event` declaring emitted plugin events. */
   events?: abstract new (...args: any[]) => Events;
 }
 
@@ -449,61 +461,99 @@ export function service<Config extends object = any, Events extends object = any
   };
 }
 
+/** Persisted object record returned by `CanopyRuntime` storage methods. */
 export interface StoredObject<T = unknown> extends Omit<StoredObjectWire, "value"> {
+  /** Deserialized JSON payload stored at `key`. */
   value: T;
 }
 
+/** Cursor-paginated page of stored objects returned by `queryObjects`. */
 export interface ObjectPage<T = unknown> {
+  /** Matching objects in the requested sort direction. */
   objects: StoredObject<T>[];
+  /** Opaque cursor for fetching the next page, or `null` at the end. */
   next: ObjectCursorWire | null;
 }
 
+/** Plugin metadata summary returned by `describePlugin`. */
 export interface PluginManifestWire {
   description?: string | null;
   config_schema?: JsonSchema | null;
 }
 
+/** Transactional host runtime exposed to `CanopyPlugin` instances as `this.runtime`. */
 export interface CanopyRuntime {
+  /** Upserts an object at `input.key` and returns the stored record with its incremented revision. */
   putObject<T = unknown>(input: {
     key: CompositeKeyWire;
     value: T;
   }): Promise<StoredObject<T>>;
+  /** Fetches a single stored object by composite key, or `null` if absent. */
   getObject<T = unknown>(key: CompositeKeyWire): Promise<StoredObject<T> | null>;
+  /** Queries objects within a collection using optional range bounds, cursor, limit, and direction. */
   queryObjects<T = unknown>(query: ObjectQueryRequest): Promise<ObjectPage<T>>;
+  /** Deletes a stored object by composite key and returns the removed record, or `null` if absent. */
   deleteObject<T = unknown>(key: CompositeKeyWire): Promise<StoredObject<T> | null>;
+  /** Creates a direct child plugin instance parented to the current instance. */
   createInstance(input: NewPluginInstanceRequest): Promise<PluginInstanceRecord>;
+  /** Lists direct child plugin instances with optional plugin filter and cursor pagination. */
   listChildren(query: ChildQueryRequest): Promise<ChildPageWire>;
+  /** Fetches a direct child plugin instance by ID, or `null` if not found. */
   getChildInstance(id: string): Promise<PluginInstanceRecord | null>;
+  /** Deletes a direct child plugin instance and returns its record, or `null` if not found. */
   deleteChildInstance(id: string): Promise<PluginInstanceRecord | null>;
+  /** Merges `patch` into the current plugin instance's metadata (`null` values delete keys). */
   updateMetadata(patch: Record<string, unknown>): Promise<PluginInstanceRecord>;
+  /** Merges `patch` into a direct child plugin instance's configuration. */
   updateChildConfig(id: string, patch: Record<string, unknown>): Promise<PluginInstanceRecord>;
+  /** Sets the access policy (`inherited`, `public`, or `membership`) on a direct child instance. */
   updateChildAccessPolicy(
     id: string,
     policy: AccessPolicyWire,
   ): Promise<PluginInstanceRecord>;
+  /** Creates an ACP agent session with optional event subscriptions and returns its session ID. */
   createAgentSession(session: NewAgentSessionRequest): Promise<string>;
+  /** Fetches a single tenant user profile by ID, or `null` if absent. */
   getUser(id: string): Promise<UserProfileWire | null>;
+  /** Fetches multiple tenant user profiles by ID. */
   getUsers(ids: string[]): Promise<UserProfileWire[]>;
+  /** Lists tenant users with optional search query, user kind filters, and pagination. */
   listUsers(query?: UserQueryRequest): Promise<UserPageWire>;
+  /** Returns description and configuration schema metadata for an installed plugin, or `null`. */
   describePlugin(name: string): Promise<PluginManifestWire | null>;
+  /** Lists all plugins installed in the current tenant. */
   listInstalledPlugins(): Promise<InstalledPluginWire[]>;
+  /** Creates a new LiveObject CRDT document owned by the current plugin instance. */
   createLiveObject(input: CreateLiveObjectRequest): Promise<LiveObjectRecordWire>;
+  /** Fetches an existing named LiveObject or creates it with optional initial CRDT operations. */
   getOrCreateLiveObject(input: GetOrCreateLiveObjectRequest): Promise<LiveObjectRecordWire>;
+  /** Looks up a LiveObject record by ID or name, or returns `null`. */
   getLiveObject(ref: LiveObjectRefWire): Promise<LiveObjectRecordWire | null>;
+  /** Lists LiveObjects owned by the current instance with optional kind filter and pagination. */
   listLiveObjects(query: LiveObjectQueryRequest): Promise<LiveObjectPageWire>;
+  /** Deletes a LiveObject owned by the current instance and returns its record, or `null`. */
   deleteLiveObject(id: string): Promise<LiveObjectRecordWire | null>;
+  /** Reads the current materialized snapshot of a LiveObject, or returns `null`. */
   readLiveObject<T = unknown>(
     id: string,
   ): Promise<(Omit<LiveObjectSnapshotWire, "value"> & { value: T }) | null>;
+  /** Applies a batch of CRDT operations to a LiveObject within the current RPC transaction. */
   mutateLiveObject(id: string, ops: LiveOp[]): Promise<MutateLiveObjectResponse>;
 }
 
+/** Per-invocation execution context passed to `CanopyPlugin` constructors. */
 export interface RpcContext<Config = Record<string, unknown>> {
+  /** Active tenant UUID. */
   tenantId: string;
+  /** Authenticated caller user UUID. */
   userId: string;
+  /** Target plugin instance UUID. */
   instanceId: string;
+  /** Deserialized instance configuration object. */
   config: Config;
+  /** Transactional runtime API bound to this invocation. */
   runtime: CanopyRuntime;
+  /** Buffers a live event for publication if the RPC transaction commits. */
   emitEvent(name: string, payload: unknown, access?: AccessPolicyWire): void;
 }
 
@@ -515,40 +565,49 @@ export class CanopyError {
     public readonly details?: unknown,
   ) {}
 
+  /** Creates an `"invalid_argument"` error. */
   static invalidArgument(message: string, details?: unknown) {
     return new CanopyError(RpcCode.InvalidArgument, message, details);
   }
 
+  /** Creates a `"not_found"` error. */
   static notFound(message: string, details?: unknown) {
     return new CanopyError(RpcCode.NotFound, message, details);
   }
 
+  /** Creates a `"conflict"` error. */
   static conflict(message: string, details?: unknown) {
     return new CanopyError(RpcCode.Conflict, message, details);
   }
 
+  /** Creates a `"permission_denied"` error. */
   static permissionDenied(message: string, details?: unknown) {
     return new CanopyError(RpcCode.PermissionDenied, message, details);
   }
 
+  /** Creates an `"unimplemented"` error. */
   static unimplemented(message: string, details?: unknown) {
     return new CanopyError(RpcCode.Unimplemented, message, details);
   }
 
+  /** Creates an `"internal"` error. */
   static internal(message: string, details?: unknown) {
     return new CanopyError(RpcCode.Internal, message, details);
   }
 }
 
+/** Type-level specification linking a `CanopyPlugin` subclass to its config and events classes. */
 export interface CanopyPluginSpec {
   config?: object;
   events?: object;
 }
 
+/** Extracts the config type from a `CanopyPluginSpec`. */
 export type PluginConfig<Spec extends CanopyPluginSpec> = Spec extends { config: infer C }
   ? C
   : Record<string, unknown>;
 
+/** Extracts the events map type from a `CanopyPluginSpec`. */
 export type PluginEvents<Spec extends CanopyPluginSpec> = Spec extends { events: infer E }
   ? E
   : Record<string, unknown>;
@@ -561,12 +620,19 @@ export type PluginEvents<Spec extends CanopyPluginSpec> = Spec extends { events:
  * the default-exported subclass.
  */
 export abstract class CanopyPlugin<Spec extends CanopyPluginSpec = {}> {
+  /** @internal */
   declare readonly __config?: PluginConfig<Spec>;
+  /** @internal */
   declare readonly __events?: PluginEvents<Spec>;
+  /** Active tenant UUID for the current RPC call. */
   protected readonly tenantId: string;
+  /** Authenticated caller user UUID for the current RPC call. */
   protected readonly userId: string;
+  /** Target plugin instance UUID for the current RPC call. */
   protected readonly instanceId: string;
+  /** Deserialized configuration for this plugin instance. */
   protected readonly config: PluginConfig<Spec>;
+  /** Transactional host runtime API for storage, LiveObjects, children, users, and agents. */
   protected readonly runtime: CanopyRuntime;
   private readonly _emitEvent: RpcContext<PluginConfig<Spec>>["emitEvent"];
 
@@ -579,6 +645,7 @@ export abstract class CanopyPlugin<Spec extends CanopyPluginSpec = {}> {
     this._emitEvent = ctx.emitEvent;
   }
 
+  /** Buffers a typed plugin event for publication when the current RPC transaction commits. */
   protected emitEvent<K extends keyof PluginEvents<Spec> & string>(
     name: K,
     payload: PluginEvents<Spec>[K],

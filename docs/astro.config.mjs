@@ -1,6 +1,31 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+import { createStarlightTypeDocPlugin } from 'starlight-typedoc';
 import tailwindcss from '@tailwindcss/vite';
+
+const [clientTypeDocPlugin, clientTypeDocSidebarGroup] = createStarlightTypeDocPlugin();
+const [serverTypeDocPlugin, serverTypeDocSidebarGroup] = createStarlightTypeDocPlugin();
+const [liveTypeDocPlugin, liveTypeDocSidebarGroup] = createStarlightTypeDocPlugin();
+
+const sharedTypeDocConfig = {
+  readme: 'none',
+  skipErrorChecking: true,
+  excludeProtected: false,
+  useCodeBlocks: true,
+  parametersFormat: 'table',
+  interfacePropertiesFormat: 'table',
+  typeAliasPropertiesFormat: 'table',
+  enumMembersFormat: 'table',
+  propertyMembersFormat: 'table',
+  externalSymbolLinkMappings: {
+    nsh: {
+      '*': 'https://nsh.dev',
+    },
+    'nsh/base': {
+      '*': 'https://nsh.dev',
+    },
+  },
+};
 
 const site = process.env.SITE_URL || 'https://canopy-oss.github.io';
 const base = process.env.BASE_PATH || '/';
@@ -27,6 +52,47 @@ export default defineConfig({
         baseUrl: `${repoUrl}/edit/main/docs/`,
       },
       customCss: ['./src/styles/starlight.css'],
+      plugins: [
+        clientTypeDocPlugin({
+          entryPoints: ['../canopy-plugin/ts/client.ts'],
+          tsconfig: './tsconfig.typedoc.json',
+          output: 'docs/plugin-development/sdk-api/client',
+          sidebar: {
+            label: '@canopy/plugin-sdk/client',
+            collapsed: true,
+          },
+          typeDoc: {
+            ...sharedTypeDocConfig,
+            name: '@canopy/plugin-sdk/client',
+          },
+        }),
+        serverTypeDocPlugin({
+          entryPoints: ['../canopy-plugin/ts/server.ts'],
+          tsconfig: './tsconfig.typedoc.json',
+          output: 'docs/plugin-development/sdk-api/server',
+          sidebar: {
+            label: '@canopy/plugin-sdk/server',
+            collapsed: true,
+          },
+          typeDoc: {
+            ...sharedTypeDocConfig,
+            name: '@canopy/plugin-sdk/server',
+          },
+        }),
+        liveTypeDocPlugin({
+          entryPoints: ['../canopy-plugin/ts/live.ts'],
+          tsconfig: './tsconfig.typedoc.json',
+          output: 'docs/plugin-development/sdk-api/live',
+          sidebar: {
+            label: '@canopy/plugin-sdk/live',
+            collapsed: true,
+          },
+          typeDoc: {
+            ...sharedTypeDocConfig,
+            name: '@canopy/plugin-sdk/live',
+          },
+        }),
+      ],
       head: [
         {
           tag: 'link',
@@ -96,9 +162,18 @@ export default defineConfig({
             { label: 'Plugin Architecture', slug: 'docs/plugin-development/architecture' },
             { label: 'Build Your First Plugin', slug: 'docs/plugin-development/tutorial' },
             { label: 'Local Dev Workbench', slug: 'docs/plugin-development/workbench' },
-            { label: 'Server SDK Reference', slug: 'docs/plugin-development/server-sdk' },
-            { label: 'Frontend SDK Reference', slug: 'docs/plugin-development/frontend-sdk' },
+            { label: 'Server SDK Guide', slug: 'docs/plugin-development/server-sdk' },
+            { label: 'Frontend SDK & NSH UI', slug: 'docs/plugin-development/frontend-sdk' },
             { label: 'Sandbox & Packaging', slug: 'docs/plugin-development/sandbox-packaging' },
+            {
+              label: 'SDK API Reference',
+              collapsed: true,
+              items: [
+                clientTypeDocSidebarGroup,
+                serverTypeDocSidebarGroup,
+                liveTypeDocSidebarGroup,
+              ],
+            },
           ],
         },
         {

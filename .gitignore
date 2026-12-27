@@ -15,6 +15,7 @@ plugins/*/dist/
 docs/dist/
 docs/.astro/
 docs/node_modules/
+docs/src/content/docs/docs/plugin-development/sdk-api/
 e2e/web/node_modules/
 e2e/web/test-results/
 e2e/web/playwright-report/

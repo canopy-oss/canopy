@@ -13,6 +13,7 @@ export {
   type ServiceEvent,
   type ServiceEventHandlers,
   type ServiceEvents,
+  type TenantSummary,
 } from "./provider.tsx";
 
 export { PluginSurface, type PluginSurfaceProps } from "./surface.tsx";

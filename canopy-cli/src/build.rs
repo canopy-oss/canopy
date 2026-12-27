@@ -11,6 +11,9 @@ pub mod normalized_path;
 
 pub use normalized_path::{NormalizedPath, NormalizedPathError};
 
+/// Host-provided NSH virtual module names that plugins must not declare in `package.json`.
+const HOST_PROVIDED_NSH_PACKAGES: &[&str] = &["nsh", "nsh-longbridge"];
+
 /// Canopy plugin metadata embedded in `package.json`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct PluginPackageManifest {
@@ -20,6 +23,14 @@ pub struct PluginPackageManifest {
     pub description: Option<String>,
     #[serde(default)]
     pub canopy: CanopyManifestConfig,
+    #[serde(default)]
+    pub dependencies: HashMap<String, serde_json::Value>,
+    #[serde(default, rename = "devDependencies")]
+    pub dev_dependencies: HashMap<String, serde_json::Value>,
+    #[serde(default, rename = "peerDependencies")]
+    pub peer_dependencies: HashMap<String, serde_json::Value>,
+    #[serde(default, rename = "optionalDependencies")]
+    pub optional_dependencies: HashMap<String, serde_json::Value>,
 }
 
 /// Optional `"canopy"` configuration section inside `package.json`.
@@ -86,12 +97,49 @@ pub(crate) fn read_package_manifest(
         ))
     })?;
 
-    serde_json::from_str(&raw_manifest).map_err(|error| {
+    let manifest: PluginPackageManifest = serde_json::from_str(&raw_manifest).map_err(|error| {
         PluginBuildError::Manifest(anyhow::anyhow!(
             "invalid {}: {error}",
             manifest_path.display()
         ))
-    })
+    })?;
+
+    validate_host_provided_dependencies(&manifest, manifest_path)?;
+
+    Ok(manifest)
+}
+
+/// Rejects `nsh` and `nsh-longbridge` entries in `package.json` dependency sections.
+fn validate_host_provided_dependencies(
+    manifest: &PluginPackageManifest,
+    manifest_path: &Path,
+) -> Result<(), PluginBuildError> {
+    let sections = [
+        ("dependencies", &manifest.dependencies),
+        ("devDependencies", &manifest.dev_dependencies),
+        ("peerDependencies", &manifest.peer_dependencies),
+        ("optionalDependencies", &manifest.optional_dependencies),
+    ];
+
+    let mut disallowed = Vec::new();
+
+    for (section, deps) in sections {
+        for pkg in HOST_PROVIDED_NSH_PACKAGES {
+            if deps.contains_key(*pkg) {
+                disallowed.push(format!("'{pkg}' in {section}"));
+            }
+        }
+    }
+
+    if !disallowed.is_empty() {
+        return Err(PluginBuildError::Manifest(anyhow::anyhow!(
+            "{} must not declare host-provided NSH packages ({}). Canopy provides 'nsh', 'nsh/base', and 'nsh-longbridge' at runtime and ships their TypeScript declarations inside '@canopy/plugin-sdk'. Remove them from package.json and extend '@canopy/plugin-sdk/tsconfig.json'.",
+            manifest_path.display(),
+            disallowed.join(", "),
+        )));
+    }
+
+    Ok(())
 }
 
 /// Compiles a plugin project's frontend TSX, optional QuickJS server module, and static assets into memory.
@@ -655,5 +703,60 @@ export default class DemoService extends CanopyPlugin {
         assert!(server_js.contains("design:paramtypes"), "{server_js}");
         assert!(server_js.contains("design:type"), "{server_js}");
         assert!(!server_js.contains("nsh:rt"), "{server_js}");
+    }
+
+    #[test]
+    fn manifest_rejects_host_provided_nsh_dependencies() {
+        let temp = tempfile::tempdir().unwrap();
+        let manifest_path = temp.path().join("package.json");
+
+        fs::write(
+            &manifest_path,
+            r#"{
+  "name": "@acme/bad-deps",
+  "version": "1.0.0",
+  "dependencies": {
+    "@canopy/plugin-sdk": "^0.1.0",
+    "nsh": "^0.9.0"
+  },
+  "devDependencies": {
+    "nsh-longbridge": "^0.1.0"
+  }
+}"#,
+        )
+        .unwrap();
+
+        let err = read_package_manifest(&manifest_path).unwrap_err();
+        let message = err.to_string();
+
+        assert!(message.contains("'nsh' in dependencies"), "{message}");
+        assert!(
+            message.contains("'nsh-longbridge' in devDependencies"),
+            "{message}"
+        );
+        assert!(message.contains("@canopy/plugin-sdk"), "{message}");
+    }
+
+    #[test]
+    fn manifest_allows_sdk_and_regular_dependencies() {
+        let temp = tempfile::tempdir().unwrap();
+        let manifest_path = temp.path().join("package.json");
+
+        fs::write(
+            &manifest_path,
+            r#"{
+  "name": "@acme/good-deps",
+  "version": "1.0.0",
+  "dependencies": {
+    "@canopy/plugin-sdk": "^0.1.0",
+    "zod": "^3.23.0"
+  }
+}"#,
+        )
+        .unwrap();
+
+        let manifest = read_package_manifest(&manifest_path).unwrap();
+
+        assert_eq!(manifest.name.as_str(), "@acme/good-deps");
     }
 }

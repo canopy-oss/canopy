@@ -44,6 +44,8 @@ Shell-level capabilities (`canopy.shell.login`, `canopy.shell.logout`, `canopy.s
 
 ### Build locally
 
+Plugins only need `@canopy/plugin-sdk` in `package.json`—do not list `nsh` or `nsh-longbridge` as npm dependencies, because `canopy plugin build` provides them as host virtual modules and rejects manifests that declare them.
+
 ```bash
 # Typecheck
 npx tsc -p ./my-plugin/tsconfig.json --noEmit

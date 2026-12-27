@@ -67,34 +67,41 @@ export interface LiveTreeNodeSnapshot<
   children: LiveTreeNodeSnapshot<Meta>[];
 }
 
+/** Schema descriptor for a CRDT LWW map root container. */
 export interface LiveMapSchema<T extends Record<string, unknown> = Record<string, unknown>> {
   readonly kind: "map";
   readonly _type?: T;
 }
 
+/** Schema descriptor for a CRDT ordered list root container. */
 export interface LiveListSchema<T = unknown> {
   readonly kind: "list";
   readonly _type?: T;
 }
 
+/** Schema descriptor for a CRDT reorderable movable-list root container. */
 export interface LiveMovableListSchema<T = unknown> {
   readonly kind: "movable_list";
   readonly _type?: T;
 }
 
+/** Schema descriptor for a CRDT movable hierarchy tree root container. */
 export interface LiveTreeSchema<Meta extends Record<string, unknown> = Record<string, unknown>> {
   readonly kind: "tree";
   readonly _type?: Meta;
 }
 
+/** Schema descriptor for a CRDT collaborative text root container. */
 export interface LiveTextSchema {
   readonly kind: "text";
 }
 
+/** Schema descriptor for a CRDT commutative counter root container. */
 export interface LiveCounterSchema {
   readonly kind: "counter";
 }
 
+/** Union of supported root container schema descriptors. */
 export type LiveRootFieldSchema =
   | LiveMapSchema<any>
   | LiveListSchema<any>
@@ -103,6 +110,7 @@ export type LiveRootFieldSchema =
   | LiveTextSchema
   | LiveCounterSchema;
 
+/** Map of root container names to their CRDT schema descriptors. */
 export type LiveSchemaDef = Record<string, LiveRootFieldSchema>;
 
 /** Declarative CRDT document schema shared between server RPCs and client views. */
@@ -169,33 +177,53 @@ export function liveSchema<S extends LiveSchemaDef>(kind: string, roots: S): Liv
 
 /** Typed mutation handle for a CRDT map container. */
 export interface LiveMapTx<T extends Record<string, unknown> = Record<string, unknown>> {
+  /** Sets a typed key-value entry on the map. */
   set<K extends keyof T & string>(key: K, value: T[K]): this;
+  /** Sets an untyped key-value entry on the map. */
   set(key: string, value: unknown): this;
+  /** Deletes a key from the map. */
   delete(key: string): this;
+  /** Creates a nested CRDT child container at `key`. */
   setContainer(key: string, kind: ContainerKind): this;
+  /** Returns a nested map transaction handle for `key`. */
   map<N extends Record<string, unknown> = Record<string, unknown>>(key: string): LiveMapTx<N>;
+  /** Returns a nested list transaction handle for `key`. */
   list<N = unknown>(key: string): LiveListTx<N>;
+  /** Returns a nested movable-list transaction handle for `key`. */
   movableList<N = unknown>(key: string): LiveMovableListTx<N>;
+  /** Returns a nested tree transaction handle for `key`. */
   tree<M extends Record<string, unknown> = Record<string, unknown>>(key: string): LiveTreeTx<M>;
+  /** Returns a nested text transaction handle for `key`. */
   text(key: string): LiveTextTx;
+  /** Returns a nested counter transaction handle for `key`. */
   counter(key: string): LiveCounterTx;
 }
 
 /** Typed mutation handle for a CRDT list container. */
 export interface LiveListTx<T = unknown> {
+  /** Inserts `value` at zero-based `index`. */
   insert(index: number, value: T): this;
+  /** Appends `value` to the end of the list. */
   push(value: T): this;
+  /** Deletes `len` items (default `1`) starting at `index`. */
   delete(index: number, len?: number): this;
+  /** Inserts a nested CRDT child container at `index`. */
   insertContainer(index: number, kind: ContainerKind): this;
 }
 
 /** Typed mutation handle for a CRDT movable list container. */
 export interface LiveMovableListTx<T = unknown> {
+  /** Inserts `value` at zero-based `index`. */
   insert(index: number, value: T): this;
+  /** Appends `value` to the end of the list. */
   push(value: T): this;
+  /** Replaces the item at `index` in place. */
   set(index: number, value: T): this;
+  /** Moves the item at `from` to `to`. */
   move(from: number, to: number): this;
+  /** Deletes `len` items (default `1`) starting at `index`. */
   delete(index: number, len?: number): this;
+  /** Inserts a nested CRDT child container at `index`. */
   insertContainer(index: number, kind: ContainerKind): this;
 }
 
@@ -203,31 +231,45 @@ export interface LiveMovableListTx<T = unknown> {
 export interface LiveTreeCreateOptions<
   Meta extends Record<string, unknown> = Record<string, unknown>,
 > {
+  /** Parent node ID, or `null` to insert at the tree root. */
   parent?: string | null;
+  /** Optional zero-based sibling insertion index. */
   index?: number;
+  /** Initial key-value metadata written to the node's attached map. */
   meta?: Partial<Meta>;
+  /** Optional temporary client reference ID reconciled after commit. */
   clientRef?: string;
 }
 
 /** Typed mutation handle for a CRDT movable tree container. */
 export interface LiveTreeTx<Meta extends Record<string, unknown> = Record<string, unknown>> {
+  /** Creates a new tree node and returns its temporary client reference ID. */
   create(options?: LiveTreeCreateOptions<Meta>): string;
+  /** Moves an existing node to a new parent and/or sibling index. */
   move(nodeId: string, options: { parent?: string | null; index?: number }): this;
+  /** Deletes a node and its subtree. */
   delete(nodeId: string): this;
+  /** Returns the CRDT map handle for a node's metadata. */
   meta(nodeId: string): LiveMapTx<Meta>;
 }
 
 /** Typed mutation handle for a CRDT text container. */
 export interface LiveTextTx {
+  /** Inserts `text` at character offset `index`. */
   insert(index: number, text: string): this;
+  /** Deletes `len` characters starting at `index`. */
   delete(index: number, len: number): this;
+  /** Replaces the full text content using minimal CRDT diffing. */
   update(text: string): this;
+  /** Applies an inline formatting mark across `[start, end)`. */
   mark(start: number, end: number, key: string, value: unknown): this;
+  /** Removes an inline formatting mark across `[start, end)`. */
   unmark(start: number, end: number, key: string): this;
 }
 
 /** Typed mutation handle for a CRDT counter container. */
 export interface LiveCounterTx {
+  /** Increments (or decrements with a negative value) the counter by `delta`. */
   inc(delta: number): this;
 }
 

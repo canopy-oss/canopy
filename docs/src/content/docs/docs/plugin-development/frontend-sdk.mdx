@@ -1,11 +1,20 @@
 ---
-title: Frontend SDK Reference
-description: Complete reference for @canopy/plugin-sdk/client, CanopyProvider, useCanopy, PluginSurface, LiveObjects hooks, and NSH UI primitives.
+title: Frontend SDK & NSH UI
+description: Guide to @canopy/plugin-sdk/client hooks, LiveObjects, PluginSurface, and building native plugin interfaces with NSH and nsh-longbridge.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-Canopy plugin UIs are written in TypeScript/TSX against **NSH** (`nsh`, `nsh/base`, `nsh-longbridge`) and `@canopy/plugin-sdk/client`. NSH uses fine-grained SolidJS-style reactivity (`signal`, `computed`, `effect`, `cleanup`)—read signals by calling them as functions (`value()`).
+Canopy plugin UIs are built with **[Native Shell (NSH)](https://nsh.dev)** (`nsh`, `nsh-longbridge`, and `nsh/base`) combined with `@canopy/plugin-sdk/client` for host RPCs, live events, theming, user directory, LiveObjects CRDTs, and nested plugin surfaces.
+
+- For **Canopy host APIs** (`CanopyProvider`, `useCanopy`, `useLiveObject`, `PluginSurface`, editor bindings), read this guide and the generated **[@canopy/plugin-sdk/client API Reference](../sdk-api/client/readme/)**.
+- For **UI primitives, reactivity, Tailwind styling, and `nsh-longbridge` components**, use the official **[NSH documentation at nsh.dev](https://nsh.dev)**.
+
+<Aside type="note" title="No extra npm installs needed for NSH">
+  `nsh`, `nsh-longbridge`, and `nsh/base` are host-provided virtual modules. Do **not** add them to `package.json`—extend `@canopy/plugin-sdk/tsconfig.json` to get full TypeScript types and hover docs for every NSH primitive and `nsh-longbridge` component automatically.
+</Aside>
+
+NSH uses fine-grained SolidJS-style reactivity (`signal`, `computed`, `effect`, `resource`, `cleanup`)—components run once and you read signals by calling them as functions (`value()`). See [nsh.dev](https://nsh.dev) for the full reactivity guide.
 
 ## `<CanopyProvider>` & `useCanopy<Service>()`
 
@@ -90,14 +99,16 @@ const doc = useLiveObject(DocumentSchema, objectId, {
 
 ### Built-in editor & canvas bindings
 
-- `bindRichEditor(editor, options)` — Two-way Markdown sync between NSH `<RichEditor>` and a `liveText()` root, with remote selection highlights and floating colored remote carets.
-- `bindCodeEditor(options)` — Binds NSH `<Editor>` to `liveText()` with peer selection decorations.
-- `createThrottledTransact(live, intervalMs = 16)` — Batches high-frequency pointer/drag gestures into a single undo group.
-- `peerColorForId(id)`, `screenToWorld(viewport, x, y)`, `worldToScreen(viewport, x, y)`.
+See the generated [client functions reference](../sdk-api/client/readme/#functions) for full option and return types:
+
+- [`bindRichEditor`](../sdk-api/client/functions/bindricheditor/) — Two-way Markdown sync between NSH `<RichEditor>` and a `liveText()` root, with remote selection highlights and floating colored remote carets.
+- [`bindCodeEditor`](../sdk-api/client/functions/bindcodeeditor/) — Binds NSH `<Editor>` to `liveText()` with peer selection decorations.
+- [`createThrottledTransact`](../sdk-api/client/functions/createthrottledtransact/) — Batches high-frequency pointer/drag gestures into a single undo group.
+- [`peerColorForId`](../sdk-api/client/functions/peercolorforid/), [`screenToWorld`](../sdk-api/client/functions/screentoworld/), [`worldToScreen`](../sdk-api/client/functions/worldtoscreen/).
 
 ## Embedding child plugins (`<PluginSurface>`)
 
-Mount any child plugin instance inline inside your UI. `<PluginSurface>` automatically calls `canopy.mountSurface` on mount and `canopy.unmountSurface` on cleanup or prop change:
+Mount any child plugin instance inline inside your UI. [`<PluginSurface>`](../sdk-api/client/functions/pluginsurface/) automatically calls `canopy.mountSurface` on mount and `canopy.unmountSurface` on cleanup or prop change:
 
 ```tsx
 import { PluginSurface } from "@canopy/plugin-sdk/client";
@@ -109,14 +120,22 @@ import { PluginSurface } from "@canopy/plugin-sdk/client";
 />
 ```
 
-## UI primitives & `nsh-longbridge` components
+## Building UI with NSH & `nsh-longbridge`
 
-Canopy plugins have full access to:
+Canopy does not wrap or hide NSH's UI primitives—keeping `nsh` imports direct lets `nsh-bundler` compile `<View>`, `<Text>`, and `<List>` into static native templates and keeps every example in the **[NSH documentation](https://nsh.dev)** directly usable in your plugin.
 
-- **`nsh` core**: `View`, `Text`, `Scroll`, `List` (virtualized), `Image`, `signal`, `computed`, `effect`, `resource`, `cleanup`, `horizontalSizeClass` (`"compact" | "regular"`), `platform.os`, `safeAreaInsets`, `keyboardFrame`.
-- **`nsh/base`**: `SplitView`, `NavStack`, `NavPage`, `RichEditor` (`StarterKit`, `markdown`), `Editor`, `Canvas`.
-- **`nsh-longbridge`**: Neutral, theme-aware native components styled with semantic Tailwind classes (`bg-background`, `bg-card`, `bg-muted`, `text-foreground`, `text-muted-foreground`, `border-border`)—including `Button`, `Input`, `Textarea`, `Select`, `Combobox`, `Checkbox`, `Switch`, `Slider`, `Tabs`, `Card`, `ResizablePanelGroup`, `Dialog`, `AlertDialog`, `Sheet`, `Popover`, `Tooltip`, `DropdownMenu`, `ContextMenu`, `CommandDialog`, `DataTable`, `Badge`, `Avatar`, `Alert`, `Progress`, `Skeleton`, `Empty`, `Icon`, `Kbd`, and `toast`.
+### Which module do I import from?
+
+| Module | What to import from it | Examples | Documentation |
+| --- | --- | --- | --- |
+| `nsh` | Core layout/render primitives, reactivity, lifecycle, platform info | `View`, `Text`, `Scroll`, `List`, `Image`, `mount`, `signal`, `computed`, `effect`, `resource`, `cleanup`, `horizontalSizeClass`, `platform`, `safeAreaInsets`, `keyboardFrame` | [NSH Docs](https://nsh.dev) |
+| `nsh-longbridge` | **Themed native UI components** (preferred for all standard controls) | `Button`, `Input`, `Textarea`, `Select`, `Combobox`, `Checkbox`, `Switch`, `Slider`, `Tabs`, `Card`, `ResizablePanelGroup`, `Dialog`, `AlertDialog`, `Sheet`, `Popover`, `Tooltip`, `DropdownMenu`, `ContextMenu`, `CommandDialog`, `DataTable`, `Badge`, `Avatar`, `Alert`, `Progress`, `Skeleton`, `Empty`, `Icon`, `Kbd`, `Spinner`, `toast` | [NSH & `nsh-longbridge` Docs](https://nsh.dev) |
+| `nsh/base` | Specialized editors and navigation shells not in `nsh-longbridge` | `SplitView`, `NavStack`, `NavPage`, `RichEditor` (`StarterKit`, `markdown`), `Editor`, `TextView`, `EmojiPicker`, `DiffView` | [NSH Docs](https://nsh.dev) |
+
+<Aside type="caution" title="Prefer nsh-longbridge over nsh/base for standard widgets">
+  `nsh/base` exports unstyled behavioral primitives for many controls (`Button`, `Dialog`, `Input`, `Select`, `Tabs`, `Table`, `Popover`, `Tooltip`, etc.) that share names with `nsh-longbridge`. Always import standard controls from `nsh-longbridge` so your plugin inherits Canopy's themes, spacing, and dark/light mode automatically; only reach for `nsh/base` for specialized components like `RichEditor`, `Editor`, `SplitView`, `NavStack`, `EmojiPicker`, or `TextView`.
+</Aside>
 
 <Aside type="tip">
-  Because `nsh-longbridge` components follow semantic theme tokens, your plugin automatically inherits all 7 Canopy color themes, light/dark mode, compact density, corner radius, and font size preferences on every platform.
+  Because `nsh-longbridge` components follow semantic Tailwind theme tokens (`bg-background`, `bg-card`, `bg-muted`, `text-foreground`, `text-muted-foreground`, `border-border`), your plugin automatically inherits all Canopy color themes, light/dark mode, compact density, corner radius, and font size preferences across macOS, Linux, Windows, iOS, Android, Web, and Terminal.
 </Aside>
