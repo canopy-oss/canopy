@@ -42,7 +42,7 @@ import {
   TabsTrigger,
   Textarea,
 } from "nsh-longbridge";
-import { CanopyProvider, useCanopy } from "@canopy/plugin-sdk/client";
+import { CanopyProvider, useCanopy } from "@canopy-oss/plugin-sdk/client";
 import type TodoService from "./service";
 import type { Todo } from "./service";
 import { formatError, isNotFoundError, TodoList } from "./todo";

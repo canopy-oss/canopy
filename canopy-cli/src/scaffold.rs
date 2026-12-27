@@ -69,7 +69,7 @@ impl PluginScaffoldService {
 
         let sdk_dep = match &sdk_dir {
             Some(path) => format!("file:{}", path.display()),
-            None => "^0.1.0".to_owned(),
+            None => format!("^{}", env!("CARGO_PKG_VERSION")),
         };
 
         let dev_script = match &sdk_dir {
@@ -98,7 +98,7 @@ impl PluginScaffoldService {
                 "server": "src/service.ts"
             },
             "dependencies": {
-                "@canopy/plugin-sdk": sdk_dep
+                "@canopy-oss/plugin-sdk": sdk_dep
             }
         }))
         .map_err(|err| PluginScaffoldError::Io(err.into()))?;
@@ -116,14 +116,15 @@ impl PluginScaffoldService {
                         "nsh": [path.join("types/nsh/index.d.ts").display().to_string()],
                         "nsh/*": [path.join("types/nsh/*.d.ts").display().to_string()],
                         "nsh-longbridge": [path.join("types/nsh-longbridge.d.ts").display().to_string()],
-                        "@canopy/plugin-sdk/client": [path.join("ts/client.ts").display().to_string()],
-                        "@canopy/plugin-sdk/server": [path.join("ts/server.ts").display().to_string()]
+                        "@canopy-oss/plugin-sdk/client": [path.join("ts/client.ts").display().to_string()],
+                        "@canopy-oss/plugin-sdk/live": [path.join("ts/live.ts").display().to_string()],
+                        "@canopy-oss/plugin-sdk/server": [path.join("ts/server.ts").display().to_string()]
                     }
                 },
                 "include": ["src/**/*.ts", "src/**/*.tsx"]
             }),
             None => json!({
-                "extends": "@canopy/plugin-sdk/tsconfig.json",
+                "extends": "@canopy-oss/plugin-sdk/tsconfig.json",
                 "include": ["src/**/*.ts", "src/**/*.tsx"]
             }),
         };
@@ -137,8 +138,9 @@ impl PluginScaffoldService {
             let nsh_json = serde_json::to_string_pretty(&json!({
                 "resolve": {
                     "alias": {
-                        "@canopy/plugin-sdk/client": sdk_path.join("ts/client.ts").display().to_string(),
-                        "@canopy/plugin-sdk/server": sdk_path.join("ts/server.ts").display().to_string()
+                        "@canopy-oss/plugin-sdk/client": sdk_path.join("ts/client.ts").display().to_string(),
+                        "@canopy-oss/plugin-sdk/live": sdk_path.join("ts/live.ts").display().to_string(),
+                        "@canopy-oss/plugin-sdk/server": sdk_path.join("ts/server.ts").display().to_string()
                     }
                 }
             }))
@@ -205,7 +207,7 @@ fn starter_service(title: &str) -> String {
   rpc,
   service,
   type StoredObject,
-}} from "@canopy/plugin-sdk/server";
+}} from "@canopy-oss/plugin-sdk/server";
 
 export interface Entry {{
   id: string;
@@ -305,7 +307,7 @@ import {{
   ItemTitle,
   Spinner,
 }} from "nsh-longbridge";
-import {{ CanopyProvider, useCanopy }} from "@canopy/plugin-sdk/client";
+import {{ CanopyProvider, useCanopy }} from "@canopy-oss/plugin-sdk/client";
 import type PluginService from "./service";
 import type {{ Entry }} from "./service";
 
@@ -494,8 +496,40 @@ mod tests {
         let manifest = fs::read_to_string(target.join("package.json")).unwrap();
         assert!(manifest.contains("\"@acme/notes\""));
         assert!(manifest.contains("\"displayName\": \"Notes\""));
+        assert!(manifest.contains("\"@canopy-oss/plugin-sdk\""));
 
         let err = PluginScaffoldService::new().create(&request).unwrap_err();
         assert!(matches!(err, PluginScaffoldError::DirectoryNotEmpty(_)));
+    }
+
+    #[test]
+    fn defaults_sdk_dependency_to_workspace_version_range() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("published-sdk");
+
+        let request = ScaffoldRequest {
+            name: "@acme/notes".parse().unwrap(),
+            version: "0.1.0".parse().unwrap(),
+            dir: Some(target.clone()),
+            plugin_sdk: None,
+        };
+
+        PluginScaffoldService::new().create(&request).unwrap();
+
+        let manifest = fs::read_to_string(target.join("package.json")).unwrap();
+
+        let expected = format!(
+            "\"@canopy-oss/plugin-sdk\": \"^{}\"",
+            env!("CARGO_PKG_VERSION")
+        );
+
+        assert!(manifest.contains(&expected), "{manifest}");
+
+        let tsconfig = fs::read_to_string(target.join("tsconfig.json")).unwrap();
+
+        assert!(
+            tsconfig.contains("\"@canopy-oss/plugin-sdk/tsconfig.json\""),
+            "{tsconfig}"
+        );
     }
 }

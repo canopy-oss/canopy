@@ -7,7 +7,7 @@ import {
   Textarea,
   type TextareaRef,
 } from "nsh-longbridge";
-import type { UserPage, UserProfile, UserQuery } from "@canopy/plugin-sdk/client";
+import type { UserPage, UserProfile, UserQuery } from "@canopy-oss/plugin-sdk/client";
 import {
   applyMentionSelection,
   collectMentionIds,

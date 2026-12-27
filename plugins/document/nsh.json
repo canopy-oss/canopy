@@ -1,9 +1,9 @@
 {
   "resolve": {
     "alias": {
-      "@canopy/plugin-sdk/client": "../../canopy-plugin/ts/client.ts",
-      "@canopy/plugin-sdk/live": "../../canopy-plugin/ts/live.ts",
-      "@canopy/plugin-sdk/server": "../../canopy-plugin/ts/server.ts"
+      "@canopy-oss/plugin-sdk/client": "../../canopy-plugin/ts/client.ts",
+      "@canopy-oss/plugin-sdk/live": "../../canopy-plugin/ts/live.ts",
+      "@canopy-oss/plugin-sdk/server": "../../canopy-plugin/ts/server.ts"
     }
   }
 }

@@ -1,4 +1,4 @@
-//! LiveObject wire DTOs shared between Rust hosts, QuickJS server runtime, and `@canopy/plugin-sdk`.
+//! LiveObject wire DTOs shared between Rust hosts, QuickJS server runtime, and `@canopy-oss/plugin-sdk`.
 
 use std::collections::{BTreeMap, HashMap};
 

@@ -11,7 +11,7 @@ import {
   type PluginInstanceRecord,
   type StoredObject,
   type UserKind,
-} from "@canopy/plugin-sdk/server";
+} from "@canopy-oss/plugin-sdk/server";
 
 const EXCLUDED_TAB_PLUGINS = new Set(["@canopy/plugin-workspace", "@canopy/plugin-chat"]);
 const TAB_PLUGIN_KIND = "tab";

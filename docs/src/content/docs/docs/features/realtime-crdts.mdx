@@ -25,10 +25,10 @@ Every LiveObject is a Loro document framed with a 1-byte version tag (`ENGINE_TA
 
 ### Shared schema across server and clients
 
-Define a schema once in a zero-UI-dependency module using `@canopy/plugin-sdk/live`, then share it between your QuickJS `service.ts` and your NSH `frontend.tsx`:
+Define a schema once in a zero-UI-dependency module using `@canopy-oss/plugin-sdk/live`, then share it between your QuickJS `service.ts` and your NSH `frontend.tsx`:
 
 ```ts
-import { liveMap, liveSchema, liveText } from "@canopy/plugin-sdk/live";
+import { liveMap, liveSchema, liveText } from "@canopy-oss/plugin-sdk/live";
 
 export const SpecSchema = liveSchema("spec.v1", {
   meta: liveMap<{ title: string; status: string }>(),

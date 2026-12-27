@@ -133,7 +133,7 @@ fn validate_host_provided_dependencies(
 
     if !disallowed.is_empty() {
         return Err(PluginBuildError::Manifest(anyhow::anyhow!(
-            "{} must not declare host-provided NSH packages ({}). Canopy provides 'nsh', 'nsh/base', and 'nsh-longbridge' at runtime and ships their TypeScript declarations inside '@canopy/plugin-sdk'. Remove them from package.json and extend '@canopy/plugin-sdk/tsconfig.json'.",
+            "{} must not declare host-provided NSH packages ({}). Canopy provides 'nsh', 'nsh/base', and 'nsh-longbridge' at runtime and ships their TypeScript declarations inside '@canopy-oss/plugin-sdk'. Remove them from package.json and extend '@canopy-oss/plugin-sdk/tsconfig.json'.",
             manifest_path.display(),
             disallowed.join(", "),
         )));
@@ -471,8 +471,8 @@ async fn bundle_server_module_with_sdk(
 
     if let Some(sdk_dir) = sdk_override {
         for (alias_key, rel_path) in [
-            ("@canopy/plugin-sdk/server", "ts/server.ts"),
-            ("@canopy/plugin-sdk/live", "ts/live.ts"),
+            ("@canopy-oss/plugin-sdk/server", "ts/server.ts"),
+            ("@canopy-oss/plugin-sdk/live", "ts/live.ts"),
         ] {
             let has_alias = aliases.iter().any(|(key, _)| key == alias_key);
 
@@ -656,7 +656,7 @@ mount(() => <Image source={logo} />);
         fs::write(
             project_dir.join("nsh.json"),
             format!(
-                r#"{{ "resolve": {{ "alias": {{ "@canopy/plugin-sdk/server": "{sdk_server}" }} }} }}"#
+                r#"{{ "resolve": {{ "alias": {{ "@canopy-oss/plugin-sdk/server": "{sdk_server}" }} }} }}"#
             ),
         )
         .unwrap();
@@ -670,7 +670,7 @@ mount(() => <Image source={logo} />);
         fs::write(
             src_dir.join("service.ts"),
             r#"
-import { CanopyPlugin, field, rpc, service } from "@canopy/plugin-sdk/server";
+import { CanopyPlugin, field, rpc, service } from "@canopy-oss/plugin-sdk/server";
 
 export class FilterInput {
   @field("Search query")
@@ -716,7 +716,7 @@ export default class DemoService extends CanopyPlugin {
   "name": "@acme/bad-deps",
   "version": "1.0.0",
   "dependencies": {
-    "@canopy/plugin-sdk": "^0.1.0",
+    "@canopy-oss/plugin-sdk": "^0.1.0",
     "nsh": "^0.9.0"
   },
   "devDependencies": {
@@ -734,7 +734,7 @@ export default class DemoService extends CanopyPlugin {
             message.contains("'nsh-longbridge' in devDependencies"),
             "{message}"
         );
-        assert!(message.contains("@canopy/plugin-sdk"), "{message}");
+        assert!(message.contains("@canopy-oss/plugin-sdk"), "{message}");
     }
 
     #[test]
@@ -748,7 +748,7 @@ export default class DemoService extends CanopyPlugin {
   "name": "@acme/good-deps",
   "version": "1.0.0",
   "dependencies": {
-    "@canopy/plugin-sdk": "^0.1.0",
+    "@canopy-oss/plugin-sdk": "^0.1.0",
     "zod": "^3.23.0"
   }
 }"#,

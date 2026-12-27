@@ -45,7 +45,7 @@ import {
   peerColorForId,
   useCanopy,
   type RichEditorPeerPresence,
-} from "@canopy/plugin-sdk/client";
+} from "@canopy-oss/plugin-sdk/client";
 import {
   AgentStatusStore,
   buildDocTextIndex,

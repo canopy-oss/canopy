@@ -25,7 +25,7 @@ import {
   Spinner,
   Textarea,
 } from "nsh-longbridge";
-import { PluginSurface, type UserProfile } from "@canopy/plugin-sdk/client";
+import { PluginSurface, type UserProfile } from "@canopy-oss/plugin-sdk/client";
 import { formatRelativeTime, formatTime } from "../chat";
 import { ChatIcon } from "../icons";
 import type { AgentStatus, ChatMessage, PluginMessageContent } from "../service";

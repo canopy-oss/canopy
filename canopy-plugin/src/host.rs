@@ -1,4 +1,4 @@
-//! Host-channel message names and wire DTOs shared between Canopy hosts and `@canopy/plugin-sdk/client`.
+//! Host-channel message names and wire DTOs shared between Canopy hosts and `@canopy-oss/plugin-sdk/client`.
 
 use std::collections::BTreeMap;
 

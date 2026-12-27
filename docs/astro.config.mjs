@@ -58,12 +58,12 @@ export default defineConfig({
           tsconfig: './tsconfig.typedoc.json',
           output: 'docs/plugin-development/sdk-api/client',
           sidebar: {
-            label: '@canopy/plugin-sdk/client',
+            label: '@canopy-oss/plugin-sdk/client',
             collapsed: true,
           },
           typeDoc: {
             ...sharedTypeDocConfig,
-            name: '@canopy/plugin-sdk/client',
+            name: '@canopy-oss/plugin-sdk/client',
           },
         }),
         serverTypeDocPlugin({
@@ -71,12 +71,12 @@ export default defineConfig({
           tsconfig: './tsconfig.typedoc.json',
           output: 'docs/plugin-development/sdk-api/server',
           sidebar: {
-            label: '@canopy/plugin-sdk/server',
+            label: '@canopy-oss/plugin-sdk/server',
             collapsed: true,
           },
           typeDoc: {
             ...sharedTypeDocConfig,
-            name: '@canopy/plugin-sdk/server',
+            name: '@canopy-oss/plugin-sdk/server',
           },
         }),
         liveTypeDocPlugin({
@@ -84,12 +84,12 @@ export default defineConfig({
           tsconfig: './tsconfig.typedoc.json',
           output: 'docs/plugin-development/sdk-api/live',
           sidebar: {
-            label: '@canopy/plugin-sdk/live',
+            label: '@canopy-oss/plugin-sdk/live',
             collapsed: true,
           },
           typeDoc: {
             ...sharedTypeDocConfig,
-            name: '@canopy/plugin-sdk/live',
+            name: '@canopy-oss/plugin-sdk/live',
           },
         }),
       ],

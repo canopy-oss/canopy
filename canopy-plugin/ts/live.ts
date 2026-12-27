@@ -3,8 +3,8 @@
  * optimistic JS mirror engine.
  *
  * Keeps zero UI/NSH dependencies so plugin schemas can be shared verbatim
- * between QuickJS server services (`@canopy/plugin-sdk/server`) and NSH
- * frontends (`@canopy/plugin-sdk/client`).
+ * between QuickJS server services (`@canopy-oss/plugin-sdk/server`) and NSH
+ * frontends (`@canopy-oss/plugin-sdk/client`).
  */
 
 import type {

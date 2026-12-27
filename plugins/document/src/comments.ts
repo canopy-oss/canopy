@@ -1,5 +1,5 @@
 import type { RichNodeJSON } from "nsh/base";
-import type { UserProfile } from "@canopy/plugin-sdk/client";
+import type { UserProfile } from "@canopy-oss/plugin-sdk/client";
 import type { AgentStatus, CommentAnchor, CommentPage, DocumentComment } from "./service";
 
 const ANCHOR_CONTEXT_CHARS = 48;

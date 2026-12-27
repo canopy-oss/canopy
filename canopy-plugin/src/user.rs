@@ -1,4 +1,4 @@
-//! User profile and instance roster wire DTOs shared between hosts, server plugins, and `@canopy/plugin-sdk`.
+//! User profile and instance roster wire DTOs shared between hosts, server plugins, and `@canopy-oss/plugin-sdk`.
 
 use serde::{Deserialize, Serialize};
 

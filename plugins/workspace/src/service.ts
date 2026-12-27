@@ -11,7 +11,7 @@ import {
   type JsonSchema,
   type PluginInstanceRecord,
   type StoredObject,
-} from "@canopy/plugin-sdk/server";
+} from "@canopy-oss/plugin-sdk/server";
 
 const SELF_PLUGIN_NAME = "@canopy/plugin-workspace";
 

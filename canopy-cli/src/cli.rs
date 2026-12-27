@@ -401,7 +401,7 @@ pub struct NewPluginArgs {
     /// Initial semantic version for the plugin.
     #[arg(long, default_value = "0.1.0")]
     pub version: PluginVersion,
-    /// Path to a local `@canopy/plugin-sdk` directory (for monorepo or offline development).
+    /// Path to a local `@canopy-oss/plugin-sdk` directory (for monorepo or offline development).
     #[arg(long, value_name = "PATH")]
     pub plugin_sdk: Option<PathBuf>,
 }
@@ -424,7 +424,7 @@ pub struct DevArgs {
     /// Local port to bind the workbench HTTP/WS server to.
     #[arg(long, default_value_t = 4173)]
     pub port: u16,
-    /// Path to `@canopy/plugin-sdk` for local TypeScript SDK resolution.
+    /// Path to `@canopy-oss/plugin-sdk` for local TypeScript SDK resolution.
     #[arg(long, value_name = "PATH")]
     pub plugin_sdk: Option<PathBuf>,
     /// Optional directory containing `nsh.js` and `nsh.wasm` (overrides embedded/workspace web runtime).

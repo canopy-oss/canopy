@@ -1,4 +1,4 @@
-//! QuickJS server runtime wire DTOs shared between `canopy-plugin-executor-quickjs` and `@canopy/plugin-sdk`.
+//! QuickJS server runtime wire DTOs shared between `canopy-plugin-executor-quickjs` and `@canopy-oss/plugin-sdk`.
 
 use canopy_protocol::JsonObject;
 use serde::{Deserialize, Serialize};

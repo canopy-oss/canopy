@@ -1,4 +1,4 @@
-import type { ServiceEvent } from "@canopy/plugin-sdk/client";
+import type { ServiceEvent } from "@canopy-oss/plugin-sdk/client";
 import type WorkspaceService from "./service";
 import type { WorkspaceEntry, WorkspaceFolder } from "./service";
 

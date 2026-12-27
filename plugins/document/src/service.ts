@@ -8,8 +8,8 @@ import {
   service,
   type StoredObject,
   type UserKind,
-} from "@canopy/plugin-sdk/server";
-import { buildLiveOps, type InferLiveSnapshot } from "@canopy/plugin-sdk/live";
+} from "@canopy-oss/plugin-sdk/server";
+import { buildLiveOps, type InferLiveSnapshot } from "@canopy-oss/plugin-sdk/live";
 import { DocumentSchema, MAIN_DOC_NAME } from "./schema";
 
 export type CommentStatus = "open" | "resolved";
