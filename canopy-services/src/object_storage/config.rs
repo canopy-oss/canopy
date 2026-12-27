@@ -5,7 +5,10 @@ use std::{
     sync::Arc,
 };
 
-use object_store::{ObjectStore, prefix::PrefixStore};
+use object_store::{
+    ObjectStore, ObjectStoreScheme, aws::AmazonS3Builder, azure::MicrosoftAzureBuilder,
+    gcp::GoogleCloudStorageBuilder, prefix::PrefixStore,
+};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -74,10 +77,8 @@ impl ObjectStorageConfig {
                 let url =
                     Url::parse(url).map_err(|error| ObjectStorageError::Storage(error.into()))?;
 
-                let (store, base_path) = object_store::parse_url_opts(&url, options)
+                let (mut store, base_path) = build_bucket_store(&url, options)
                     .map_err(|error| ObjectStorageError::Storage(error.into()))?;
-
-                let mut store: Arc<dyn ObjectStore> = Arc::from(store);
 
                 if !base_path.as_ref().is_empty() {
                     store = Arc::new(PrefixStore::new(store, base_path));
@@ -96,6 +97,57 @@ impl ObjectStorageConfig {
             }
         }
     }
+}
+
+fn build_bucket_store(
+    url: &Url,
+    options: &BTreeMap<String, String>,
+) -> Result<(Arc<dyn ObjectStore>, object_store::path::Path), object_store::Error> {
+    let (scheme, path) = ObjectStoreScheme::parse(url)?;
+    let base_path = object_store::path::Path::parse(path)?;
+
+    let store: Arc<dyn ObjectStore> = match scheme {
+        ObjectStoreScheme::AmazonS3 => {
+            let mut builder = AmazonS3Builder::from_env().with_url(url.as_str());
+
+            for (key, value) in options {
+                if let Ok(config_key) = key.to_ascii_lowercase().parse() {
+                    builder = builder.with_config(config_key, value);
+                }
+            }
+
+            Arc::new(builder.build()?)
+        }
+        ObjectStoreScheme::GoogleCloudStorage => {
+            let mut builder = GoogleCloudStorageBuilder::from_env().with_url(url.as_str());
+
+            for (key, value) in options {
+                if let Ok(config_key) = key.to_ascii_lowercase().parse() {
+                    builder = builder.with_config(config_key, value);
+                }
+            }
+
+            Arc::new(builder.build()?)
+        }
+        ObjectStoreScheme::MicrosoftAzure => {
+            let mut builder = MicrosoftAzureBuilder::from_env().with_url(url.as_str());
+
+            for (key, value) in options {
+                if let Ok(config_key) = key.to_ascii_lowercase().parse() {
+                    builder = builder.with_config(config_key, value);
+                }
+            }
+
+            Arc::new(builder.build()?)
+        }
+        _ => {
+            let (store, _) = object_store::parse_url_opts(url, options)?;
+
+            Arc::from(store)
+        }
+    };
+
+    Ok((store, base_path))
 }
 
 #[cfg(test)]
@@ -154,5 +206,28 @@ mod tests {
 
             assert!(config.build().is_err(), "{invalid_url}");
         }
+    }
+
+    #[test]
+    fn bucket_build_accepts_s3_url_with_custom_endpoint_options() {
+        let mut options = BTreeMap::new();
+        options.insert("region".to_owned(), "us-east-1".to_owned());
+        options.insert("endpoint".to_owned(), "http://s3:8333".to_owned());
+        options.insert("allow_http".to_owned(), "true".to_owned());
+        options.insert("AWS_ACCESS_KEY_ID".to_owned(), "canopy".to_owned());
+
+        options.insert(
+            "AWS_SECRET_ACCESS_KEY".to_owned(),
+            "canopysecret".to_owned(),
+        );
+
+        let config = ObjectStorageConfig::Bucket {
+            url: "s3://canopy-assets".to_owned(),
+            prefix: Some("e2e".parse().unwrap()),
+            options,
+            multipart_max_concurrency: DEFAULT_MULTIPART_MAX_CONCURRENCY,
+        };
+
+        assert!(config.build().is_ok());
     }
 }

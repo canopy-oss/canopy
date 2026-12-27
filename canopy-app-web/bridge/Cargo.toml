@@ -1,7 +1,10 @@
 [package]
 name = "canopy-app-web-bridge"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
 description = "wasm-bindgen cdylib re-exporting canopy-host-nsh::web for Canopy Web"
 
 [lib]
