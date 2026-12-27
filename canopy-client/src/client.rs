@@ -274,6 +274,11 @@ impl CanopyClient {
         self.files.plugin_asset_base_url(name)
     }
 
+    /// Returns the current host event bus link state.
+    pub fn link_state(&self) -> crate::HostLinkState {
+        self.bridge.link_state()
+    }
+
     /// Subscribes to live host bus events for `instance_id`, lazily starting the reconnect loop.
     pub fn subscribe(&self, instance_id: PluginInstanceId) -> EventSubscription {
         self.bridge.subscribe_handle(instance_id)

@@ -515,8 +515,16 @@ impl LiveObjectClient {
                         .with_max_delay(MAX_RECONNECT_DELAY)
                         .without_max_times();
 
-                    let stream = match (|| connector.connect(object_id)).retry(backoff).await {
+                    let stream = match (|| connector.connect(object_id))
+                        .retry(backoff)
+                        .when(|err| !matches!(err, super::LiveStreamError::Unauthorized))
+                        .await
+                    {
                         Ok(stream) => stream,
+                        Err(super::LiveStreamError::Unauthorized) => {
+                            client.fail_synced(object_id, LiveObjectError::Unauthorized);
+                            break;
+                        }
                         Err(_) => continue,
                     };
 
@@ -1503,6 +1511,27 @@ mod tests {
         };
 
         assert!(cleared);
+        client.stop();
+    }
+
+    #[tokio::test]
+    async fn open_fails_promptly_on_unauthorized_stream() {
+        let object_id = LiveObjectId::from(Uuid::from_u128(31));
+        let mut connector = MockLiveConnector::new();
+
+        connector.expect_connect().times(1).returning(move |id| {
+            assert_eq!(id, object_id);
+            Err(LiveStreamError::Unauthorized)
+        });
+
+        let client = Arc::new(LiveObjectClient::new(
+            Arc::new(connector),
+            Arc::new(MockCanopyApi::new()),
+        ));
+
+        let err = client.open(object_id).await.unwrap_err();
+
+        assert!(matches!(err, LiveObjectError::Unauthorized));
         client.stop();
     }
 }
