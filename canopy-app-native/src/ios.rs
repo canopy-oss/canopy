@@ -121,7 +121,7 @@ pub(crate) fn credential_store(data_dir: &Path) -> Arc<dyn CredentialStore> {
         return Arc::new(FileCredentialStore::new(Some(data_dir.to_path_buf())));
     }
 
-    Arc::new(KeyringCredentialStore::for_service("dev.canopy.app"))
+    Arc::new(KeyringCredentialStore::for_service(crate::APP_ID))
 }
 
 pub(crate) fn oauth_client() -> Result<Arc<dyn OAuthClient>, OAuthError> {

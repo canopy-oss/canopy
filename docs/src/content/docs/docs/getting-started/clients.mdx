@@ -12,7 +12,7 @@ Every Canopy client renders the exact same shared host shell (`canopy-host-nsh`)
 | Platform | Client / Binary | NSH Backend | Auth Client | Credential Store | Status |
 | --- | --- | --- | --- | --- | --- |
 | **Web** | Embedded in `canopy-server` | WASM QuickJS + HTML (`canopy-app-web`) | Path-scoped `HttpOnly` cookies (`/t/{tenant}/`) | Browser cookies | Production-ready |
-| **macOS** | `Canopy.app` (`canopy-app-native`) | AppKit / `NSView` (macOS 13+) | OAuth 2.1 PKCE (`canopy-desktop`, loopback) | macOS Keychain (`dev.canopy.app`) | Packaged `.app` / `.dmg` & Homebrew Cask |
+| **macOS** | `Canopy.app` (`canopy-app-native`) | AppKit / `NSView` (macOS 13+) | OAuth 2.1 PKCE (`canopy-desktop`, loopback) | macOS Keychain (`io.github.canopy-oss.app`) | Packaged `.app` / `.dmg` & Homebrew Cask |
 | **Terminal (TUI)** | `canopy tui` (`canopy-cli`) | Ratatui + Crossterm (`nsh-platform-tui`) | OAuth 2.1 PKCE (`canopy-cli`, loopback) | `credentials.json` (`0600`) or OS keyring | Production-ready |
 | **iOS** | `Canopy.app` (`canopy-app-native`) | UIKit / `UIView` (iOS 16+) | OAuth 2.1 PKCE (`canopy-mobile`, `ASWebAuthenticationSession`, `canopy://callback`) | iOS Keychain or file (Simulator) | Simulator workflow via `just run ios` |
 | **Linux Desktop** | `canopy-app-native` | GTK 4 (`nsh-platform-linux`) | OAuth 2.1 PKCE (`canopy-desktop`, loopback) | System keyring or file | Runs from source (`cargo run -p canopy-app-native`) |
@@ -39,7 +39,7 @@ Every Canopy client renders the exact same shared host shell (`canopy-host-nsh`)
 
     - **Multi-server & multi-tenant**: Click `+` in the profile rail to connect to any number of Canopy servers and tenants.
     - **Zero-friction OAuth**: Uses first-party client `canopy-desktop` (`requires_consent: false`) over an ephemeral loopback listener (`127.0.0.1:0`).
-    - **Storage**: Profiles live in `<OS data dir>/dev.canopy.app/profiles.json` (override with `CANOPY_APP_DATA_DIR`). Set `CANOPY_APP_CREDENTIAL_STORE=file` to store tokens on disk instead of the OS keychain.
+    - **Storage**: Profiles live in `<OS data dir>/io.github.canopy-oss.app/profiles.json` (override with `CANOPY_APP_DATA_DIR`). Set `CANOPY_APP_CREDENTIAL_STORE=file` to store tokens on disk instead of the OS keychain.
   </TabItem>
   <TabItem label="Terminal (TUI)">
     Install the standalone `canopy` CLI without `canopy-server` and launch the full interactive terminal interface:

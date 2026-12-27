@@ -9,7 +9,7 @@ done
 
 requested_device="${1:-}"
 target="aarch64-apple-ios-sim"
-bundle_id="dev.canopy.app"
+bundle_id="io.github.canopy-oss.app"
 app_name="Canopy"
 app_dir="target/ios-sim/${app_name}.app"
 

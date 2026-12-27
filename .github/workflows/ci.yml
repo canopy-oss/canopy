@@ -385,6 +385,14 @@ jobs:
             -A -t cert -f pkcs12 \
             -k "${keychain_path}"
 
+          for ca_cert in \
+            /Applications/Xcode.app/Contents/SharedFrameworks/DVTFoundation.framework/Versions/A/Resources/DeveloperIDCA-G2.cer \
+            /Applications/Xcode.app/Contents/SharedFrameworks/DVTFoundation.framework/Versions/A/Resources/DeveloperIDCA.cer; do
+            if [[ -f "${ca_cert}" ]]; then
+              security add-certificates -k "${keychain_path}" "${ca_cert}" || true
+            fi
+          done
+
           security list-keychains -d user -s "${keychain_path}" login.keychain-db
           security default-keychain -s "${keychain_path}"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${keychain_pass}" "${keychain_path}"

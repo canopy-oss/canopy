@@ -106,7 +106,7 @@ cli_name="canopy-${version}-${os}-${arch}"
 cli_root="${stage_dir}/${cli_name}"
 mkdir -p "${cli_root}/bin"
 cp "${target_bin_dir}/canopy" "${cli_root}/bin/canopy"
-sign_macos_binary "${cli_root}/bin/canopy" "dev.canopy.cli"
+sign_macos_binary "${cli_root}/bin/canopy" "io.github.canopy-oss.cli"
 
 cli_tarball="${out_dir}/${cli_name}.tar.gz"
 tar -C "${stage_dir}" -czf "${cli_tarball}" "${cli_name}"
@@ -118,7 +118,7 @@ server_name="canopy-server-${version}-${os}-${arch}"
 server_root="${stage_dir}/${server_name}"
 mkdir -p "${server_root}/bin" "${server_root}/share/canopy/plugins"
 cp "${target_bin_dir}/canopy-server" "${server_root}/bin/canopy-server"
-sign_macos_binary "${server_root}/bin/canopy-server" "dev.canopy.server"
+sign_macos_binary "${server_root}/bin/canopy-server" "io.github.canopy-oss.server"
 
 echo "Building and packing first-party default plugins..."
 for plugin in workspace chat todo document; do

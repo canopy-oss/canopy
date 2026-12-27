@@ -19,7 +19,7 @@ just package-macos-app
 ```
 
 When `APPLE_SIGNING_IDENTITY` (e.g. `"Developer ID Application: Your Name (TEAMID)"`) is set on macOS:
-- `canopy` (`dev.canopy.cli`), `canopy-server` (`dev.canopy.server`), and `Canopy.app` (`dev.canopy.app`) are signed with Hardened Runtime (`--options runtime --timestamp`) and [`deploy/macos/entitlements.plist`](../macos/entitlements.plist) (`com.apple.security.cs.allow-jit` for QuickJS JIT).
+- `canopy` (`io.github.canopy-oss.cli`), `canopy-server` (`io.github.canopy-oss.server`), and `Canopy.app` (`io.github.canopy-oss.app`) are signed with Hardened Runtime (`--options runtime --timestamp`) and [`deploy/macos/entitlements.plist`](../macos/entitlements.plist) (`com.apple.security.cs.allow-jit` for QuickJS JIT).
 - Setting `APPLE_NOTARY_PROFILE` (configured via `xcrun notarytool store-credentials`) automatically submits and staples/notarizes the release artifacts.
 
 Update the `url` / `sha256` entries in `canopy.rb`, `canopy-server.rb`, and `Casks/canopy.rb` and publish them to your Homebrew tap (`Formula/` and `Casks/`).
