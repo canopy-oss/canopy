@@ -13,12 +13,18 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   WASM_BINDGEN_VERSION: "0.2.128"
+  SCCACHE_GHA_ENABLED: "true"
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
 
 jobs:
-  unit-and-contract:
-    name: Cargo Tests & OpenAPI Contract
+  lint-and-contracts:
+    name: Lint, OpenAPI & Plugin SDK
     runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v4
 
@@ -28,6 +34,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang \
             cmake \
+            lld \
             libdbus-1-dev \
             libgtk-4-dev \
             libssl-dev \
@@ -40,18 +47,26 @@ jobs:
 
       - uses: extractions/setup-just@v2
 
+      - uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Install wasm-bindgen-cli
         uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen-cli@${{ env.WASM_BINDGEN_VERSION }}
 
-      - name: Cache Cargo & WASM runtime
+      - name: Cache Cargo workspace
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: linux-debug
-          workspaces: |
-            . -> target
-            canopy-app-web/runtime -> target
+          shared-key: linux-lint
+          cache-on-failure: true
+
+      - name: Cache WASM runtime target
+        uses: actions/cache@v4
+        with:
+          path: canopy-app-web/runtime/target
+          key: wasm-runtime-linux-${{ hashFiles('canopy-app-web/runtime/Cargo.toml', 'canopy-app-web/runtime/Cargo.lock', 'canopy-app-web/runtime/src/**') }}
+          restore-keys: |
+            wasm-runtime-linux-
 
       - name: Cache WASM bridge target
         uses: actions/cache@v4
@@ -81,17 +96,74 @@ jobs:
       - name: Verify TypeScript plugin SDK is up to date
         run: just plugin-sdk-check
 
+  unit-and-contract:
+    name: Cargo Unit & Repository Tests
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            cmake \
+            lld \
+            libdbus-1-dev \
+            libgtk-4-dev \
+            libssl-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Install wasm-bindgen-cli and cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ env.WASM_BINDGEN_VERSION }},nextest
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-tests
+          cache-on-failure: true
+
+      - name: Cache WASM runtime target
+        uses: actions/cache@v4
+        with:
+          path: canopy-app-web/runtime/target
+          key: wasm-runtime-linux-${{ hashFiles('canopy-app-web/runtime/Cargo.toml', 'canopy-app-web/runtime/Cargo.lock', 'canopy-app-web/runtime/src/**') }}
+          restore-keys: |
+            wasm-runtime-linux-
+
+      - name: Cache WASM bridge target
+        uses: actions/cache@v4
+        with:
+          path: canopy-app-web/bridge/target
+          key: wasm-bridge-linux-${{ hashFiles('Cargo.lock', 'canopy-app-web/bridge/**', 'canopy-client/**', 'canopy-host-nsh/**') }}
+          restore-keys: |
+            wasm-bridge-linux-
+
       - name: Run workspace unit & repository tests
-        run: cargo test --locked --workspace --exclude canopy-e2e
+        run: |
+          cargo nextest run --locked --workspace --exclude canopy-e2e
+          cargo test --locked --doc --workspace --exclude canopy-e2e
 
       - name: Run PostgreSQL & Redis repository/event-bus contract tests
         run: |
-          cargo test --locked -p canopy-server-repositories-seaorm --features oauth-as --test postgres -- --ignored
-          cargo test --locked -p canopy-server-event-bus --features redis --test redis_event_bus -- --ignored
+          cargo nextest run --locked -p canopy-server-repositories-seaorm --features oauth-as --test postgres --run-ignored only
+          cargo nextest run --locked -p canopy-server-event-bus --features redis --test redis_event_bus --run-ignored only
 
   e2e-matrix:
     name: E2E (${{ matrix.profile }})
     runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
     strategy:
       fail-fast: false
       matrix:
@@ -105,6 +177,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang \
             cmake \
+            lld \
             libdbus-1-dev \
             libssl-dev \
             pkg-config
@@ -112,7 +185,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-          components: rustfmt, clippy
 
       - uses: extractions/setup-just@v2
 
@@ -120,18 +192,26 @@ jobs:
         with:
           node-version: 22
 
+      - uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Install wasm-bindgen-cli
         uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen-cli@${{ env.WASM_BINDGEN_VERSION }}
 
-      - name: Cache Cargo & WASM runtime
+      - name: Cache Cargo workspace
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: linux-e2e
-          workspaces: |
-            . -> target
-            canopy-app-web/runtime -> target
+          cache-on-failure: true
+
+      - name: Cache WASM runtime target
+        uses: actions/cache@v4
+        with:
+          path: canopy-app-web/runtime/target
+          key: wasm-runtime-linux-${{ hashFiles('canopy-app-web/runtime/Cargo.toml', 'canopy-app-web/runtime/Cargo.lock', 'canopy-app-web/runtime/src/**') }}
+          restore-keys: |
+            wasm-runtime-linux-
 
       - name: Cache WASM bridge target
         uses: actions/cache@v4
@@ -226,7 +306,15 @@ jobs:
           kubeconform -v
           helmfile --version
 
+      - name: Cache kubeconform schemas
+        uses: actions/cache@v4
+        with:
+          path: /tmp/kubeconform-cache
+          key: kubeconform-schemas-1.31.0
+
       - name: Run Layer 1 Helm & Helmfile validation
+        env:
+          CANOPY_KUBECONFORM_CACHE_DIR: /tmp/kubeconform-cache
         run: bash scripts/test-k8s-lint.sh --require-helmfile
 
   k8s-e2e:
@@ -271,7 +359,7 @@ jobs:
   build-production-packages:
     name: Production Release Packages (${{ matrix.label }})
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [unit-and-contract, e2e-matrix, k8s-lint, k8s-e2e]
+    needs: [lint-and-contracts, unit-and-contract, e2e-matrix, k8s-lint, k8s-e2e]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -293,6 +381,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang \
             cmake \
+            lld \
             libdbus-1-dev \
             libssl-dev \
             pkg-config
@@ -300,7 +389,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-          components: rustfmt, clippy
 
       - uses: extractions/setup-just@v2
 
@@ -313,13 +401,19 @@ jobs:
         with:
           tool: wasm-bindgen-cli@${{ env.WASM_BINDGEN_VERSION }}
 
-      - name: Cache Cargo & WASM runtime
+      - name: Cache Cargo workspace
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-${{ matrix.label }}
-          workspaces: |
-            . -> target
-            canopy-app-web/runtime -> target
+          cache-on-failure: true
+
+      - name: Cache WASM runtime target
+        uses: actions/cache@v4
+        with:
+          path: canopy-app-web/runtime/target
+          key: wasm-runtime-${{ matrix.label }}-${{ hashFiles('canopy-app-web/runtime/Cargo.toml', 'canopy-app-web/runtime/Cargo.lock', 'canopy-app-web/runtime/src/**') }}
+          restore-keys: |
+            wasm-runtime-${{ matrix.label }}-
 
       - name: Cache WASM bridge target
         uses: actions/cache@v4
@@ -572,7 +666,7 @@ jobs:
   build-production-docker:
     name: Production Docker Image (${{ matrix.platform }})
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [unit-and-contract, e2e-matrix, k8s-lint, k8s-e2e]
+    needs: [lint-and-contracts, unit-and-contract, e2e-matrix, k8s-lint, k8s-e2e]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -722,7 +816,7 @@ jobs:
   publish-plugin-sdk:
     name: Publish @canopy-oss/plugin-sdk to npm
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [unit-and-contract, e2e-matrix]
+    needs: [lint-and-contracts, unit-and-contract, e2e-matrix]
     runs-on: ubuntu-latest
     permissions:
       contents: read
