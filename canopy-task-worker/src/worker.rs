@@ -1,4 +1,9 @@
-use std::{collections::HashMap, marker::PhantomData, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    marker::PhantomData,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use async_trait::async_trait;
 use backon::{BackoffBuilder, ExponentialBuilder};
@@ -7,6 +12,7 @@ use canopy_services::tasks::Task;
 use chrono::{Duration as ChronoDuration, Utc};
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::{TaskContext, TaskError, TaskHandler, TaskWorkerConfig};
@@ -117,11 +123,24 @@ impl TaskWorker {
                     let handlers = Arc::clone(&self.handlers);
                     let config = self.config;
 
-                    tokio::spawn(async move {
-                        let _permit = permit;
+                    let task_span = tracing::info_span!(
+                        parent: None,
+                        "background_task",
+                        task_id = %claimed.id,
+                        tenant_id = %claimed.tenant_id,
+                        kind = %claimed.kind,
+                        attempt = claimed.attempts,
+                        max_attempts = claimed.max_attempts,
+                    );
 
-                        execute_claimed_task(repository, handlers, config, claimed).await;
-                    });
+                    tokio::spawn(
+                        async move {
+                            let _permit = permit;
+
+                            execute_claimed_task(repository, handlers, config, claimed).await;
+                        }
+                        .instrument(task_span),
+                    );
                 }
                 Ok(None) => {
                     drop(permit);
@@ -214,14 +233,25 @@ async fn execute_claimed_task(
         config.lease_duration,
     );
 
+    let started = Instant::now();
+
+    tracing::debug!("background task started");
+
     let outcome = handler.handle(&claimed).await;
 
     heartbeat_handle.abort();
 
     let transition = match outcome {
-        Ok(()) => TaskOutcome::Completed {
-            completed_at: Utc::now(),
-        },
+        Ok(()) => {
+            tracing::info!(
+                duration_ms = started.elapsed().as_millis() as u64,
+                "background task completed"
+            );
+
+            TaskOutcome::Completed {
+                completed_at: Utc::now(),
+            }
+        }
         Err(TaskError::Permanent(error)) => {
             tracing::warn!(%task_id, kind = %task_kind, %error, "background task failed permanently");
 
@@ -284,29 +314,33 @@ fn spawn_heartbeat(
     let lease_delta =
         ChronoDuration::from_std(lease_duration).unwrap_or_else(|_| ChronoDuration::seconds(60));
 
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(heartbeat_interval.max(Duration::from_secs(1)));
+    tokio::spawn(
+        async move {
+            let mut interval =
+                tokio::time::interval(heartbeat_interval.max(Duration::from_secs(1)));
 
-        interval.tick().await;
-
-        loop {
             interval.tick().await;
 
-            match repository
-                .heartbeat(task_id, lease_token, Utc::now() + lease_delta)
-                .await
-            {
-                Ok(true) => {}
-                Ok(false) => {
-                    tracing::warn!(%task_id, "task lease lost during heartbeat");
-                    break;
-                }
-                Err(error) => {
-                    tracing::warn!(%task_id, %error, "task heartbeat failed");
+            loop {
+                interval.tick().await;
+
+                match repository
+                    .heartbeat(task_id, lease_token, Utc::now() + lease_delta)
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::warn!(%task_id, "task lease lost during heartbeat");
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%task_id, %error, "task heartbeat failed");
+                    }
                 }
             }
         }
-    })
+        .instrument(tracing::debug_span!("task_heartbeat")),
+    )
 }
 
 fn retry_backoff(base: Duration, max: Duration, attempts: u32) -> Duration {

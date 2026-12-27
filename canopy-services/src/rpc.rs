@@ -586,6 +586,10 @@ impl PluginService {
     }
 
     /// Authorizes access to `instance_id` and returns its API manifest.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, %instance_id)
+    )]
     pub async fn describe_instance(
         &self,
         principal: &crate::authn::AuthenticatedPrincipal,
@@ -619,6 +623,7 @@ impl PluginService {
     }
 
     /// Loads and validates the API manifest for `digest`.
+    #[tracing::instrument(skip_all, level = "debug", fields(%digest))]
     pub async fn describe_plugin(
         &self,
         digest: &PluginDigest,
@@ -631,6 +636,10 @@ impl PluginService {
     }
 
     /// Lists sanitized profiles for users permitted by the effective policy of `instance_id`.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, %instance_id)
+    )]
     pub async fn list_instance_users(
         &self,
         principal: &crate::authn::AuthenticatedPrincipal,
@@ -670,6 +679,15 @@ impl PluginService {
         })
     }
 
+    #[tracing::instrument(
+        skip_all,
+        fields(
+            tenant_id = %principal.tenant_id,
+            user_id = %principal.user_id,
+            %instance_id,
+            function = %request.function,
+        )
+    )]
     pub async fn execute_rpc(
         &self,
         principal: &crate::authn::AuthenticatedPrincipal,

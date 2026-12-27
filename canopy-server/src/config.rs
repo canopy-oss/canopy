@@ -26,6 +26,8 @@ mod tenant;
 pub use plugins::DefaultPluginsConfig;
 pub use tenant::StaticTenantConfig;
 
+use crate::logging::LogFormat;
+
 const SERVER_DATA_SUBDIR: &str = "canopy/server";
 const CONFIG_FILE_NAME: &str = "canopy.toml";
 const ENV_PREFIX: &str = "CANOPY_SERVER";
@@ -41,6 +43,7 @@ const DEFAULT_PLUGIN_CACHE_DIR: &str = "plugin-cache";
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub listen: SocketAddr,
+    pub log_format: LogFormat,
     pub allow_insecure_loopback: bool,
     pub public_origin: PublicOrigin,
     pub oidc_provider_cache: MokaOidcProviderCacheConfig,
@@ -69,6 +72,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             listen: DEFAULT_LISTEN,
+            log_format: LogFormat::default(),
             allow_insecure_loopback: false,
             public_origin: DEFAULT_PUBLIC_ORIGIN,
             oidc_provider_cache: MokaOidcProviderCacheConfig::default(),
@@ -322,6 +326,7 @@ mod tests {
 
         assert!(!data_dir.path().join(CONFIG_FILE_NAME).exists());
         assert_eq!(config.listen, DEFAULT_LISTEN);
+        assert_eq!(config.log_format, LogFormat::Json);
         assert!(config.allow_insecure_loopback);
         assert!(config.zeroconf_local);
         assert_eq!(config.public_origin.as_str(), "http://localhost:3000");
@@ -403,6 +408,7 @@ channel_capacity = 1024
             data_dir.path(),
             &[
                 ("CANOPY_SERVER_LISTEN", "127.0.0.1:4100"),
+                ("CANOPY_SERVER_LOG_FORMAT", "pretty"),
                 ("CANOPY_SERVER_DATABASE__URL", "postgres://db.local/canopy"),
                 ("CANOPY_SERVER_AGENTS__ALLOW_STDIO", "true"),
                 ("CANOPY_CLI_SERVER", "http://ignored.example"),
@@ -414,6 +420,8 @@ channel_capacity = 1024
             config.listen,
             "127.0.0.1:4100".parse::<SocketAddr>().unwrap()
         );
+
+        assert_eq!(config.log_format, LogFormat::Pretty);
         assert_eq!(config.public_origin.as_str(), "https://canopy.example");
         assert_eq!(config.database.url, "postgres://db.local/canopy");
         assert!(config.agents.allow_stdio);

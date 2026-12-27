@@ -22,6 +22,7 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, MissedTickBehavior, timeout},
 };
+use tracing::Instrument;
 
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -83,15 +84,18 @@ impl LiveWebSocketTransport {
         let awaiting_pong = Arc::new(AtomicBool::new(false));
         let (closed_tx, closed) = watch::channel(false);
 
-        let writer = tokio::spawn(run_writer(
-            sink,
-            durable_rx,
-            presence_rx,
-            Arc::clone(&awaiting_pong),
-            closed_tx,
-            config.ping_interval,
-            config.send_timeout,
-        ));
+        let writer = tokio::spawn(
+            run_writer(
+                sink,
+                durable_rx,
+                presence_rx,
+                Arc::clone(&awaiting_pong),
+                closed_tx,
+                config.ping_interval,
+                config.send_timeout,
+            )
+            .in_current_span(),
+        );
 
         Self {
             inbound: Box::pin(inbound),

@@ -83,6 +83,7 @@ impl BearerAuthService {
     }
 
     /// Authenticates a bearer token for the REST API resource with `scope`.
+    #[tracing::instrument(skip_all, level = "debug", fields(scope = scope.as_str()))]
     pub async fn authenticate_api(
         &self,
         token: &str,
@@ -96,6 +97,7 @@ impl BearerAuthService {
     }
 
     /// Authenticates a bearer token for the MCP resource.
+    #[tracing::instrument(skip_all, level = "debug")]
     pub async fn authenticate_mcp(
         &self,
         token: &str,
@@ -110,6 +112,7 @@ impl BearerAuthService {
     }
 
     /// Authenticates a raw Canopy API token and verifies `required_scope`.
+    #[tracing::instrument(skip_all, level = "debug", fields(scope = required_scope.as_str()))]
     pub async fn authenticate_api_token(
         &self,
         raw_token: &str,

@@ -54,9 +54,16 @@ impl ScheduledTask for SweepIdempotencyKeys {
     }
 
     async fn run(&self) -> anyhow::Result<()> {
-        self.repository
+        let deleted = self
+            .repository
             .delete_expired(Utc::now(), self.config.batch_size.max(1))
             .await?;
+
+        if deleted > 0 {
+            tracing::info!(deleted, "swept expired idempotency keys");
+        } else {
+            tracing::debug!(deleted, "swept expired idempotency keys");
+        }
 
         Ok(())
     }

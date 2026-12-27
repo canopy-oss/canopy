@@ -76,6 +76,7 @@ impl OAuthResourceService {
         self
     }
 
+    #[tracing::instrument(skip_all, level = "debug", fields(scope = scope.as_str()))]
     pub async fn authenticate_api(
         &self,
         token: &str,
@@ -88,6 +89,7 @@ impl OAuthResourceService {
             .map(Into::into)
     }
 
+    #[tracing::instrument(skip_all, level = "debug")]
     pub async fn authenticate_mcp(
         &self,
         token: &str,
@@ -137,6 +139,7 @@ impl OAuthResourceService {
 
     /// Authenticates an opaque Bearer token for `expected_resource` and verifies
     /// that the token covers `required_scopes` and belongs to an active tenant user.
+    #[tracing::instrument(skip_all, level = "debug", fields(resource = expected_resource))]
     pub async fn authenticate_bearer(
         &self,
         token: &str,

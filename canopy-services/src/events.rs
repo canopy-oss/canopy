@@ -115,6 +115,10 @@ impl EventService {
     }
 
     /// Serves an event session over `transport` until the peer disconnects or an error occurs.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn serve<T: Transport>(&self, principal: &AuthenticatedPrincipal, mut transport: T) {
         let tenant_id = principal.tenant_id;
 

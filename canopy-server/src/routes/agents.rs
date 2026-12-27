@@ -690,24 +690,36 @@ async fn stream_agent_transcript(
 ) -> Result<Response, ApiError> {
     let stream = service.stream_transcript(&principal, session_id).await?;
 
+    let sse_span = tracing::info_span!(
+        parent: None,
+        "sse_agent_transcript",
+        tenant_id = %principal.tenant_id,
+        user_id = %principal.user_id,
+        %session_id,
+    );
+
+    sse_span.follows_from(tracing::Span::current());
+
     let events = stream.map(move |item| {
-        let frame = match item {
-            Ok(frame @ (AgentStreamMessage::Event { .. } | AgentStreamMessage::ReplayComplete)) => {
-                frame
-            }
-            Ok(AgentStreamMessage::Error { message }) => {
-                tracing::warn!(%session_id, %message, "agent SSE stream error message");
+        sse_span.in_scope(|| {
+            let frame = match item {
+                Ok(
+                    frame @ (AgentStreamMessage::Event { .. } | AgentStreamMessage::ReplayComplete),
+                ) => frame,
+                Ok(AgentStreamMessage::Error { message }) => {
+                    tracing::warn!(%session_id, %message, "agent SSE stream error message");
 
-                sanitized_stream_error()
-            }
-            Err(error) => {
-                tracing::warn!(%session_id, %error, "agent SSE stream error");
+                    sanitized_stream_error()
+                }
+                Err(error) => {
+                    tracing::warn!(%session_id, %error, "agent SSE stream error");
 
-                sanitized_stream_error()
-            }
-        };
+                    sanitized_stream_error()
+                }
+            };
 
-        Ok::<Event, Infallible>(sse_message(&frame))
+            Ok::<Event, Infallible>(sse_message(&frame))
+        })
     });
 
     let sse = Sse::new(events).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)));

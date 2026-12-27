@@ -1,5 +1,6 @@
 use anyhow::{Context, bail};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Command {
@@ -98,10 +99,10 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
-
     let command = Command::parse(std::env::args().skip(1))?;
     let config = canopy_server::Config::load()?;
+
+    canopy_server::init_tracing(config.log_format)?;
 
     match command {
         Command::Migrate => canopy_server::run_migrations(&config).await,
@@ -125,10 +126,14 @@ async fn main() -> anyhow::Result<()> {
             let shutdown = CancellationToken::new();
             let signal_token = shutdown.clone();
 
-            tokio::spawn(async move {
-                shutdown_signal().await;
-                signal_token.cancel();
-            });
+            tokio::spawn(
+                async move {
+                    shutdown_signal().await;
+                    tracing::info!("received shutdown signal, draining worker");
+                    signal_token.cancel();
+                }
+                .instrument(tracing::info_span!(parent: None, "shutdown_listener")),
+            );
 
             canopy_server::run_worker(&config, shutdown).await
         }
@@ -144,6 +149,7 @@ async fn main() -> anyhow::Result<()> {
             axum::serve(listener, router)
                 .with_graceful_shutdown(async move {
                     shutdown_signal().await;
+                    tracing::info!("received shutdown signal, draining server");
                     signal_token.cancel();
                 })
                 .await?;

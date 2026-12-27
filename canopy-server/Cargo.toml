@@ -37,9 +37,9 @@ time = "0.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "signal"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["limit"] }
-tower-http = { version = "0.6", features = ["trace", "set-header", "fs"] }
+tower-http = { version = "0.6", features = ["trace", "set-header", "fs", "request-id"] }
 tracing = "0.1"
-tracing-subscriber = "0.3"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = "2"
 utoipa = { version = "6", features = ["uuid"] }
 utoipa-axum = "0.3"

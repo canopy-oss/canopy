@@ -41,6 +41,7 @@ impl AccountVerifier {
         }
     }
 
+    #[tracing::instrument(skip_all, level = "debug", fields(%tenant_id, %user_id))]
     pub async fn verify(
         &self,
         tenant_id: TenantId,

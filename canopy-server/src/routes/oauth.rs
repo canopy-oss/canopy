@@ -35,6 +35,7 @@ use {
     oauth_as::{AuthorizationService, ServiceBuilder, SystemClock},
     std::sync::Arc,
     time::OffsetDateTime,
+    tracing::Instrument,
     uuid::Uuid,
 };
 
@@ -417,9 +418,13 @@ async fn handle_oauth_as<S: Storage + Send + Sync + 'static>(
     State(service): State<AuthorizationService<S, SystemClock>>,
     request: Request,
 ) -> Response {
-    match tokio::spawn(async move { service.handle(request).await }).await {
+    match tokio::spawn(async move { service.handle(request).await }.in_current_span()).await {
         Ok(response) => response.map(|body| axum::body::Body::from(body.into_bytes())),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(error) => {
+            tracing::error!(%error, "OAuth authorization server task failed");
+
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
     }
 }
 

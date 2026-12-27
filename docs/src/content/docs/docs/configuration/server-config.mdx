@@ -99,6 +99,7 @@ All duration values use human-readable strings such as `"250ms"`, `"35s"`, `"5m"
 | TOML key | Default | Environment variable | Description |
 | --- | --- | --- | --- |
 | `listen` | `"127.0.0.1:3000"` | `CANOPY_SERVER_LISTEN` | TCP bind address and port for HTTP, WebSocket, and MCP. |
+| `log_format` | `"json"` | `CANOPY_SERVER_LOG_FORMAT` | Log output format: `"json"` (default) or `"pretty"`. |
 | `public_origin` | `"https://localhost:3000"` (`http://localhost:<port>` in zero-conf) | `CANOPY_SERVER_PUBLIC_ORIGIN` | Canonical `scheme://host[:port]` for OAuth, WebAuthn, CORS, webhooks, and ACP callbacks. Must be `https://` unless `allow_insecure_loopback = true`. |
 | `allow_insecure_loopback` | `false` (`true` in zero-conf) | `CANOPY_SERVER_ALLOW_INSECURE_LOOPBACK` | Permits `http://` loopback origins (`localhost`, `127.0.0.0/8`, `::1`), relaxes HTTPS cookie/OAuth/ACP checks, and disables plugin asset caching. |
 
@@ -209,5 +210,5 @@ Outside of `canopy.toml`, `canopy-server` also reads:
 - `CANOPY_SERVER_CONFIG` — explicit path to a required `canopy.toml`.
 - `CANOPY_SERVER_DATA_DIR` — explicit server data directory.
 - `CANOPY_NSH_WEB_DIR` — overrides the embedded web UI assets with a local directory.
-- `RUST_LOG` — standard `tracing` log filter (for example `RUST_LOG=info,canopy_server=debug`).
+- `RUST_LOG` — standard `tracing` log filter (defaults to `info,sqlx=warn`; for example `RUST_LOG=info,canopy_server=debug`).
 - Standard cloud storage credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `GOOGLE_SERVICE_ACCOUNT`, Azure env vars) when using `object_storage.backend = "bucket"`.

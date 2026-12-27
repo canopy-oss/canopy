@@ -58,9 +58,16 @@ impl ScheduledTask for SweepTerminalTasks {
         let retention = ChronoDuration::from_std(self.config.retention)
             .unwrap_or_else(|_| ChronoDuration::hours(24));
 
-        self.repository
+        let deleted = self
+            .repository
             .delete_terminal_before(Utc::now() - retention, self.config.batch_size.max(1))
             .await?;
+
+        if deleted > 0 {
+            tracing::info!(deleted, "swept terminal background tasks");
+        } else {
+            tracing::debug!(deleted, "swept terminal background tasks");
+        }
 
         Ok(())
     }

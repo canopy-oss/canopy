@@ -332,6 +332,16 @@ impl WebhookService {
     }
 
     /// Creates an inbound webhook bound to a service account, plugin instance, and RPC function.
+    #[tracing::instrument(
+        skip_all,
+        fields(
+            tenant_id = %principal.tenant_id,
+            user_id = %principal.user_id,
+            %service_account_id,
+            instance_id = %request.plugin_instance_id,
+            function = %request.function,
+        )
+    )]
     pub async fn create_service_account_webhook(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -396,6 +406,15 @@ impl WebhookService {
 
         let saved = self.webhooks.create(webhook).await?;
 
+        tracing::info!(
+            tenant_id = %principal.tenant_id,
+            webhook_id = %saved.id,
+            %service_account_id,
+            instance_id = %saved.plugin_instance_id,
+            function = %saved.function,
+            "created service account webhook"
+        );
+
         let path = format!("/webhooks/{}", token.as_str());
 
         let url = match &self.public_origin {
@@ -411,6 +430,10 @@ impl WebhookService {
     }
 
     /// Lists inbound webhooks owned by a service account.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, %service_account_id)
+    )]
     pub async fn list_service_account_webhooks(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -432,6 +455,15 @@ impl WebhookService {
     }
 
     /// Permanently deletes an inbound webhook owned by a service account.
+    #[tracing::instrument(
+        skip_all,
+        fields(
+            tenant_id = %principal.tenant_id,
+            user_id = %principal.user_id,
+            %service_account_id,
+            %webhook_id,
+        )
+    )]
     pub async fn delete_service_account_webhook(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -454,10 +486,26 @@ impl WebhookService {
             return Err(WebhookServiceError::WebhookNotFound);
         }
 
+        tracing::info!(
+            tenant_id = %principal.tenant_id,
+            %webhook_id,
+            %service_account_id,
+            "deleted service account webhook"
+        );
+
         Ok(())
     }
 
     /// Invokes the plugin RPC bound to `token` with `payload`.
+    #[tracing::instrument(
+        skip_all,
+        fields(
+            tenant_id = tracing::field::Empty,
+            webhook_id = tracing::field::Empty,
+            instance_id = tracing::field::Empty,
+            function = tracing::field::Empty,
+        )
+    )]
     pub async fn invoke(
         &self,
         token: &WebhookToken,
@@ -477,6 +525,16 @@ impl WebhookService {
             .find_by_hash(&hash)
             .await?
             .ok_or(WebhookServiceError::WebhookNotFound)?;
+
+        let span = tracing::Span::current();
+
+        span.record("tenant_id", tracing::field::display(webhook.tenant_id));
+        span.record("webhook_id", tracing::field::display(webhook.id));
+        span.record(
+            "instance_id",
+            tracing::field::display(webhook.plugin_instance_id),
+        );
+        span.record("function", webhook.function.as_str());
 
         let now = Utc::now();
 

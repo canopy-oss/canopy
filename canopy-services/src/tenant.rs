@@ -264,6 +264,7 @@ impl TenantService {
     }
 
     /// Creates a new tenant and its required initial root plugin instance atomically.
+    #[tracing::instrument(skip_all, fields(slug = %spec.tenant.slug))]
     pub async fn create_tenant(&self, spec: EnsureTenant) -> Result<Tenant, TenantServiceError> {
         let mut tx = self.tenant_repository.begin_create(spec.tenant).await?;
 
@@ -283,11 +284,16 @@ impl TenantService {
         )
         .await?;
 
-        Ok(tx.commit().await?)
+        let tenant = tx.commit().await?;
+
+        tracing::info!(tenant_id = %tenant.id, slug = %tenant.slug, "created tenant");
+
+        Ok(tenant)
     }
 
     /// Ensures each configured tenant exists, creating missing entries with their initial root
     /// plugin and returning all resolved tenants.
+    #[tracing::instrument(skip_all, fields(count = tenants.len()))]
     pub async fn ensure_tenants(
         &self,
         tenants: Vec<EnsureTenant>,
@@ -325,6 +331,7 @@ impl TenantService {
     }
 
     /// Reads the authenticated user's tenant public info.
+    #[tracing::instrument(skip_all, fields(%tenant_id))]
     pub async fn tenant_info(&self, tenant_id: TenantId) -> Result<TenantInfo, TenantServiceError> {
         let tenant = self
             .tenant_repository
@@ -336,6 +343,10 @@ impl TenantService {
     }
 
     /// Creates a user group in `tenant_id` for an authorized tenant manager.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn create_group(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -352,6 +363,10 @@ impl TenantService {
     }
 
     /// Reads one user group in `tenant_id` for an authorized tenant manager.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, group_id = %id)
+    )]
     pub async fn get_group(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -368,6 +383,10 @@ impl TenantService {
     }
 
     /// Lists all user groups in `tenant_id` for an authorized tenant manager.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn list_groups(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -383,6 +402,10 @@ impl TenantService {
     }
 
     /// Replaces a user group's name and members for an authorized tenant manager.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, group_id = %id)
+    )]
     pub async fn update_group(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -400,6 +423,10 @@ impl TenantService {
     }
 
     /// Deletes a user group in `tenant_id` for an authorized tenant manager.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, group_id = %id)
+    )]
     pub async fn delete_group(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -418,6 +445,10 @@ impl TenantService {
     }
 
     /// Creates a new active service account in the caller's tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn create_service_account(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -441,10 +472,20 @@ impl TenantService {
             .create(principal.tenant_id, new_account)
             .await?;
 
+        tracing::info!(
+            tenant_id = %principal.tenant_id,
+            service_account_id = %created.id,
+            "created service account"
+        );
+
         created.try_into().map_err(TenantServiceError::Internal)
     }
 
     /// Lists all service accounts in the caller's tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn list_service_accounts(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -465,6 +506,10 @@ impl TenantService {
     }
 
     /// Reads one service account in the caller's tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, service_account_id = %id)
+    )]
     pub async fn get_service_account(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -480,6 +525,10 @@ impl TenantService {
     }
 
     /// Updates mutable fields on a service account in the caller's tenant.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, service_account_id = %id)
+    )]
     pub async fn update_service_account(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -512,6 +561,10 @@ impl TenantService {
     }
 
     /// Deletes a service account and cascades its API tokens and memberships.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, service_account_id = %id)
+    )]
     pub async fn delete_service_account(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -528,10 +581,20 @@ impl TenantService {
             .await?
             .ok_or(TenantServiceError::NotFound)?;
 
+        tracing::info!(
+            tenant_id = %principal.tenant_id,
+            service_account_id = %id,
+            "deleted service account"
+        );
+
         Ok(())
     }
 
     /// Issues an API token for an active service account.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, service_account_id = %id)
+    )]
     pub async fn create_service_account_token(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -561,6 +624,10 @@ impl TenantService {
     }
 
     /// Lists API tokens issued for a service account.
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, service_account_id = %id)
+    )]
     pub async fn list_service_account_tokens(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -579,6 +646,15 @@ impl TenantService {
     }
 
     /// Revokes an API token issued for a service account.
+    #[tracing::instrument(
+        skip_all,
+        fields(
+            tenant_id = %principal.tenant_id,
+            user_id = %principal.user_id,
+            service_account_id = %id,
+            %token_id,
+        )
+    )]
     pub async fn revoke_service_account_token(
         &self,
         principal: &AuthenticatedPrincipal,

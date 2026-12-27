@@ -105,16 +105,19 @@ impl SessionService {
         Ok((token, cookie_expires_at))
     }
 
+    #[tracing::instrument(skip_all, level = "debug")]
     pub async fn sweep_expired(&self) -> Result<(), Error> {
         self.repository.delete_expired(Utc::now()).await?;
 
         Ok(())
     }
 
+    #[tracing::instrument(skip_all, level = "debug")]
     pub async fn verify(&self, token: &str) -> Result<Session, Error> {
         self.verify_inner(token, None).await
     }
 
+    #[tracing::instrument(skip_all, level = "debug", fields(tenant = %tenant_slug))]
     pub async fn verify_for_tenant(
         &self,
         token: &str,
@@ -180,6 +183,10 @@ impl SessionService {
         Ok(session)
     }
 
+    #[tracing::instrument(
+        skip_all,
+        fields(tenant_id = %session.tenant_id, user_id = %session.user_id)
+    )]
     pub async fn logout_everywhere(
         &self,
         session: &Session,
@@ -195,11 +202,20 @@ impl SessionService {
             .revoke_user(session.tenant_id, session.user_id, Utc::now())
             .await?;
 
+        tracing::info!(
+            tenant_id = %session.tenant_id,
+            user_id = %session.user_id,
+            "revoked all sessions and OAuth grants for user"
+        );
+
         Ok(())
     }
 
+    #[tracing::instrument(skip_all, fields(session_id = %id))]
     pub async fn revoke(&self, id: Uuid) -> Result<(), Error> {
         self.repository.revoke(id, Utc::now()).await?;
+
+        tracing::info!(session_id = %id, "revoked session");
 
         Ok(())
     }

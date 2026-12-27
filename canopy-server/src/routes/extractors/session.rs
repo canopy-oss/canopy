@@ -81,9 +81,12 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedSession {
             .get(policy.session_name())
             .ok_or_else(unauthorized)?;
 
-        Ok(Self(
-            service.verify_for_tenant(cookie.value(), &slug).await?,
-        ))
+        let session = service.verify_for_tenant(cookie.value(), &slug).await?;
+        let authenticated = Self(session);
+
+        record_principal_on_span(&authenticated.principal());
+
+        Ok(authenticated)
     }
 }
 
@@ -179,7 +182,11 @@ impl<S: Send + Sync, R: RequiredApiScope> FromRequestParts<S> for ApiPrincipal<R
         service
             .authenticate_api(token, scope)
             .await
-            .map(Self::new)
+            .map(|principal| {
+                record_principal_on_span(&principal);
+
+                Self::new(principal)
+            })
             .map_err(|error| match error {
                 BearerAuthError::InvalidToken => unauthorized()
                     .with_www_authenticate(bearer_challenge(service, Some("invalid_token"), scope)),
@@ -191,7 +198,11 @@ impl<S: Send + Sync, R: RequiredApiScope> FromRequestParts<S> for ApiPrincipal<R
                             scope,
                         ))
                 }
-                BearerAuthError::Internal(_) => ApiError::unavailable(),
+                BearerAuthError::Internal(error) => {
+                    tracing::error!(%error, "bearer authentication failed");
+
+                    ApiError::unavailable()
+                }
             })
     }
 }
@@ -208,6 +219,14 @@ fn bearer_challenge(service: &BearerAuthService, error: Option<&str>, scope: Api
         }
         None => format!("Bearer resource_metadata=\"{metadata_url}\", scope=\"{scope}\""),
     }
+}
+
+fn record_principal_on_span(principal: &AuthenticatedPrincipal) {
+    let span = tracing::Span::current();
+
+    span.record("tenant_id", tracing::field::display(principal.tenant_id));
+    span.record("user_id", tracing::field::display(principal.user_id));
+    span.record("auth", principal.authentication.kind());
 }
 
 fn unauthorized() -> ApiError {

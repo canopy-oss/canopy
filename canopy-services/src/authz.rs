@@ -93,6 +93,7 @@ impl AuthorizationService {
     }
 
     /// Authorizes `user_id` in `tenant_id` to access `instance_id`.
+    #[tracing::instrument(skip_all, level = "debug", fields(%tenant_id, %user_id, %instance_id))]
     pub async fn authorize_user_plugin_instance(
         &self,
         tenant_id: TenantId,
@@ -112,6 +113,7 @@ impl AuthorizationService {
     }
 
     /// Authorizes `user_id` in `tenant_id` against `policy`.
+    #[tracing::instrument(skip_all, level = "debug", fields(%tenant_id, %user_id))]
     pub async fn authorize_user_policy(
         &self,
         tenant_id: TenantId,
@@ -140,6 +142,11 @@ impl AuthorizationService {
     }
 
     /// Authorizes an active tenant `Owner` or `Admin` principal holding `scope`.
+    #[tracing::instrument(
+        skip_all,
+        level = "debug",
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id, scope = scope.as_str())
+    )]
     pub async fn authorize_tenant_manager(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -155,6 +162,11 @@ impl AuthorizationService {
         .await
     }
 
+    #[tracing::instrument(
+        skip_all,
+        level = "debug",
+        fields(tenant_id = %principal.tenant_id, user_id = %principal.user_id)
+    )]
     pub async fn authorize(
         &self,
         principal: &AuthenticatedPrincipal,

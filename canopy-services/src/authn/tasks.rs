@@ -148,9 +148,16 @@ impl ScheduledTask for SweepPendingOAuth {
     }
 
     async fn run(&self) -> anyhow::Result<()> {
-        self.repository
+        let deleted = self
+            .repository
             .delete_expired_pending_authorizations(Utc::now())
             .await?;
+
+        if deleted > 0 {
+            tracing::info!(deleted, "swept expired pending OAuth authorizations");
+        } else {
+            tracing::debug!(deleted, "swept expired pending OAuth authorizations");
+        }
 
         Ok(())
     }
@@ -198,7 +205,13 @@ impl ScheduledTask for SweepPendingLogins {
     }
 
     async fn run(&self) -> anyhow::Result<()> {
-        self.repository.delete_expired(Utc::now()).await?;
+        let deleted = self.repository.delete_expired(Utc::now()).await?;
+
+        if deleted > 0 {
+            tracing::info!(deleted, "swept expired pending logins");
+        } else {
+            tracing::debug!(deleted, "swept expired pending logins");
+        }
 
         Ok(())
     }
