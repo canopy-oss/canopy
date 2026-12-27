@@ -288,12 +288,12 @@ export function CommentsPanel(props: CommentsPanelProps) {
         <View class="p-3 gap-3">
         {props.draftAnchor && (
           <View
-            class="rounded-xl border border-amber-500/40 bg-amber-500/5 p-3 gap-2.5"
+            class="rounded-xl border border-primary/40 bg-primary/5 p-3 gap-2.5"
             testID="comment-draft-card"
           >
             <View class="gap-1">
-              <Text class="text-xs font-medium text-amber-600">New comment on selection</Text>
-              <View class="border-l-2 border-amber-500/70 pl-2.5 py-0.5">
+              <Text class="text-xs font-medium text-primary">New comment on selection</Text>
+              <View class="border-l-2 border-primary/70 pl-2.5 py-0.5">
                 <Text class="text-sm italic text-foreground/90 line-clamp-3">
                   {`"${props.draftAnchor.quote}"`}
                 </Text>
@@ -341,14 +341,14 @@ export function CommentsPanel(props: CommentsPanelProps) {
                 onPress={() => props.onSelectComment(comment.id)}
                 class={
                   isSelected
-                    ? "rounded-xl border border-amber-500/60 bg-background p-3 gap-2.5 shadow-sm"
+                    ? "rounded-xl border border-primary/60 bg-background p-3 gap-2.5 shadow-sm"
                     : "rounded-xl border border-border bg-background/70 hover:bg-background p-3 gap-2.5 transition-colors"
                 }
                 testID={`comment-card-${comment.id}`}
               >
                 {/* Anchored quote header + resolve/reopen action */}
                 <View class="flex-row items-start justify-between gap-2">
-                  <View class="flex-1 min-w-0 border-l-2 border-amber-500/70 pl-2.5 py-0.5 gap-0.5">
+                  <View class="flex-1 min-w-0 border-l-2 border-primary/70 pl-2.5 py-0.5 gap-0.5">
                     <Text class="text-sm italic text-muted-foreground line-clamp-2">
                       {comment.anchor?.quote ? `"${comment.anchor.quote}"` : "(no excerpt)"}
                     </Text>

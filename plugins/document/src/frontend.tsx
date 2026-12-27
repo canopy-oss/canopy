@@ -26,6 +26,8 @@ import {
 import {
   Alert,
   AlertDescription,
+  Avatar,
+  AvatarGroup,
   Badge,
   Button,
   Icon,
@@ -35,6 +37,7 @@ import {
   Separator,
   Skeleton,
   Spinner,
+  Tooltip,
 } from "nsh-longbridge";
 import {
   bindRichEditor,
@@ -327,7 +330,7 @@ function DocumentApp() {
         from: range.from,
         to: range.to,
         attrs: {
-          class: isSelected ? "bg-amber-500/40 rounded-xs" : "bg-amber-500/20 rounded-xs",
+          class: isSelected ? "bg-primary/35 rounded-xs" : "bg-primary/20 rounded-xs",
         },
         spec: { commentId },
       });
@@ -345,7 +348,7 @@ function DocumentApp() {
           from: resolvedDraft.from,
           to: resolvedDraft.to,
           attrs: {
-            class: "bg-blue-500/25 rounded-xs",
+            class: "bg-primary/25 rounded-xs",
           },
           spec: { draft: true },
         });
@@ -518,30 +521,7 @@ function DocumentApp() {
     return Array.from(seen.values());
   });
 
-  const syncBadge = computed<{
-    label: string;
-    variant: "success" | "warning" | "destructive" | "secondary";
-  }>(() => {
-    const st = live.status();
-
-    if (st === "error") {
-      return { label: "Error", variant: "destructive" };
-    }
-
-    if (st === "offline" || linkState() !== "connected") {
-      return { label: "Offline", variant: "warning" };
-    }
-
-    if (st === "loading") {
-      return { label: "Connecting...", variant: "secondary" };
-    }
-
-    if (live.hasPendingWrites()) {
-      return { label: "Saving...", variant: "secondary" };
-    }
-
-    return { label: "Synced", variant: "success" };
-  });
+  const isOffline = computed(() => live.status() === "offline" || linkState() !== "connected");
 
   const stats = computed(() => {
     binding.editorRevision();
@@ -772,7 +752,7 @@ function DocumentApp() {
 
     if (hitComment && !commentsOpen()) {
       return (
-        <View class="rounded-lg border border-amber-500/40 bg-popover px-1.5 py-1 shadow-md flex-row items-center gap-1">
+        <View class="rounded-lg border border-primary/40 bg-popover px-1.5 py-1 shadow-md flex-row items-center gap-1">
           <Button
             size="xs"
             variant="ghost"
@@ -780,7 +760,7 @@ function DocumentApp() {
             class="h-6 px-2 gap-1.5"
             testID="doc-bubble-view-comment-btn"
           >
-            <DocIcon name="messageSquare" size={12} class="tint-amber-600" />
+            <DocIcon name="messageSquare" size={12} class="tint-primary" />
             <Text class="text-xs font-medium text-foreground">View comment</Text>
           </Button>
         </View>
@@ -907,44 +887,64 @@ function DocumentApp() {
     <View class="flex-1 bg-background">
       {/* Top header: title, collaborator avatars, sync status, comments toggle, undo/redo */}
       <View class="px-5 py-3 border-b border-border flex-row items-center gap-3 flex-wrap terminal:px-2 terminal:py-0 terminal:gap-1">
-        <View class="flex-row items-center gap-2 flex-1 min-w-48 terminal:min-w-16 terminal:gap-1">
-          {!isTerminal && <Icon name="file" size="sm" class="text-muted-foreground shrink-0" />}
+        <View class="flex-row items-center gap-2.5 flex-1 min-w-48 terminal:min-w-16 terminal:gap-1">
+          {!isTerminal && <Icon name="file" size="md" class="text-muted-foreground shrink-0" />}
           <Input
             variant="unstyled"
+            size="lg"
             value={title()}
             onChange={(ev) => onTitleChange(ev.value)}
             readonly={!live.writable()}
             placeholder="Untitled Document"
-            class="flex-1 text-base font-semibold text-foreground"
+            class="flex-1 text-lg font-semibold text-foreground"
             testID="doc-title-input"
           />
         </View>
 
         <View class="flex-row items-center gap-2 shrink-0 terminal:gap-1">
           {/* Active collaborators */}
-          <View class="flex-row items-center gap-1" testID="doc-collaborators">
-            {collaborators().map((peer) => (
-              <View
-                style={{ backgroundColor: peer.color }}
-                class="h-6 px-2 rounded-full items-center justify-center flex-row gap-1 terminal:h-auto terminal:px-1"
-              >
-                {!isTerminal && (
-                  <Text class="text-xs font-semibold" style={{ color: "#ffffff" }}>
-                    {initialsFor(peer.name)}
+          {collaborators().length > 0 &&
+            (isTerminal ? (
+              <View class="flex-row items-center gap-1" testID="doc-collaborators">
+                {collaborators().map((peer) => (
+                  <Text class="text-xs text-muted-foreground">
+                    {peer.isSelf ? `${initialsFor(peer.name)}*` : initialsFor(peer.name)}
                   </Text>
-                )}
-                <Text class="text-xs" style={{ color: "#ffffff" }}>
-                  {peer.isSelf ? `${peer.name.split(" ")[0]} (you)` : peer.name.split(" ")[0]}
-                </Text>
+                ))}
               </View>
+            ) : (
+              <AvatarGroup
+                size="md"
+                limit={5}
+                accessibilityLabel={collaborators()
+                  .map((peer) => (peer.isSelf ? `${peer.name} (you)` : peer.name))
+                  .join(", ")}
+                testID="doc-collaborators"
+              >
+                {collaborators().map((peer) => {
+                  const label = peer.isSelf ? `${peer.name} (you)` : peer.name;
+
+                  return (
+                    <Avatar
+                      name={peer.name}
+                      accessibilityLabel={label}
+                      fallbackClass={peer.isSelf ? "bg-primary/15 text-primary" : undefined}
+                      tooltip={<Tooltip placement="bottom">{label}</Tooltip>}
+                    />
+                  );
+                })}
+              </AvatarGroup>
             ))}
-          </View>
 
-          <Badge variant={syncBadge().variant} testID="doc-sync-status">
-            <Text class="text-xs">{syncBadge().label}</Text>
-          </Badge>
+          {isOffline() && (
+            <Badge variant="warning" testID="doc-sync-status">
+              <Text class="text-xs">Offline</Text>
+            </Badge>
+          )}
 
-          {!isTerminal && <Separator orientation="vertical" class="h-4" />}
+          {!isTerminal && (collaborators().length > 0 || isOffline()) && (
+            <Separator orientation="vertical" class="h-4" />
+          )}
 
           <Button
             size="sm"
