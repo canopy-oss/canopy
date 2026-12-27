@@ -26,8 +26,8 @@ import {
   Spinner,
   Switch,
 } from "nsh-longbridge";
-import type { UserPage, UserProfile, UserQuery } from "@canopy/plugin-sdk/client";
-import type { AccessPolicy, JsonSchema } from "@canopy/plugin-sdk/server";
+import type { UserPage, UserProfile, UserQuery } from "@canopy-oss/plugin-sdk/client";
+import type { AccessPolicy, JsonSchema } from "@canopy-oss/plugin-sdk/server";
 import type { AllowedPluginDescriptor, WorkspaceFolder } from "../service";
 
 type AccessModeChoice = "public" | "membership";

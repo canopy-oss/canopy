@@ -1,5 +1,5 @@
 import { horizontalSizeClass, mount, nativeComponent, platform, signal, View } from "nsh";
-import { CanopyProvider, PLUGIN_SURFACE_COMPONENT } from "@canopy/plugin-sdk/client";
+import { CanopyProvider, PLUGIN_SURFACE_COMPONENT } from "@canopy-oss/plugin-sdk/client";
 import { ConsentScreen } from "./components/ConsentScreen";
 import { LoadingScreen } from "./components/LoadingScreen";
 import {

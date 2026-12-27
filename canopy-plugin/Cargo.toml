@@ -2,7 +2,7 @@
 name = "canopy-plugin"
 version = "0.1.0"
 edition = "2024"
-description = "Canopy plugin wire contract (Rust) and TypeScript SDK (@canopy/plugin-sdk)"
+description = "Canopy plugin wire contract (Rust) and TypeScript SDK (@canopy-oss/plugin-sdk)"
 exclude = ["ts", "types", "node_modules", "package.json", "tsconfig.json", "tsconfig.base.json"]
 
 [features]

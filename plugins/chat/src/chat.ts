@@ -1,4 +1,4 @@
-import type { UserProfile } from "@canopy/plugin-sdk/client";
+import type { UserProfile } from "@canopy-oss/plugin-sdk/client";
 import type { AgentStatus, ChatMessage, MessagePage } from "./service";
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;

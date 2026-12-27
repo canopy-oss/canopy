@@ -1,17 +1,17 @@
 ---
 title: Frontend SDK & NSH UI
-description: Guide to @canopy/plugin-sdk/client hooks, LiveObjects, PluginSurface, and building native plugin interfaces with NSH and nsh-longbridge.
+description: Guide to @canopy-oss/plugin-sdk/client hooks, LiveObjects, PluginSurface, and building native plugin interfaces with NSH and nsh-longbridge.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-Canopy plugin UIs are built with **[Native Shell (NSH)](https://nsh.dev)** (`nsh`, `nsh-longbridge`, and `nsh/base`) combined with `@canopy/plugin-sdk/client` for host RPCs, live events, theming, user directory, LiveObjects CRDTs, and nested plugin surfaces.
+Canopy plugin UIs are built with **[Native Shell (NSH)](https://nsh.dev)** (`nsh`, `nsh-longbridge`, and `nsh/base`) combined with `@canopy-oss/plugin-sdk/client` for host RPCs, live events, theming, user directory, LiveObjects CRDTs, and nested plugin surfaces.
 
-- For **Canopy host APIs** (`CanopyProvider`, `useCanopy`, `useLiveObject`, `PluginSurface`, editor bindings), read this guide and the generated **[@canopy/plugin-sdk/client API Reference](../sdk-api/client/readme/)**.
+- For **Canopy host APIs** (`CanopyProvider`, `useCanopy`, `useLiveObject`, `PluginSurface`, editor bindings), read this guide and the generated **[@canopy-oss/plugin-sdk/client API Reference](../sdk-api/client/readme/)**.
 - For **UI primitives, reactivity, Tailwind styling, and `nsh-longbridge` components**, use the official **[NSH documentation at nsh.dev](https://nsh.dev)**.
 
 <Aside type="note" title="No extra npm installs needed for NSH">
-  `nsh`, `nsh-longbridge`, and `nsh/base` are host-provided virtual modules. Do **not** add them to `package.json`—extend `@canopy/plugin-sdk/tsconfig.json` to get full TypeScript types and hover docs for every NSH primitive and `nsh-longbridge` component automatically.
+  `nsh`, `nsh-longbridge`, and `nsh/base` are host-provided virtual modules. Do **not** add them to `package.json`—extend `@canopy-oss/plugin-sdk/tsconfig.json` to get full TypeScript types and hover docs for every NSH primitive and `nsh-longbridge` component automatically.
 </Aside>
 
 NSH uses fine-grained SolidJS-style reactivity (`signal`, `computed`, `effect`, `resource`, `cleanup`)—components run once and you read signals by calling them as functions (`value()`). See [nsh.dev](https://nsh.dev) for the full reactivity guide.
@@ -22,7 +22,7 @@ Wrap your mounted root component in `<CanopyProvider>` so Canopy automatically w
 
 ```tsx
 import { mount } from "nsh";
-import { CanopyProvider, useCanopy } from "@canopy/plugin-sdk/client";
+import { CanopyProvider, useCanopy } from "@canopy-oss/plugin-sdk/client";
 import type MyService from "./service";
 
 function App() {
@@ -111,7 +111,7 @@ See the generated [client functions reference](../sdk-api/client/readme/#functio
 Mount any child plugin instance inline inside your UI. [`<PluginSurface>`](../sdk-api/client/functions/pluginsurface/) automatically calls `canopy.mountSurface` on mount and `canopy.unmountSurface` on cleanup or prop change:
 
 ```tsx
-import { PluginSurface } from "@canopy/plugin-sdk/client";
+import { PluginSurface } from "@canopy-oss/plugin-sdk/client";
 
 <PluginSurface
   instanceId={child.id}

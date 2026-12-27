@@ -89,7 +89,7 @@ Full guides, configuration references, and SDK documentation live on the **[Cano
 - **[Getting Started](https://canopy-oss.github.io/canopy/docs/getting-started/quickstart/)** — Zero-conf local install, `just dev`, and native/web/TUI clients
 - **[Everything's a Plugin](https://canopy-oss.github.io/canopy/docs/features/plugins-architecture/)** — Root plugins, nested surfaces, QuickJS sandboxing, and Loro Live CRDTs
 - **[AI Agents (ACP) & MCP Server](https://canopy-oss.github.io/canopy/docs/features/ai-agents-acp/)** — Bring your own agents, session-scoped MCP tokens, and event wakeups
-- **[Plugin Development & SDK](https://canopy-oss.github.io/canopy/docs/plugin-development/tutorial/)** — Tutorial, local `/__dev/*` AI workbench, `@canopy/plugin-sdk` server & client APIs
+- **[Plugin Development & SDK](https://canopy-oss.github.io/canopy/docs/plugin-development/tutorial/)** — Tutorial, local `/__dev/*` AI workbench, `@canopy-oss/plugin-sdk` server & client APIs
 - **[Configuration & Deployment](https://canopy-oss.github.io/canopy/docs/configuration/server-config/)** — `canopy.toml`, PostgreSQL/Redis/S3 scaling, Homebrew, Docker, and Kubernetes Helm
 - **[Tenant Administration & CLI](https://canopy-oss.github.io/canopy/docs/administration/tenants-auth/)** — Passkeys, OIDC SSO, plugin lifecycle, service accounts, webhooks, and CLI reference
 

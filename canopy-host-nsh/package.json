@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@canopy/plugin-sdk": "*"
+    "@canopy-oss/plugin-sdk": "*"
   }
 }

@@ -7,7 +7,7 @@ import {
   service,
   type StoredObject,
   type UserPage,
-} from "@canopy/plugin-sdk/server";
+} from "@canopy-oss/plugin-sdk/server";
 
 export interface Todo {
   id: string;

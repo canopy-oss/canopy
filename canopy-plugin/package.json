@@ -1,7 +1,20 @@
 {
-  "name": "@canopy/plugin-sdk",
+  "name": "@canopy-oss/plugin-sdk",
   "version": "0.1.0",
   "description": "TypeScript SDK for Canopy NSH frontend and QuickJS server plugins",
+  "license": "MIT",
+  "homepage": "https://canopy-oss.github.io/canopy/docs/plugin-development/architecture/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/canopy-oss/canopy.git",
+    "directory": "canopy-plugin"
+  },
+  "bugs": {
+    "url": "https://github.com/canopy-oss/canopy/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "exports": {
     "./client": "./ts/client.ts",
@@ -10,12 +23,12 @@
     "./tsconfig.json": "./tsconfig.base.json"
   },
   "scripts": {
-    "build": "cargo run --quiet --locked -p canopy-plugin --features ts --bin generate-plugin-sdk-ts",
-    "prepack": "npm run build"
+    "generate": "cargo run --quiet --locked -p canopy-plugin --features ts --bin generate-plugin-sdk-ts"
   },
   "files": [
     "ts",
     "types",
-    "tsconfig.base.json"
+    "tsconfig.base.json",
+    "README.md"
   ]
 }

@@ -1,4 +1,4 @@
-//! Canopy plugin wire contracts shared between the Rust runtime, hosts, and `@canopy/plugin-sdk`.
+//! Canopy plugin wire contracts shared between the Rust runtime, hosts, and `@canopy-oss/plugin-sdk`.
 
 #[cfg(any(test, feature = "ts"))]
 pub mod codegen;

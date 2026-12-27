@@ -21,7 +21,7 @@ import {
   Switch,
   Textarea,
 } from "nsh-longbridge";
-import type { JsonSchema } from "@canopy/plugin-sdk/server";
+import type { JsonSchema } from "@canopy-oss/plugin-sdk/server";
 import type { AllowedTabDescriptor } from "../service";
 
 interface SchemaField {

@@ -45,7 +45,7 @@ import {
   InputGroupAddon,
   Skeleton,
 } from "nsh-longbridge";
-import { CanopyProvider, PluginSurface, useCanopy } from "@canopy/plugin-sdk/client";
+import { CanopyProvider, PluginSurface, useCanopy } from "@canopy-oss/plugin-sdk/client";
 import type WorkspaceService from "./service";
 import type { WorkspaceEntry, WorkspaceFolder } from "./service";
 import {

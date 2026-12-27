@@ -1,4 +1,4 @@
-import { liveMap, liveSchema, liveText } from "@canopy/plugin-sdk/live";
+import { liveMap, liveSchema, liveText } from "@canopy-oss/plugin-sdk/live";
 
 export interface DocumentMeta extends Record<string, unknown> {
   title: string;

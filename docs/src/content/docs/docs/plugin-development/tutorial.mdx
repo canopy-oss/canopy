@@ -13,9 +13,10 @@ You do not need Docker, Keycloak, or even a running Canopy server to create a pl
 
    ```bash
    canopy plugin new @acme/notes
+   npm --prefix ./notes install
    ```
 
-   *(Developing inside the Canopy monorepo? Pass `--plugin-sdk ./canopy-plugin` to link the local SDK via `nsh.json`.)*
+   *(Developing inside the Canopy monorepo? Pass `--plugin-sdk ./canopy-plugin` to `canopy plugin new` to link the local SDK via `nsh.json` without running `npm install`.)*
 
    This creates `./notes` with `package.json`, `tsconfig.json`, `src/service.ts`, and `src/frontend.tsx`.
 
@@ -42,7 +43,7 @@ You do not need Docker, Keycloak, or even a running Canopy server to create a pl
      param,
      rpc,
      service,
-   } from "@canopy/plugin-sdk/server";
+   } from "@canopy-oss/plugin-sdk/server";
 
    export interface Note {
      id: string;
@@ -99,14 +100,14 @@ You do not need Docker, Keycloak, or even a running Canopy server to create a pl
 
 4. **Build the native cross-platform UI (`src/frontend.tsx`)**
 
-   Canopy plugin frontends are written with **[Native Shell (NSH)](https://nsh.dev)** and its themed **`nsh-longbridge`** component library. Both `nsh` and `nsh-longbridge` are provided by the Canopy host at runtime (never `npm install` them—their types come from `@canopy/plugin-sdk/tsconfig.json`).
+   Canopy plugin frontends are written with **[Native Shell (NSH)](https://nsh.dev)** and its themed **`nsh-longbridge`** component library. Both `nsh` and `nsh-longbridge` are provided by the Canopy host at runtime (never `npm install` them—their types come from `@canopy-oss/plugin-sdk/tsconfig.json`).
 
    Wrap your app in `<CanopyProvider>` and call `useCanopy<NotesService>()` for strictly typed `rpc.*` calls and `onEvent(...)` subscriptions. NSH uses fine-grained signals (call `notes()` to read); see the **[NSH documentation](https://nsh.dev)** for all UI primitives, reactivity APIs, and `nsh-longbridge` components, and the **[Frontend SDK & NSH UI guide](../frontend-sdk/)** plus **[SDK API Reference](../sdk-api/client/readme/)** for Canopy hooks:
 
    ```tsx
    import { mount, signal, Text, View } from "nsh";
    import { Button, Card, CardContent, Input } from "nsh-longbridge";
-   import { CanopyProvider, useCanopy } from "@canopy/plugin-sdk/client";
+   import { CanopyProvider, useCanopy } from "@canopy-oss/plugin-sdk/client";
    import type NotesService from "./service";
    import type { Note } from "./service";
 
