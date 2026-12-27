@@ -373,10 +373,31 @@ jobs:
             libssl-dev \
             pkg-config
 
-      - name: Install macOS LLVM toolchain for wasm32 cross-compilation
+      - name: Free macOS runner disk space
         if: runner.os == 'macOS'
         run: |
+          set -euo pipefail
+          df -h /
+          active_xcode="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$(xcode-select -p | sed 's|/Contents/Developer.*||')")"
+          echo "Keeping active Xcode: ${active_xcode}"
+          rm -rf "${HOME}/Library/Android" "${HOME}/.dotnet" /usr/local/share/dotnet || true
+          for xcode in /Applications/Xcode*.app; do
+            [[ -e "${xcode}" && ! -L "${xcode}" ]] || continue
+            real_xcode="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${xcode}")"
+            if [[ "${real_xcode}" != "${active_xcode}" ]]; then
+              echo "Removing unused ${xcode}..."
+              sudo rm -rf "${xcode}" || true
+            fi
+          done
+          df -h /
+
+      - name: Install macOS LLVM toolchain for wasm32 cross-compilation
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
           brew install llvm
+          brew cleanup --prune=all || true
           llvm_prefix="$(brew --prefix llvm)"
           echo "CC_wasm32_unknown_unknown=${llvm_prefix}/bin/clang" >> "${GITHUB_ENV}"
           echo "AR_wasm32_unknown_unknown=${llvm_prefix}/bin/llvm-ar" >> "${GITHUB_ENV}"
@@ -499,6 +520,7 @@ jobs:
 
           echo "APPLE_SIGNING_IDENTITY=${APPLE_SIGNING_IDENTITY}" >> "${GITHUB_ENV}"
           echo "APPLE_NOTARY_PROFILE=canopy-notary" >> "${GITHUB_ENV}"
+          echo "APPLE_NOTARY_KEYCHAIN=${keychain_path}" >> "${GITHUB_ENV}"
           echo "enabled=true" >> "${GITHUB_OUTPUT}"
 
       - name: Package server and CLI release tarballs
@@ -536,6 +558,8 @@ jobs:
       - name: Package macOS Canopy.app and DMG
         if: runner.os == 'macOS' && steps.apple_signing.outputs.enabled == 'true'
         run: |
+          rm -rf canopy-app-web/node_modules
+          df -h /
           just package-macos-app "${GITHUB_REF_NAME#v}"
           spctl --assess --type execute --verbose=2 dist/release/Canopy.app
 
