@@ -16,12 +16,17 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 chart_dir="deploy/helm/canopy"
 helmfile_path="deploy/helm/helmfile.yaml.gotmpl"
 kube_version="${CANOPY_K8S_SCHEMA_VERSION:-1.31.0}"
+schema_cache_dir="${CANOPY_KUBECONFORM_CACHE_DIR:-}"
 require_helmfile="false"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --kube-version)
             kube_version="$2"
+            shift 2
+            ;;
+        --schema-cache)
+            schema_cache_dir="$2"
             shift 2
             ;;
         --require-helmfile)
@@ -51,9 +56,15 @@ trap 'rm -rf -- "$tmp_dir"' EXIT
 validate_schema() {
     local label="$1"
     local manifest="$2"
+    local cache_args=()
+
+    if [[ -n "${schema_cache_dir}" ]]; then
+        mkdir -p "${schema_cache_dir}"
+        cache_args=(-cache "${schema_cache_dir}")
+    fi
 
     echo "==> Schema-validating ${label} (Kubernetes ${kube_version})"
-    kubeconform -strict -summary -kubernetes-version "${kube_version}" "${manifest}"
+    kubeconform -strict -summary -kubernetes-version "${kube_version}" ${cache_args[@]+"${cache_args[@]}"} "${manifest}"
 }
 
 assert_contains() {
