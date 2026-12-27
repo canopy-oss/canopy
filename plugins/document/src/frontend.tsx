@@ -887,15 +887,16 @@ function DocumentApp() {
     <View class="flex-1 bg-background">
       {/* Top header: title, collaborator avatars, sync status, comments toggle, undo/redo */}
       <View class="px-5 py-3 border-b border-border flex-row items-center gap-3 flex-wrap terminal:px-2 terminal:py-0 terminal:gap-1">
-        <View class="flex-row items-center gap-2 flex-1 min-w-48 terminal:min-w-16 terminal:gap-1">
-          {!isTerminal && <Icon name="file" size="sm" class="text-muted-foreground shrink-0" />}
+        <View class="flex-row items-center gap-2.5 flex-1 min-w-48 terminal:min-w-16 terminal:gap-1">
+          {!isTerminal && <Icon name="file" size="md" class="text-muted-foreground shrink-0" />}
           <Input
             variant="unstyled"
+            size="lg"
             value={title()}
             onChange={(ev) => onTitleChange(ev.value)}
             readonly={!live.writable()}
             placeholder="Untitled Document"
-            class="flex-1 text-base font-semibold text-foreground"
+            class="flex-1 text-lg font-semibold text-foreground"
             testID="doc-title-input"
           />
         </View>
@@ -913,7 +914,7 @@ function DocumentApp() {
               </View>
             ) : (
               <AvatarGroup
-                size="sm"
+                size="md"
                 limit={5}
                 accessibilityLabel={collaborators()
                   .map((peer) => (peer.isSelf ? `${peer.name} (you)` : peer.name))
