@@ -313,6 +313,8 @@ run_parallel \
 export CANOPY_SERVER_CONFIG="$effective_config_path"
 export CANOPY_SERVER_DEFAULT_PLUGINS__INCLUDE_SHIPPED=false
 export CANOPY_SERVER_DEFAULT_PLUGINS__DIRECTORY="$dev_plugins_dir"
+export CANOPY_SERVER_LOG_FORMAT="${CANOPY_SERVER_LOG_FORMAT:-pretty}"
+export RUST_LOG="${RUST_LOG:-info,sqlx=warn}"
 
 ./target/debug/canopy-server &
 server_pid=$!

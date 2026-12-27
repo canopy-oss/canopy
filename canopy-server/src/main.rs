@@ -98,10 +98,10 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
-
     let command = Command::parse(std::env::args().skip(1))?;
     let config = canopy_server::Config::load()?;
+
+    canopy_server::init_tracing(config.log_format)?;
 
     match command {
         Command::Migrate => canopy_server::run_migrations(&config).await,

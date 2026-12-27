@@ -1,4 +1,5 @@
 mod config;
+mod logging;
 pub mod openapi;
 pub mod routes;
 mod state;
@@ -6,6 +7,7 @@ mod state;
 mod web;
 
 pub use config::Config;
+pub use logging::{DEFAULT_LOG_FILTER, LogFormat, ParseLogFormatError, init_tracing};
 pub use state::{create_tenant_setup_link, run_migrations, run_worker};
 
 pub async fn router() -> anyhow::Result<axum::Router> {
@@ -154,16 +156,16 @@ fn with_routes(router: axum::Router, state: state::AppState) -> axum::Router {
             ),
     )
     .layer(
-        tower_http::trace::TraceLayer::new_for_http().make_span_with(
-            |request: &axum::http::Request<_>| {
+        tower_http::trace::TraceLayer::new_for_http()
+            .make_span_with(|request: &axum::http::Request<_>| {
                 // Callback query strings and webhook paths contain secrets.
                 tracing::info_span!(
                     "request",
                     method = %request.method(),
                     path = redacted_trace_path(request.uri().path()),
                 )
-            },
-        ),
+            })
+            .on_response(tower_http::trace::DefaultOnResponse::new().level(tracing::Level::INFO)),
     )
 }
 
