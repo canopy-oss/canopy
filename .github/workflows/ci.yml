@@ -309,10 +309,20 @@ jobs:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [k8s-lint]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
       - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: azure/setup-helm@v4
         with:
@@ -337,8 +347,10 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: canopy-server:k8s-e2e
-          cache-from: type=gha,scope=docker-amd64
-          cache-to: type=gha,mode=max,scope=docker-amd64
+          cache-from: |
+            type=registry,ref=ghcr.io/canopy-oss/canopy-server:buildcache-amd64
+            type=gha,scope=docker-amd64
+          cache-to: type=registry,ref=ghcr.io/canopy-oss/canopy-server:buildcache-amd64,mode=max,image-manifest=true,oci-mediatypes=true
 
       - name: Run Layer 2 Kubernetes E2E in kind
         run: bash scripts/test-k8s-e2e.sh --skip-build --image canopy-server:k8s-e2e
@@ -696,9 +708,11 @@ jobs:
         include:
           - platform: linux/amd64
             runner: ubuntu-latest
+            cache_arch: amd64
             cache_scope: docker-amd64
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
+            cache_arch: arm64
             cache_scope: docker-arm64
     steps:
       - uses: actions/checkout@v4
@@ -731,8 +745,10 @@ jobs:
           load: true
           tags: canopy-server:smoke
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.cache_scope }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
+          cache-from: |
+            type=registry,ref=ghcr.io/canopy-oss/canopy-server:buildcache-${{ matrix.cache_arch }}
+            type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=registry,ref=ghcr.io/canopy-oss/canopy-server:buildcache-${{ matrix.cache_arch }},mode=max,image-manifest=true,oci-mediatypes=true
 
       - name: Smoke-test production container
         run: |
@@ -759,7 +775,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=ghcr.io/canopy-oss/canopy-server,push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-from: type=registry,ref=ghcr.io/canopy-oss/canopy-server:buildcache-${{ matrix.cache_arch }}
 
       - name: Export pushed image digest
         run: |
