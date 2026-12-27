@@ -99,7 +99,9 @@ You do not need Docker, Keycloak, or even a running Canopy server to create a pl
 
 4. **Build the native cross-platform UI (`src/frontend.tsx`)**
 
-   Wrap your app in `<CanopyProvider>` and call `useCanopy<NotesService>()` for strictly typed `rpc.*` calls and `onEvent(...)` subscriptions. NSH uses fine-grained signals (call `notes()` to read):
+   Canopy plugin frontends are written with **[Native Shell (NSH)](https://nsh.dev)** and its themed **`nsh-longbridge`** component library. Both `nsh` and `nsh-longbridge` are provided by the Canopy host at runtime (never `npm install` them—their types come from `@canopy/plugin-sdk/tsconfig.json`).
+
+   Wrap your app in `<CanopyProvider>` and call `useCanopy<NotesService>()` for strictly typed `rpc.*` calls and `onEvent(...)` subscriptions. NSH uses fine-grained signals (call `notes()` to read); see the **[NSH documentation](https://nsh.dev)** for all UI primitives, reactivity APIs, and `nsh-longbridge` components, and the **[Frontend SDK & NSH UI guide](../frontend-sdk/)** plus **[SDK API Reference](../sdk-api/client/readme/)** for Canopy hooks:
 
    ```tsx
    import { mount, signal, Text, View } from "nsh";

@@ -5,10 +5,25 @@ description: Understand the anatomy of a Canopy plugin—package.json manifest, 
 
 import { Aside, FileTree } from '@astrojs/starlight/components';
 
-Every Canopy plugin is a standard ESM npm package (`"type": "module"`) containing an **NSH TSX frontend** and an optional **QuickJS TypeScript backend**.
+Every Canopy plugin is a standard ESM npm package (`"type": "module"`) containing a **[Native Shell (NSH)](https://nsh.dev) TSX frontend** and an optional **QuickJS TypeScript backend**.
 
-- **Frontend (`src/frontend.tsx`)** compiles via `nsh-bundler` with `nsh/base` and `nsh-longbridge` components into `dist/files/frontend.js`—rendering natively across macOS, Linux, Windows, iOS, Android, Web, and Terminal.
+- **Frontend (`src/frontend.tsx`)** compiles via `nsh-bundler` with `nsh`, `nsh/base`, and `nsh-longbridge` components into `dist/files/frontend.js`—rendering natively across macOS, Linux, Windows, iOS, Android, Web, and Terminal.
 - **Backend (`src/service.ts`)** compiles via `rolldown` (with TypeScript legacy decorators and `emitDecoratorMetadata`) into a standalone QuickJS ESM module at `dist/files/server.js`. Frontend-only plugins can omit `src/service.ts`.
+
+## Canopy SDK vs. NSH
+
+Plugin code uses two complementary layers:
+
+| Layer | Imports | Owned by | Where to read docs |
+| --- | --- | --- | --- |
+| **Canopy Plugin SDK** | `@canopy/plugin-sdk/client`, `@canopy/plugin-sdk/server`, `@canopy/plugin-sdk/live` | Canopy | Guides in this section + generated [SDK API Reference](../sdk-api/client/readme/) |
+| **Native Shell (NSH) UI** | `nsh`, `nsh-longbridge`, `nsh/base` | [Native Shell (NSH)](https://nsh.dev) | [NSH documentation & `nsh-longbridge` component docs](https://nsh.dev) |
+
+<Aside type="caution" title="Do not npm install nsh or nsh-longbridge">
+  `nsh`, `nsh/base`, and `nsh-longbridge` are **virtual modules provided at runtime by the Canopy host**, not npm packages to install yourself. Their exact TypeScript declarations ship inside `@canopy/plugin-sdk` and are wired automatically when your `tsconfig.json` extends `@canopy/plugin-sdk/tsconfig.json`.
+
+  `canopy plugin build` and `canopy plugin dev` reject `package.json` files that declare `nsh` or `nsh-longbridge` in dependency fields so your plugin always matches the host runtime.
+</Aside>
 
 ## Project structure
 
@@ -64,12 +79,12 @@ Canopy reads plugin metadata from `package.json` under the `"canopy"` section:
 
 ## `@canopy/plugin-sdk` package exports
 
-| Import path | Runs in | What it provides |
-| --- | --- | --- |
-| `@canopy/plugin-sdk/server` | QuickJS (`service.ts`) | `CanopyPlugin`, `@service`, `@rpc`, `@param`, `@field`, `@optional`, `@event`, `CanopyError`, `RpcCode`, `CanopyRuntime` types |
-| `@canopy/plugin-sdk/client` | NSH (`frontend.tsx`) | `<CanopyProvider>`, `useCanopy`, `<PluginSurface>`, `useLiveObject`, `bindRichEditor`, `bindCodeEditor`, `createThrottledTransact` |
-| `@canopy/plugin-sdk/live` | Both (zero UI deps) | `liveSchema`, `liveMap`, `liveList`, `liveMovableList`, `liveTree`, `liveText`, `liveCounter`, `buildLiveOps`, `InferLiveSnapshot` |
-| `@canopy/plugin-sdk/tsconfig.json` | TypeScript | Strict ES2023 + `jsxImportSource: "nsh"` + decorator metadata + bundled `nsh` / `nsh-longbridge` ambient types |
+| Import path | Runs in | What it provides | API reference |
+| --- | --- | --- | --- |
+| `@canopy/plugin-sdk/server` | QuickJS (`service.ts`) | `CanopyPlugin`, `@service`, `@rpc`, `@param`, `@field`, `@optional`, `@event`, `CanopyError`, `RpcCode`, `CanopyRuntime` | [Server API](../sdk-api/server/readme/) |
+| `@canopy/plugin-sdk/client` | NSH (`frontend.tsx`) | `<CanopyProvider>`, `useCanopy`, `<PluginSurface>`, `useLiveObject`, `bindRichEditor`, `bindCodeEditor`, `createThrottledTransact` | [Client API](../sdk-api/client/readme/) |
+| `@canopy/plugin-sdk/live` | Both (zero UI deps) | `liveSchema`, `liveMap`, `liveList`, `liveMovableList`, `liveTree`, `liveText`, `liveCounter`, `buildLiveOps`, `InferLiveSnapshot` | [Live API](../sdk-api/live/readme/) |
+| `@canopy/plugin-sdk/tsconfig.json` | TypeScript | Strict ES2023 + `jsxImportSource: "nsh"` + decorator metadata + bundled `nsh` / `nsh-longbridge` ambient types | — |
 
 <Aside type="caution" title="Keep server imports type-only in frontend.tsx">
   Import your server class in `src/frontend.tsx` using `import type MyService from "./service"` so `nsh-bundler` only pulls in TypeScript types for `useCanopy<MyService>()` and never bundles server-side code into `frontend.js`.

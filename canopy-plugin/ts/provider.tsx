@@ -59,31 +59,45 @@ export type ServiceEventHandlers<S> = {
 
 /** Summary of the active tenant passed by the Canopy host. */
 export interface TenantSummary {
+  /** URL-safe tenant slug identifier. */
   readonly slug: string;
+  /** Human-readable tenant display name. */
   readonly name: string;
 }
 
 /** Typed Canopy host interface returned by `useCanopy<S>()`. */
 export interface CanopyHook<S> {
+  /** Typed RPC proxy invoking `@rpc` methods on the plugin's backend service `S`. */
   readonly rpc: ServiceClient<S>;
+  /** Reactive connection status of the host WebSocket link. */
   readonly linkState: Accessor<HostLinkStateWire>;
+  /** Reactive Canopy theme tokens and appearance mode synced from the host. */
   readonly theme: Accessor<CanopyTheme | null>;
+  /** Reactive profile of the authenticated user. */
   readonly currentUser: Accessor<UserProfileWire | null>;
+  /** Reactive summary of the current tenant. */
   readonly tenant: Accessor<TenantSummary | null>;
+  /** Subscribes to plugin events using a handler map or discriminated-union callback, returning an unsubscribe function. */
   onEvent(handler: ((event: ServiceEvent<S>) => void) | ServiceEventHandlers<S>): () => void;
+  /** Fetches user profiles by ID and returns them keyed by user ID. */
   getUsers(ids: readonly string[]): Promise<Record<string, UserProfileWire>>;
+  /** Queries the tenant user directory with optional search, kind filter, and cursor pagination. */
   listUsers(query?: UserQueryRequest): Promise<UserPageWire>;
+  /** Reactively resolves and caches a single user profile by ID. */
   useUser(
     id: Accessor<string | null | undefined> | string | null | undefined,
   ): Accessor<UserProfileWire | null>;
+  /** Reactively resolves and caches a batch of user profiles keyed by ID. */
   useUsers(
     ids: Accessor<readonly string[]> | readonly string[],
   ): Accessor<Record<string, UserProfileWire>>;
+  /** Opens a reactive LiveObject CRDT handle backed by the host replica. */
   useLiveObject<S extends LiveSchemaDef, P = Record<string, unknown>>(
     schema: LiveSchema<S>,
     objectId: Accessor<string | null | undefined> | string | null | undefined,
     options?: UseLiveObjectOptions<P>,
   ): LiveObjectHandle<S, P>;
+  /** Requests the host shell to show or hide the outer profile navigation rail. */
   setRailHidden(hidden: boolean): Promise<void>;
 }
 
@@ -143,7 +157,9 @@ function createRpcProxy<S>(call: (fn: string, args: unknown[]) => Promise<unknow
   ) as ServiceClient<S>;
 }
 
+/** Props accepted by `<CanopyProvider>`. */
 export interface CanopyProviderProps {
+  /** Descendant elements mounted inside the Canopy host context. */
   children?: JSX.Element;
 }
 

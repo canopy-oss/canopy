@@ -11,10 +11,15 @@ const NativePluginSurface = nativeComponent<{ surfaceId: string }, {}>(
   { props: ["surfaceId"] },
 );
 
+/** Props accepted by `<PluginSurface>`. */
 export interface PluginSurfaceProps {
+  /** Target child plugin instance UUID. */
   instanceId: string;
+  /** Installed plugin package name to mount for `instanceId`. */
   name: string;
+  /** Optional NSH Tailwind class string applied to the outer container view. */
   class?: string;
+  /** Optional inline style object applied to the outer container view. */
   style?: Record<string, unknown>;
 }
 

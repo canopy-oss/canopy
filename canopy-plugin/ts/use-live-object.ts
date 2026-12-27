@@ -53,7 +53,9 @@ export interface UseLiveObjectOptions<P = Record<string, unknown>> {
 
 /** Reactive presence API on an open LiveObject handle. */
 export interface LivePresenceHandle<P = Record<string, unknown>> {
+  /** Reactive map of remote peer presence states keyed by peer ID. */
   readonly peers: Accessor<Record<string, P>>;
+  /** Publishes the local peer's ephemeral presence state, or clears it with `null`. */
   set(state: P | null): void;
 }
 
@@ -62,22 +64,36 @@ export interface LiveObjectHandle<
   S extends LiveSchemaDef,
   P = Record<string, unknown>,
 > {
+  /** Current sync lifecycle state (`"loading"`, `"synced"`, `"offline"`, `"error"`, or `"closed"`). */
   readonly status: Accessor<LiveSyncStateWire>;
+  /** Whether the current user has write access to this LiveObject. */
   readonly writable: Accessor<boolean>;
+  /** Whether local optimistic mutations are awaiting server acknowledgement. */
   readonly hasPendingWrites: Accessor<boolean>;
+  /** Monotonic revision counter incremented whenever the mirror snapshot changes. */
   readonly version: Accessor<number>;
+  /** Whether local CRDT undo is currently available. */
   readonly canUndo: Accessor<boolean>;
+  /** Whether local CRDT redo is currently available. */
   readonly canRedo: Accessor<boolean>;
+  /** Most recent sync or mutation error message, or `null`. */
   readonly error: Accessor<string | null>;
+  /** Reactively reads the current materialized optimistic snapshot. */
   snapshot(): InferLiveSnapshot<S>;
+  /** Returns a memoized reactive slice derived from the document snapshot. */
   useSelector<R>(
     selector: (snap: InferLiveSnapshot<S>) => R,
     equals?: (a: R, b: R) => boolean,
   ): Accessor<R>;
+  /** Applies typed CRDT mutations optimistically and dispatches them to the host replica. */
   transact(fn: (tx: LiveTx<S>) => void, options?: { undoGroup?: string }): void;
+  /** Executes a host-managed local CRDT undo step and reports whether an entry was undone. */
   undo(): Promise<boolean>;
+  /** Executes a host-managed local CRDT redo step and reports whether an entry was redone. */
   redo(): Promise<boolean>;
+  /** Subscribes to raw CRDT diff batches emitted by the host, returning an unsubscribe function. */
   onDiff(handler: (batch: LiveDiffBatch) => void): () => void;
+  /** Ephemeral presence channel scoped to this LiveObject. */
   readonly presence: LivePresenceHandle<P>;
 }
 
