@@ -3464,7 +3464,7 @@ pub async fn installed_plugins_contract(db: &Db) {
 
     // Server-wide default plugins are visible across tenants, can be overridden or disabled per tenant,
     // and protect their digests from blob GC.
-    let workspace_name: PluginName = "@canopy/plugin-workspace".parse().unwrap();
+    let workspace_name: PluginName = "@canopy/plugin-default-contract".parse().unwrap();
     let digest_default = PluginDigest::new("c".repeat(64)).unwrap();
     let digest_override = PluginDigest::new("d".repeat(64)).unwrap();
 
