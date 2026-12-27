@@ -15,7 +15,6 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   WASM_BINDGEN_VERSION: "0.2.128"
-  SCCACHE_GHA_ENABLED: "true"
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
 
@@ -23,8 +22,6 @@ jobs:
   lint-and-contracts:
     name: Lint, OpenAPI & Plugin SDK
     runs-on: ubuntu-latest
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v4
 
@@ -46,8 +43,6 @@ jobs:
           components: rustfmt, clippy
 
       - uses: extractions/setup-just@v2
-
-      - uses: mozilla-actions/sccache-action@v0.0.9
 
       - name: Install wasm-bindgen-cli
         uses: taiki-e/install-action@v2
@@ -99,8 +94,6 @@ jobs:
   unit-and-contract:
     name: Cargo Unit & Repository Tests
     runs-on: ubuntu-latest
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v4
 
@@ -119,8 +112,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-
-      - uses: mozilla-actions/sccache-action@v0.0.9
 
       - name: Install wasm-bindgen-cli and cargo-nextest
         uses: taiki-e/install-action@v2
@@ -162,8 +153,6 @@ jobs:
   e2e-matrix:
     name: E2E (${{ matrix.profile }})
     runs-on: ubuntu-latest
-    env:
-      RUSTC_WRAPPER: sccache
     strategy:
       fail-fast: false
       matrix:
@@ -191,8 +180,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - uses: mozilla-actions/sccache-action@v0.0.9
 
       - name: Install wasm-bindgen-cli
         uses: taiki-e/install-action@v2
