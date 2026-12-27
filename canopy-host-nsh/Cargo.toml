@@ -1,7 +1,10 @@
 [package]
 name = "canopy-host-nsh"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
 description = "Cross-platform NSH shell frontend bundle and multi-profile host runtime shared by Canopy native, TUI, and web hosts"
 
 [dependencies]

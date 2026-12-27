@@ -6,7 +6,7 @@ Canopy publishes formulae and a macOS desktop Cask to the official tap [`canopy-
 - [`canopy-server.rb`](./canopy-server.rb) — depends on `canopy-oss/tap/canopy`, installs `canopy-server` (with embedded web UI + WASM), bundles the first-party `.tgz` plugins under `share/canopy/plugins`, and provides a `brew services` unit (`brew install canopy-oss/tap/canopy-server`).
 - [`Casks/canopy.rb`](./Casks/canopy.rb) — installs the native macOS `Canopy.app` desktop client (`brew install --cask canopy-oss/tap/canopy`).
 
-Release tags (`v*`) automatically publish tarballs to GitHub Releases and render/push updated formulae to `canopy-oss/homebrew-tap` via [`scripts/render-homebrew-tap.sh`](../../scripts/render-homebrew-tap.sh).
+Stable release tags (`vX.Y.Z`, excluding prerelease tags like `vX.Y.Z-rc.1`) automatically publish tarballs to GitHub Releases and render/push updated formulae to `canopy-oss/homebrew-tap` via [`scripts/render-homebrew-tap.sh`](../../scripts/render-homebrew-tap.sh). Prerelease tags publish to GitHub Releases (marked prerelease), GHCR (without moving `latest`), and npm under the `next` dist-tag without overwriting the stable Homebrew tap formulae.
 
 ## Packaging release archives
 

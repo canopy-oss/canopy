@@ -23,21 +23,31 @@ members = [
     "e2e/harness",
 ]
 
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/canopy-oss/canopy"
+
 [workspace.dependencies]
 rquickjs = { package = "quickjs-jit", version = "=0.15.1", default-features = false, features = ["std", "futures", "loader", "macro"] }
 quickjs-jit-stdlib = "=0.15.1"
-nsh-core = { version = "0.10.1", default-features = false }
-nsh-base = { version = "0.10.1", default-features = false }
-nsh-bundler = { version = "0.10.1", default-features = false, features = ["bundle"] }
-nsh-engine = { version = "0.10.1", default-features = false, features = ["js"] }
-nsh-js = { version = "0.10.1", default-features = false }
-nsh-platform-tui = { version = "0.10.1", default-features = false, features = ["js", "run-app", "svg"] }
-nsh-platform-macos = { package = "nsh-platform-macos-canopy", version = "0.10.1", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
-nsh-platform-linux = { package = "nsh-platform-linux-canopy", version = "0.10.1", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
-nsh-platform-windows = { package = "nsh-platform-windows-canopy", version = "0.10.1", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
-nsh-platform-ios = { package = "nsh-platform-ios-canopy", version = "0.10.1", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
-nsh-platform-android = { version = "0.10.1", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-core = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false }
+nsh-base = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false }
+nsh-bundler = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false, features = ["bundle"] }
+nsh-engine = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false, features = ["js"] }
+nsh-js = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false }
+nsh-platform-tui = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false, features = ["js", "run-app", "svg"] }
+nsh-platform-macos = { package = "nsh-platform-macos-canopy", git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-linux = { package = "nsh-platform-linux-canopy", git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-windows = { package = "nsh-platform-windows-canopy", git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-ios = { package = "nsh-platform-ios-canopy", git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
+nsh-platform-android = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false, features = ["js", "svg", "emoji-picker", "highlight"] }
 nsh-longbridge = "0.1.0"
+
+[patch.crates-io]
+nsh-base = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e" }
+nsh-core = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e" }
 
 [profile.dev]
 debug = 0

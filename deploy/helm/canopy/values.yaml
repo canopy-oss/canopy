@@ -182,3 +182,7 @@ customPlugins:
   volumeSource: {}
   # Or populate an emptyDir at /etc/canopy/plugins via an initContainer (e.g. aws s3 sync).
   initContainer: {}
+
+# Image used by `helm test` connection verification hook Pod.
+test:
+  image: busybox:1.37

@@ -70,6 +70,17 @@ jobs:
       - name: Verify OpenAPI contract is up to date
         run: just openapi-check
 
+      - name: Verify release version alignment
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            just version-check "${GITHUB_REF_NAME}"
+          else
+            just version-check
+          fi
+
+      - name: Verify TypeScript plugin SDK is up to date
+        run: just plugin-sdk-check
+
       - name: Run workspace unit & repository tests
         run: cargo test --locked --workspace --exclude canopy-e2e
 
@@ -195,10 +206,72 @@ jobs:
         if: always() && matrix.profile == 'distributed'
         run: docker rm -f e2e-postgres e2e-redis >/dev/null 2>&1 || true
 
+  k8s-lint:
+    name: Kubernetes Chart Lint & Schema Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: "v3.17.3"
+
+      - name: Install kubeconform and helmfile
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin kubeconform
+          curl -fsSL "https://github.com/helmfile/helmfile/releases/download/v1.1.3/helmfile_1.1.3_linux_amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin helmfile
+          kubeconform -v
+          helmfile --version
+
+      - name: Run Layer 1 Helm & Helmfile validation
+        run: bash scripts/test-k8s-lint.sh --require-helmfile
+
+  k8s-e2e:
+    name: Kubernetes Deployment E2E (kind)
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [k8s-lint]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: "v3.17.3"
+
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: "v1.31.9"
+
+      - name: Install kind
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/kind "https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64"
+          chmod +x /tmp/kind
+          sudo mv /tmp/kind /usr/local/bin/kind
+          kind version
+
+      - name: Build canopy-server image for Kubernetes E2E
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: canopy-server:k8s-e2e
+          cache-from: type=gha,scope=docker-amd64
+          cache-to: type=gha,mode=max,scope=docker-amd64
+
+      - name: Run Layer 2 Kubernetes E2E in kind
+        run: bash scripts/test-k8s-e2e.sh --skip-build --image canopy-server:k8s-e2e
+
   build-production-packages:
     name: Production Release Packages (${{ matrix.label }})
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [unit-and-contract, e2e-matrix]
+    needs: [unit-and-contract, e2e-matrix, k8s-lint, k8s-e2e]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -336,17 +409,17 @@ jobs:
 
       - name: Smoke-test packaged CLI and server tarballs
         run: |
+          set -euo pipefail
+          expected_version="${GITHUB_REF_NAME#v}"
           stage="$(mktemp -d)"
           trap 'rm -rf "$stage"' EXIT
-          tar -xzf dist/release/canopy-*-*.tar.gz -C "$stage" --exclude='*server*' || true
           for tgz in dist/release/canopy-*.tar.gz; do
-            case "$(basename "$tgz")" in
-              canopy-server-*) tar -xzf "$tgz" -C "$stage" ;;
-              *) tar -xzf "$tgz" -C "$stage" ;;
-            esac
+            tar -xzf "$tgz" -C "$stage"
           done
           cli_root="$(find "$stage" -maxdepth 1 -type d -name 'canopy-*' ! -name 'canopy-server-*' | head -n 1)"
-          "$cli_root/bin/canopy" --version
+          cli_version="$("$cli_root/bin/canopy" --version)"
+          echo "CLI version: ${cli_version}"
+          grep -Fq "${expected_version}" <<< "${cli_version}"
           server_root="$(find "$stage" -maxdepth 1 -type d -name 'canopy-server-*' | head -n 1)"
           data_dir="$(mktemp -d)"
           CANOPY_SERVER_DATA_DIR="$data_dir" \
@@ -436,7 +509,7 @@ jobs:
 
   publish-homebrew-tap:
     name: Publish Homebrew Tap
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     needs: [publish-github-release]
     runs-on: ubuntu-latest
     steps:
@@ -491,7 +564,7 @@ jobs:
   build-production-docker:
     name: Production Docker Image (${{ matrix.platform }})
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [unit-and-contract, e2e-matrix]
+    needs: [unit-and-contract, e2e-matrix, k8s-lint, k8s-e2e]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -637,3 +710,51 @@ jobs:
             args+=("ghcr.io/canopy-oss/canopy-server@sha256:$(basename "${file}")")
           done
           docker buildx imagetools create "${args[@]}"
+
+  publish-plugin-sdk:
+    name: Publish @canopy-oss/plugin-sdk to npm
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [unit-and-contract, e2e-matrix]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify npm CLI supports OIDC Trusted Publishing
+        run: |
+          set -euo pipefail
+          npm_version="$(npm --version)"
+          echo "Using npm ${npm_version}"
+          node -e '
+            const [maj, min, pat] = process.argv[1].split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            if (!ok) process.exit(1);
+          ' "${npm_version}" || npm install -g npm@latest
+
+      - name: Verify package version matches git tag
+        run: bash scripts/version.sh check --tag "${GITHUB_REF_NAME}"
+
+      - name: Verify packed tarball contents
+        working-directory: canopy-plugin
+        run: npm pack --dry-run
+
+      - name: Publish @canopy-oss/plugin-sdk via npm Trusted Publishing
+        working-directory: canopy-plugin
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          if npm view "@canopy-oss/plugin-sdk@${version}" version >/dev/null 2>&1; then
+            echo "@canopy-oss/plugin-sdk@${version} is already published on npm; skipping."
+            exit 0
+          fi
+          tag_args=()
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            tag_args+=(--tag next)
+          fi
+          npm publish --provenance --access public ${tag_args[@]+"${tag_args[@]}"}

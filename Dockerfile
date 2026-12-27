@@ -35,9 +35,8 @@ WORKDIR /src
 
 COPY . .
 
-RUN cargo build --release --locked \
-    -p canopy-server --bin canopy-server \
-    -p canopy-cli --bin canopy
+RUN cargo build --release --locked -p canopy-server --bin canopy-server \
+    && cargo build --release --locked --no-default-features -p canopy-cli --bin canopy
 
 RUN mkdir -p /out/share/canopy/plugins \
     && for plugin in workspace chat todo document; do \

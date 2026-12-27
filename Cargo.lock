@@ -6049,8 +6049,7 @@ dependencies = [
 [[package]]
 name = "nsh-base"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "265ec0e2f37cf71719f59a79d64e295cdf4e4adfbb34c2911d938d3713ee2059"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "chrono",
  "html5ever",
@@ -6077,8 +6076,7 @@ dependencies = [
 [[package]]
 name = "nsh-bundler"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cebdf80c5ed78b10145972ec90fd3b3e3968b8cf2fc3c70f8f51b0ead353b89d"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "anyhow",
  "dunce",
@@ -6109,8 +6107,7 @@ dependencies = [
 [[package]]
 name = "nsh-core"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1899531bfae6353441adb749ea2a1bb1029ee33cb54e84652b4591d70692af3"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -6144,8 +6141,7 @@ dependencies = [
 [[package]]
 name = "nsh-engine"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cbde9ae777187460fcbab1f6562d1c9dc7fd10074b1605fed47845f857152ad"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "crossbeam-channel",
  "env_filter",
@@ -6167,8 +6163,7 @@ dependencies = [
 [[package]]
 name = "nsh-i18n"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07faaa64dc50485fdee70a188b47499547191e13f98e140e8d4571a0c40f5840"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "jiff-tzdb 1.0.0",
  "rust-i18n-support",
@@ -6178,8 +6173,7 @@ dependencies = [
 [[package]]
 name = "nsh-js"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16c7e4f929a14a7b8dae407c17a0d2e86971811e5717b26bac6d16196cad510c"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "getrandom 0.4.4",
  "icu_normalizer",
@@ -6214,8 +6208,7 @@ dependencies = [
 [[package]]
 name = "nsh-macros"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ce2ae5d1cade993724f7a48b0e2c81dc9eae1a2942f172513948ce19a7d2e81"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "imagesize",
  "proc-macro2",
@@ -6228,8 +6221,7 @@ dependencies = [
 [[package]]
 name = "nsh-package"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c710d737f614acb39e14c3ddc0526c0cc491471e456f0c1e9d1307293a7298e"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -6243,8 +6235,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-android"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49c6143737132c99805cc049fef8edfc03495e2fe80c755a1aee72e78da46878"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "jni 0.21.1",
  "libc",
@@ -6262,8 +6253,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-apple"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "331bb562035030816e8c9eaafc2dd563467cd4aab38ed9a6f101145926a408d9"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "block2",
  "cc",
@@ -6289,8 +6279,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-ios-canopy"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b89de0c3d1a02a80ebbc2dfe323cb0c108551eb72f25d36fbb1f637591a4f49"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "block2",
  "dispatch2",
@@ -6318,8 +6307,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-linux-canopy"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82d4a8c0357e44941d86656dc83400e4321fa076ffa100a0b72e6c6106e3b939"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "crossbeam-channel",
  "gtk4",
@@ -6338,8 +6326,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-macos-canopy"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c031f032c71542e36d245db572aa25c6883b94bdcad4872d968c14777eec4ac"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "block2",
  "crossbeam-channel",
@@ -6368,8 +6355,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-tui"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b715dfff47192360bc96121f6779e0cba25b02c0b59de23a00cf1bf4e6ddfa2"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -6387,8 +6373,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-windows-canopy"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08c887a67c86c81361bdf081667c6282421744fbb1672fc925bc9b76bf1b0794"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "crossbeam-channel",
  "image",
@@ -6408,8 +6393,7 @@ dependencies = [
 [[package]]
 name = "nsh-updater"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ead79b100d931ac19e5f5fd4a0b5e95b2ef9494c99d2bccf1736c4fa7539d4bd"
+source = "git+https://github.com/canopy-oss/nsh.git?rev=5089ec387f847dbb0151923f0108e1234727ea6e#5089ec387f847dbb0151923f0108e1234727ea6e"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

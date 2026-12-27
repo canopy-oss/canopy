@@ -2,6 +2,9 @@
 name = "canopy-app-web-runtime"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/canopy-oss/canopy"
+publish = false
 description = "QuickJS-in-WASM NSH web runtime with nsh-longbridge UI components for Canopy Web"
 
 [lib]
@@ -10,10 +13,14 @@ crate-type = ["cdylib"]
 [workspace]
 
 [dependencies]
-nsh-base = { version = "0.10.1", default-features = false }
-nsh-engine = { version = "0.10.1", default-features = false, features = ["js-core"] }
+nsh-base = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false }
+nsh-engine = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false, features = ["js-core"] }
 nsh-longbridge = "0.1.0"
-nsh-platform-web = { package = "nsh-platform-web-canopy", version = "0.10.1", default-features = false, features = ["base-full"] }
+nsh-platform-web = { package = "nsh-platform-web-canopy", git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e", default-features = false, features = ["base-full"] }
+
+[patch.crates-io]
+nsh-base = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e" }
+nsh-core = { git = "https://github.com/canopy-oss/nsh.git", rev = "5089ec387f847dbb0151923f0108e1234727ea6e" }
 
 [profile.release]
 opt-level = "z"
