@@ -1,8 +1,22 @@
 import { platform, resource, signal, Text, View } from "nsh";
 import { EmojiPicker } from "nsh/base";
-import { Avatar, AvatarBadge, Button, Popover, Spinner, Textarea } from "nsh-longbridge";
+import {
+  Avatar,
+  AvatarBadge,
+  Button,
+  Popover,
+  Spinner,
+  Textarea,
+  type TextareaRef,
+} from "nsh-longbridge";
 import type { UserPage, UserProfile, UserQuery } from "@canopy/plugin-sdk/client";
-import { collectMentionIds, findActiveMention, formatError, formatMentionToken } from "../chat";
+import {
+  applyMentionSelection,
+  collectMentionIds,
+  filterMentionCandidates,
+  findActiveMention,
+  formatError,
+} from "../chat";
 import { ChatIcon } from "../icons";
 import type { AllowedTabDescriptor, ChatMessageInput } from "../service";
 import { PluginPickerDialog, type PluginPickerSubmission } from "./PluginPickerDialog";
@@ -27,6 +41,8 @@ export function Composer(props: ComposerProps) {
   const pluginDialogOpen = signal(false);
   const pluginDialogError = signal<string | null>(null);
   const trackedMentions = signal<Map<string, string>>(new Map());
+  let textareaRef: TextareaRef | null = null;
+  let completingMention = false;
 
   const activeMention = () => findActiveMention(text(), caret());
 
@@ -44,34 +60,24 @@ export function Composer(props: ComposerProps) {
       const trimmed = query.trim();
       const page = await props.listUsers(trimmed ? { query: trimmed, limit: 8 } : { limit: 8 });
 
-      return page.users;
+      return { query, users: page.users };
     },
-    { initialValue: [] as UserProfile[] },
+    { initialValue: { query: null as string | null, users: [] as UserProfile[] } },
   );
 
   const selectMention = (user: UserProfile) => {
-    const match = activeMention();
-    const current = text();
-    const token = formatMentionToken(user);
-
-    let nextText: string;
-    let nextCaret: number;
-
-    if (match) {
-      nextText = `${current.slice(0, match.start)}${token} ${current.slice(match.end)}`;
-      nextCaret = match.start + token.length + 1;
-    } else {
-      const prefix = current.length > 0 && !/\s$/.test(current) ? " " : "";
-      nextText = `${current}${prefix}${token} `;
-      nextCaret = nextText.length;
-    }
-
+    const result = applyMentionSelection(text(), caret(), user);
     const nextMap = new Map(trackedMentions());
-    nextMap.set(token, user.id);
+    nextMap.set(result.token, user.id);
 
     trackedMentions.set(nextMap);
-    text.set(nextText);
-    caret.set(nextCaret);
+    text.set(result.text);
+    caret.set(result.caret);
+
+    queueMicrotask(() => {
+      textareaRef?.focus();
+      textareaRef?.setSelection(result.caret, result.caret);
+    });
   };
 
   const insertEmoji = (emoji: string) => {
@@ -102,6 +108,53 @@ export function Composer(props: ComposerProps) {
     } finally {
       sending.set(false);
     }
+  };
+
+  const handleTextareaSubmit = async () => {
+    if (sending() || completingMention || props.disabled) {
+      return;
+    }
+
+    const match = activeMention();
+
+    if (match) {
+      const current = suggestions();
+      let matches: UserProfile[];
+
+      if (current.query === match.query) {
+        matches = filterMentionCandidates(current.users, "", props.currentUserId);
+      } else {
+        completingMention = true;
+
+        try {
+          const trimmed = match.query.trim();
+          const page = await props.listUsers(trimmed ? { query: trimmed, limit: 8 } : { limit: 8 });
+          matches = filterMentionCandidates(page.users, "", props.currentUserId);
+        } catch {
+          matches = [];
+        } finally {
+          completingMention = false;
+        }
+
+        const latest = activeMention();
+
+        if (
+          !latest ||
+          latest.start !== match.start ||
+          latest.end !== match.end ||
+          latest.query !== match.query
+        ) {
+          return;
+        }
+      }
+
+      if (matches.length > 0) {
+        selectMention(matches[0]);
+        return;
+      }
+    }
+
+    await submit();
   };
 
   const openPluginDialog = () => {
@@ -144,8 +197,39 @@ export function Composer(props: ComposerProps) {
     }
   };
 
-  const mentionMatches = () =>
-    (suggestions() ?? []).filter((user) => !props.currentUserId || user.id !== props.currentUserId);
+  const mentionMatches = () => {
+    const match = activeMention();
+
+    if (!match) {
+      return [];
+    }
+
+    const current = suggestions();
+
+    if (current.query === match.query) {
+      return filterMentionCandidates(current.users, "", props.currentUserId);
+    }
+
+    if (
+      current.query !== null &&
+      match.query.toLowerCase().startsWith(current.query.toLowerCase())
+    ) {
+      return filterMentionCandidates(current.users, match.query, props.currentUserId);
+    }
+
+    return [];
+  };
+
+  const isLoadingSuggestions = () => {
+    const match = activeMention();
+
+    if (!match) {
+      return false;
+    }
+
+    return suggestions.loading() || suggestions().query !== match.query;
+  };
+
   const hasText = () => text().trim().length > 0;
   const isTerminal = platform.idiom === "terminal";
 
@@ -165,25 +249,30 @@ export function Composer(props: ComposerProps) {
             )}
           </View>
 
-          {suggestions.loading() && mentionMatches().length === 0 && (
+          {isLoadingSuggestions() && mentionMatches().length === 0 && (
             <View class="flex-row items-center gap-2 px-2.5 py-2">
               <Spinner size="xs" />
               <Text class="text-xs text-muted-foreground">Searching people & agents...</Text>
             </View>
           )}
 
-          {!suggestions.loading() && mentionMatches().length === 0 && (
+          {!isLoadingSuggestions() && mentionMatches().length === 0 && (
             <Text class="text-xs text-muted-foreground px-2.5 py-2">No matching users</Text>
           )}
 
-          {mentionMatches().map((user) => {
+          {mentionMatches().map((user, index) => {
             const isAgent = user.kind === "agent";
+            const isFirst = index === 0;
 
             return (
               <View
                 role="button"
                 onPress={() => selectMention(user)}
-                class="flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-accent transition-colors"
+                class={
+                  isFirst
+                    ? "flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-accent transition-colors"
+                    : "flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-accent transition-colors"
+                }
               >
                 <View class="flex-row items-center gap-2.5 min-w-0">
                   <Avatar
@@ -265,6 +354,9 @@ export function Composer(props: ComposerProps) {
         )}
 
         <Textarea
+          ref={(ref) => {
+            textareaRef = ref;
+          }}
           value={text()}
           variant="unstyled"
           size="md"
@@ -278,7 +370,7 @@ export function Composer(props: ComposerProps) {
             caret.set(value.length);
           }}
           onSelectionChange={({ end }) => caret.set(end)}
-          onSubmit={() => void submit()}
+          onSubmit={() => void handleTextareaSubmit()}
         />
 
         <View class="flex-row items-center gap-1 self-center">

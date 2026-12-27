@@ -264,6 +264,12 @@ export interface MentionMatch {
   query: string;
 }
 
+export interface MentionSelectionResult {
+  text: string;
+  caret: number;
+  token: string;
+}
+
 export function findActiveMention(text: string, caret: number): MentionMatch | null {
   const boundedCaret = Math.max(0, Math.min(caret, text.length));
   const before = text.slice(0, boundedCaret);
@@ -291,6 +297,59 @@ export function formatMentionToken(user: Pick<UserProfile, "displayName">): stri
   }
 
   return `@${trimmed}`;
+}
+
+export function applyMentionSelection(
+  text: string,
+  caret: number,
+  user: Pick<UserProfile, "displayName">,
+): MentionSelectionResult {
+  const match = findActiveMention(text, caret);
+  const token = formatMentionToken(user);
+
+  if (match) {
+    const after = text.slice(match.end);
+    const spacer = after.startsWith(" ") ? "" : " ";
+
+    return {
+      text: `${text.slice(0, match.start)}${token}${spacer}${after}`,
+      caret: match.start + token.length + 1,
+      token,
+    };
+  }
+
+  const prefix = text.length > 0 && !/\s$/.test(text) ? " " : "";
+  const nextText = `${text}${prefix}${token} `;
+
+  return {
+    text: nextText,
+    caret: nextText.length,
+    token,
+  };
+}
+
+export function filterMentionCandidates(
+  users: readonly UserProfile[],
+  query: string,
+  currentUserId?: string | null,
+): UserProfile[] {
+  const needle = query.trim().toLowerCase();
+
+  return users.filter((user) => {
+    if (currentUserId && user.id === currentUserId) {
+      return false;
+    }
+
+    if (!needle) {
+      return true;
+    }
+
+    return (
+      user.displayName.toLowerCase().includes(needle) ||
+      (user.email?.toLowerCase().includes(needle) ?? false) ||
+      (user.description?.toLowerCase().includes(needle) ?? false)
+    );
+  });
 }
 
 export function collectMentionIds(
