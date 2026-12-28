@@ -16,6 +16,8 @@ When started on localhost without a `canopy.toml`, `canopy-server` automatically
     1. **Install `canopy-server` (also installs the `canopy` CLI)**
 
        ```bash
+       brew tap canopy-oss/tap
+       brew trust canopy-oss/tap   # Homebrew 5+
        brew install canopy-oss/tap/canopy-server
        ```
 
@@ -25,7 +27,7 @@ When started on localhost without a `canopy.toml`, `canopy-server` automatically
        brew install canopy-oss/tap/canopy
        ```
 
-       Optional native macOS desktop app:
+       Optional native macOS desktop app (Apple Silicon, macOS 13+):
 
        ```bash
        brew install --cask canopy-oss/tap/canopy

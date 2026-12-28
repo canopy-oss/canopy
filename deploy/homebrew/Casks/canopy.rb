@@ -7,7 +7,7 @@ cask "canopy" do
   desc "Native macOS workspace client for Canopy"
   homepage "https://github.com/canopy-oss/canopy"
 
-  depends_on macos: ">= :ventura"
+  depends_on macos: :ventura
 
   app "Canopy.app"
 
