@@ -14,7 +14,7 @@ Stable release tags (`vX.Y.Z`, excluding prerelease tags like `vX.Y.Z-rc.1`) aut
 # CLI + server tarballs (optional APPLE_SIGNING_IDENTITY + APPLE_NOTARY_PROFILE on macOS)
 just package-release
 
-# Native macOS Canopy.app + .dmg (pass universal="true" for arm64 + x86_64)
+# Native macOS Canopy.app + .dmg (e.g. `just package-macos-app 0.1.0 release true` for universal)
 just package-macos-app
 ```
 

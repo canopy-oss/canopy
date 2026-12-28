@@ -32,8 +32,15 @@
 ### 1. Run a local server (zero config + passkeys)
 
 ```bash
+# Tap and trust the official Homebrew tap (Homebrew 5+ requires trusting third-party taps)
+brew tap canopy-oss/tap
+brew trust canopy-oss/tap
+
 # Install canopy-server (includes the canopy CLI and starter plugins)
 brew install canopy-oss/tap/canopy-server
+
+# Optional: install the signed & notarized macOS desktop app (Apple Silicon, macOS 13+)
+brew install --cask canopy-oss/tap/canopy
 
 # Or install only the standalone CLI / TUI / plugin SDK without the server
 brew install canopy-oss/tap/canopy

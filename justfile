@@ -81,7 +81,7 @@ package-release version="" profile="release" out_dir="dist/release":
     fi
     exec bash scripts/package-release.sh --version "$ver" --profile "{{profile}}" --out-dir "{{out_dir}}"
 
-# Build and package the macOS Canopy.app bundle and .dmg (pass `universal="true"` for arm64+x86_64).
+# Build and package the macOS Canopy.app bundle and .dmg (e.g. `just package-macos-app 0.1.0 release true` for universal).
 package-macos-app version="" profile="release" universal="false" out_dir="dist/release":
     #!/usr/bin/env bash
     set -euo pipefail

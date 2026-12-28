@@ -13,7 +13,16 @@ Canopy publishes official Homebrew formulae and a macOS desktop Cask to [`canopy
 | --- | --- | --- |
 | **CLI (standalone)** | `brew install canopy-oss/tap/canopy` | `canopy` binary only (TUI, OAuth login, tenant admin, `canopy plugin new/dev/build/add`)—no server required. |
 | **Server** | `brew install canopy-oss/tap/canopy-server` | `canopy-server` (with embedded web UI + WASM), bundled starter `.tgz` plugins in `share/canopy/plugins`, and a `brew services` unit. Automatically installs `canopy-oss/tap/canopy`. |
-| **macOS App** | `brew install --cask canopy-oss/tap/canopy` | Native `Canopy.app` desktop client (macOS 13 Ventura or later). |
+| **macOS App** | `brew install --cask canopy-oss/tap/canopy` | Native `Canopy.app` desktop client (Apple Silicon, macOS 13 Ventura or later). |
+
+<Aside type="tip">
+  On Homebrew 5+, trust the tap once before installing so Homebrew can load both `canopy-server` and its `canopy` dependency without prompting:
+
+  ```bash
+  brew tap canopy-oss/tap
+  brew trust canopy-oss/tap
+  ```
+</Aside>
 
 ## Installing only the CLI
 
@@ -77,7 +86,7 @@ The repository includes `just` recipes for building distributable tarballs and a
   <TabItem label="CLI & Server tarballs">
     ```bash
     # Emits canopy-<version>-<os>-<arch>.tar.gz, canopy-server-...tar.gz, and .sha256 files
-    just package-release version="0.1.0" profile="release" out_dir="dist/release"
+    just package-release 0.1.0 release dist/release
     ```
 
     This compiles `canopy-server` (with the embedded web UI) and `canopy`, packages the starter `.tgz` plugins into `share/canopy/plugins/`, and signs macOS binaries with `deploy/macos/entitlements.plist` (which enables `com.apple.security.cs.allow-jit` for QuickJS JIT under Hardened Runtime).
@@ -85,10 +94,10 @@ The repository includes `just` recipes for building distributable tarballs and a
   <TabItem label="macOS Canopy.app & .dmg">
     ```bash
     # Single-architecture Apple Silicon or Intel build
-    just package-macos-app version="0.1.0"
+    just package-macos-app 0.1.0
 
     # Universal (arm64 + x86_64) signed disk image
-    just package-macos-app version="0.1.0" universal="true"
+    just package-macos-app 0.1.0 release true
     ```
 
     Produces `Canopy.app` and a drag-to-`/Applications` `Canopy-<version>-darwin-<arch>.dmg` with `.sha256` checksum.
