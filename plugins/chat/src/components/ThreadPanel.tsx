@@ -232,31 +232,50 @@ export function ThreadPanel(props: ThreadPanelProps) {
             ) : undefined
           }
         >
-          {(row) =>
-            row().kind === "date" ? (
-              <View class="flex-row items-center gap-3 px-5 py-2.5 terminal:px-2 terminal:py-0 terminal:gap-1">
-                <Separator class="flex-1" />
-                <View class="rounded-full border border-border bg-card px-2.5 py-0.5 terminal:border-0 terminal:px-1 terminal:py-0">
-                  <Text class="text-xs font-medium text-muted-foreground">
-                    {(row() as { kind: "date"; label: string }).label}
-                  </Text>
-                </View>
-                <Separator class="flex-1" />
-              </View>
-            ) : (
-              <MessageRow
-                message={(row() as { kind: "message"; message: ChatMessage }).message}
-                grouped={false}
-                users={props.users}
-                currentUserId={props.currentUserId}
-                disabled={props.disabled}
-                inThread
-                onEdit={props.onEdit}
-                onDelete={props.onDelete}
-                onToggleReaction={props.onToggleReaction}
-              />
-            )
-          }
+          {(row) => {
+            const messageRow = computed(() => {
+              const current = row();
+
+              return current.kind === "message" ? current : null;
+            });
+
+            const dateLabel = computed(() => {
+              const current = row();
+
+              return current.kind === "date" ? current.label : "";
+            });
+
+            return (
+              <If
+                when={messageRow()}
+                else={
+                  <View class="flex-row items-center gap-3 px-5 py-2.5 terminal:px-2 terminal:py-0 terminal:gap-1">
+                    <Separator class="flex-1" />
+                    <View class="rounded-full border border-border bg-card px-2.5 py-0.5 terminal:border-0 terminal:px-1 terminal:py-0">
+                      <Text class="text-xs font-medium text-muted-foreground">
+                        {dateLabel()}
+                      </Text>
+                    </View>
+                    <Separator class="flex-1" />
+                  </View>
+                }
+              >
+                {(msg) => (
+                  <MessageRow
+                    message={msg().message}
+                    grouped={false}
+                    users={props.users}
+                    currentUserId={props.currentUserId}
+                    disabled={props.disabled}
+                    inThread
+                    onEdit={props.onEdit}
+                    onDelete={props.onDelete}
+                    onToggleReaction={props.onToggleReaction}
+                  />
+                )}
+              </If>
+            );
+          }}
         </List>
       )}
 
