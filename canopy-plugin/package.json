@@ -1,6 +1,6 @@
 {
   "name": "@canopy-oss/plugin-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "TypeScript SDK for Canopy NSH frontend and QuickJS server plugins",
   "keywords": [
     "canopy",

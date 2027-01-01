@@ -1,4 +1,4 @@
-import { computed, platform, signal, Text, View } from "nsh";
+import { computed, effect, platform, signal, Text, View } from "nsh";
 import {
   EmojiPicker,
   type MarkdownExtension,
@@ -71,6 +71,16 @@ function renderCustomNode(node: TextViewCustomNode) {
 
 function InlinePluginCard(props: { plugin: PluginMessageContent["plugin"] }) {
   const expanded = signal(false);
+  let boundInstanceId = props.plugin.instance_id;
+
+  effect(() => {
+    const nextId = props.plugin.instance_id;
+
+    if (nextId !== boundInstanceId) {
+      boundInstanceId = nextId;
+      expanded.set(false);
+    }
+  });
   const isTerminal = platform.idiom === "terminal";
   const height = () => props.plugin.height ?? DEFAULT_INLINE_PLUGIN_HEIGHT;
   const showPackageName = () => props.plugin.title !== props.plugin.name;
@@ -164,6 +174,22 @@ export function MessageRow(props: MessageRowProps) {
   const pickerOpen = signal(false);
   const inlinePickerOpen = signal(false);
   const menuOpen = signal(false);
+  let boundMessageId = props.message.id;
+
+  effect(() => {
+    const nextId = props.message.id;
+
+    if (nextId !== boundMessageId) {
+      boundMessageId = nextId;
+      editing.set(false);
+      draft.set("");
+      saving.set(false);
+      hovered.set(false);
+      pickerOpen.set(false);
+      inlinePickerOpen.set(false);
+      menuOpen.set(false);
+    }
+  });
 
   const isPlugin = () => props.message.content.type === "plugin";
   const editLabel = () => (isPlugin() ? "Edit caption" : "Edit message");
